@@ -1,5 +1,5 @@
 import type { CanvasGenerationAttempt, SceneCard } from "./scenes";
-import { uid, variantIds } from "./scenes";
+import { listScenes, uid, variantIds } from "./scenes";
 
 export interface CanvasGenerationTarget {
   sceneId: string;
@@ -11,6 +11,13 @@ export interface CanvasGenerationLink {
   generation_id: string;
   scene_id: string;
   card_id: string;
+}
+
+// 예약할 때부터 결과 ID가 들어 있으므로 대기 표식을 먼저 확인한다.
+export function canvasGenerationState(link: CanvasGenerationLink): "pending" | "attached" | "gone" {
+  const card = listScenes(null).find(scene => scene.id === link.scene_id)?.cards.find(item => item.id === link.card_id);
+  if (card?.pendingGenerationAttempts?.some(attempt => attempt.attemptId === link.attempt_id)) return "pending";
+  return card && variantIds(card).includes(link.generation_id) ? "attached" : "gone";
 }
 
 export interface ResolvedCanvasGenerationLink extends CanvasGenerationLink {

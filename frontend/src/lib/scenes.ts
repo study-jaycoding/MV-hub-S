@@ -373,6 +373,13 @@ export function variantIds(card: Pick<SceneCard, "genIds" | "genId">): string[] 
   return out;
 }
 
+// 복사본도 같은 생성물을 가진다. 카드 번호를 받았으면 그 카드가 사라져도 다른 복사본으로 대체하지 않는다.
+export function sceneCardFor(cards: readonly SceneCard[], genId: string, cardId?: string, action: "generate" | "tag" = "generate") {
+  return cards.find(card => (cardId === undefined || card.id === cardId)
+    && (card.kind === "generation" || (action === "tag" && (card.kind === "comfy" || card.kind === "kt")))
+    && variantIds(card).includes(genId));
+}
+
 // 생성물 조회 결과에만 붙는 삭제 정보. 문자열 ID와 충돌하지 않고 JSON 문서에 저장되지 않는다.
 export const missingGenerationIds = Symbol("missingGenerationIds");
 type VariantData = Record<string, { deleted?: boolean }> & { [missingGenerationIds]?: ReadonlySet<string> };

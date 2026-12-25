@@ -21,11 +21,14 @@ import { CloseIcon, CopyIcon } from "./common/ViewIcons";
 import { LoadRing } from "./common/LoadRing";
 import { StrokesCanvas, UNSUPPORTED_DRAWING, secLabel, useCommentDrawing } from "./GenCommentPanel";
 import { GenerationCard } from "./GenerationCard";
+import type { CanvasGenerationTarget } from "../lib/canvasGenerationRecovery";
 
 /** Ctrl 카드 단추(생성물) — 격자 카드(GenerationCard)에 주는 것과 같은 앱 동작. App 이 AppOverlays 로 넘긴다. */
 export type PreviewCardActions = Pick<ComponentProps<typeof GenerationCard>,
   "canFinalize" | "onReview" | "onPublish" | "onUnpublish" | "onFinalize" | "onUnfinalize" | "onSetTags" | "onSetAutoTags"
-  | "autoTagOptions" | "onRegenerate" | "onImport" | "onInfo" | "onOpenFolder" | "onOpenComments" | "myCreatorUid">;
+  | "autoTagOptions" | "onRegenerate" | "onImport" | "onInfo" | "onOpenFolder" | "onOpenComments" | "myCreatorUid"> & {
+    onSceneRegenerate?: (g: Generation, target: CanvasGenerationTarget) => void;
+  };
 
 // Ctrl 카드 단추(어셋) — 어셋 화면이 그 칸(AssetCell)을 그려 주는 함수를 등록한다(칸의 동작이 그 화면 상태에 있다).
 //  tagging·onTagging = 이 창 칸의 태그 입력 — 격자 칸의 입력과 따로 둔다(같은 상태면 두 칸에 입력이 같이 열려 서로 초점을 뺏고 둘 다 닫혔다, 11-09 Jay: T 무반응)
@@ -133,7 +136,7 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
   // 결과 목록은 창의 위치를 물려받고, 여러 노드를 넘기는 목록은 현재 항목의 위치를 쓴다.
   const sceneId = cur.sceneId || target.sceneId;
   const cardId = cur.cardId || target.cardId;
-  const canvas = sceneId && cardId && !sceneId.startsWith("@") && !target.viewOnlyCard ? { sceneId, cardId } : {};
+  const canvas = sceneId && cardId && !sceneId.startsWith("@") && !target.viewOnlyCard ? { sceneId, cardId } : undefined;
 
   // '마지막으로 본' 표시 기록 — 미리보기에 그 항목이 실제로 표시된 순간에만.
   // ★target 이 막 바뀐 첫 패스에서는 위의 리셋 effect 가 아직 안 돌아 idx 가 옛 값이다.
@@ -696,6 +699,8 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
                     tab={(cur.sceneId ?? target.sceneId) === TEAM_SCOPE ? "team" : "my"}
                     layout="grid"
                     {...cardActions}
+                    onRegenerate={canvas && cardActions.onSceneRegenerate
+                      ? (g) => cardActions.onSceneRegenerate!(g, canvas) : cardActions.onRegenerate}
                     editingField={cardTagging ? "tag" : null}
                     onRequestEdit={(_, field) => setCardTagging(field === "tag")}
                     onEditDone={() => setCardTagging(false)}

@@ -426,6 +426,10 @@ describe("upscale window", () => {
       onCompare={noop} onAssign={noop} onDelete={noop} upscaleTarget={() => ({ sceneId: "s1", cardId: "c9" })} />));
     await act(async () => upscaleButton()!.click());
     expect(events.pop()).toEqual({ genId: "v1", mode: "video", sceneId: "s1", cardId: "c9" });
+    await act(async () => root.render(<BoardSelectionActionBar selected={[video]} projects={[]} onShare={noop} onDownload={noop}
+      onCompare={noop} onAssign={noop} onDelete={noop} upscaleTarget={() => undefined} />));
+    await act(async () => upscaleButton()!.click());
+    expect(events).toEqual([]); // 지정한 카드가 사라졌으면 일반 업스케일로 보내지 않는다
     window.removeEventListener("ch:upscale", listen);
   });
 });

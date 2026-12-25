@@ -15,6 +15,7 @@ import { hubHasFeature, subscribeHubFeatures } from "./hubFeatures";
 //  · patchSceneById/patchActiveScene: 대상 씬을 갱신하고 목록을 다시 읽는 반복 패턴을 DRY.
 // 씬은 프로젝트 무관 전역(S1) — 모든 scenes 호출에 projectId=null. scenes.ts/sceneStore.ts가 IndexedDB 확정본과 미저장 변경을 관리한다.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { CanvasGenerationTarget } from "./canvasGenerationRecovery";
 import type { Scene, SceneRef, SceneSnapshot, SceneWriteResult } from "./scenes";
 import {
   createScene,
@@ -352,7 +353,10 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   const [boundCard, setSceneBinding] = useState<{ sceneId: string; cardId: string; refs: SceneRef[] } | null>(null);
   const sceneBinding = boundCard && boundCard.sceneId === activeSceneId ? boundCard : null;
   // 씬 캔버스에서 선택된 결과 카드들 → 프롬프트 위 선택바. 삭제는 명령형 핸들로.
-  const [sceneSelGens, setSceneSelGens] = useState<Generation[]>([]);
+  const [selection, setSelection] = useState<{ gens: Generation[]; target?: CanvasGenerationTarget }>({ gens: [] });
+  const setSceneSelGens = useCallback((gens: Generation[], target?: CanvasGenerationTarget) => {
+    setSelection({ gens, target });
+  }, []);
   const sceneActionRef = useRef<{
     commitDocument: (command: CanvasInputCommand) => boolean;
     sceneId: string; // 이 캔버스가 보고 있는 씬 — 비동기 결과를 입히기 전에 활성 씬과 같은지 본다
@@ -780,7 +784,8 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     sceneAway,
     sceneBinding,
     setSceneBinding,
-    sceneSelGens,
+    sceneSelGens: selection.gens,
+    sceneSelTarget: selection.target,
     setSceneSelGens,
     sceneActionRef,
     flushScenePending,

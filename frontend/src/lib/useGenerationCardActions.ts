@@ -37,6 +37,9 @@ interface UseGenerationCardActionsArgs {
   workspace: WorkspaceContext;
 }
 
+// 같은 태그 집합은 순서가 달라도 같은 요청이다. 캔버스는 이 본문으로 자리를 찾고 그대로 제출한다.
+export const regenerateBody = (g: Generation, tags: Set<string>) => ({ prompt: g.prompt, auto_tags: [...tags].sort() });
+
 export function useGenerationCardActions({
   recoveryTarget,
   armedAutoTags,
@@ -60,7 +63,13 @@ export function useGenerationCardActions({
     g: Generation,
     canvasLink?: CanvasGenerationLink,
     onDefinitiveReject?: () => void,
-    submission?: { scope: Pick<SubmissionContext, "operation" | "isCurrent">; destination?: SubmissionDestination },
+    submission?: {
+      scope: Pick<SubmissionContext, "operation" | "isCurrent">;
+      destination?: SubmissionDestination;
+      body?: ReturnType<typeof regenerateBody>;
+      onUnknown?: () => void;
+      rechecking?: boolean;
+    },
   ): Promise<Generation | null> => {
     if (g.execution_phase === "recovery_required") {
       onDefinitiveReject?.();
@@ -88,8 +97,7 @@ export function useGenerationCardActions({
     }
     const operationWorkspace = { ...workspace };
     const operationScope = submission?.scope ?? captureSubmissionScope(operationWorkspace);
-    // 구버전 prompt는 API 경계에서 복원된 값을 명시해 보낸다. 같은 태그 집합은 순서가 달라도 같은 요청이다.
-    const body = { prompt: g.prompt, auto_tags: [...armedAutoTags].sort() };
+    const body = submission?.body ?? regenerateBody(g, armedAutoTags);
     const key = canvasLink ? undefined : libraryRequestKey(operationScope.operation!, operationWorkspace, "regenerate", g.id, body);
     const request = key ? pendingRequestKey(key) : undefined;
     regenInFlightRef.current.add(g.id);
@@ -101,10 +109,10 @@ export function useGenerationCardActions({
       regenInFlightRef.current.delete(g.id); // 목록 갱신까지 잡고 있지 않는다
     }
     if (!result.generation) {
-      if (result.outcome.kind === "acceptance_unknown" || request?.reused) {
-        if (operationScope.isCurrent!()) flash(canvasLink
-          ? t("접수됐는지 확인하지 못했습니다 — 캔버스의 결과 자리를 먼저 확인해 주세요")
-          : request?.reused ? t("앞서 보낸 요청이 접수됐는지 확인하지 못했습니다 — 라이브러리에서 기존 요청을 먼저 확인해 주세요.")
+      if (result.outcome.kind === "acceptance_unknown") submission?.onUnknown?.();
+      if (result.outcome.kind === "acceptance_unknown" || request?.reused || submission?.rechecking) {
+        if (operationScope.isCurrent!()) flash(request?.reused
+          ? t("앞서 보낸 요청이 접수됐는지 확인하지 못했습니다 — 라이브러리에서 기존 요청을 먼저 확인해 주세요.")
           : t("재생성 요청이 접수됐는지 확인하지 못했습니다 — 다시 누르면 같은 요청으로 확인합니다."));
         return null;
       }

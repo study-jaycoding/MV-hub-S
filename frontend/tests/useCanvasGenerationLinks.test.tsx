@@ -4,7 +4,7 @@ import { createCanvasDocumentPort } from "../src/features/canvas/api";
 import { act, type SetStateAction } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Generation } from "../src/types";
+import type { Filters, Generation } from "../src/types";
 import type { Scene, SceneCard } from "../src/lib/scenes";
 import { prepareCanvasGenerationLinks, type CanvasGenerationLink } from "../src/lib/canvasGenerationRecovery";
 import { useCanvasGenerationLinks } from "../src/lib/useCanvasGenerationLinks";
@@ -61,8 +61,9 @@ const setGens = vi.fn((next: SetStateAction<Generation[]>) => {
   gens = typeof next === "function" ? next(gens) : next;
 });
 const canvasDocument = createCanvasDocumentPort({ flushPending: flush, write: patch });
+const filtersRef = { current: { tab: "my" } as Filters };
 function Harness({ authReady }: { authReady: boolean }) {
-  links = useCanvasGenerationLinks({ authReady, scenes: io.scenes, canvasDocument, setGens });
+  links = useCanvasGenerationLinks({ authReady, scenes: io.scenes, canvasDocument, filtersRef, setGens });
   return null;
 }
 const show = async (authReady = false) => {
@@ -84,6 +85,7 @@ beforeEach(() => {
   io.batch.mockResolvedValue({ items: {} });
   io.repair.mockResolvedValue({ links: [] });
   gens = [];
+  filtersRef.current.tab = "my";
   events = [];
   host = document.createElement("div");
   document.body.append(host);
@@ -97,6 +99,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   Reflect.deleteProperty(navigator, "locks");
+});
+
+it("team_excludes_local_queue_settle_recovery", async () => {
+  const mine = link(), queued = link("queued", "card-b");
+  io.scenes = [scene(prepareCanvasGenerationLinks([card(), card("card-b")], [mine, queued]).cards)];
+  const batch = deferred<{ items: Record<string, Generation> }>();
+  io.resolve.mockResolvedValue({ links: [mine] });
+  io.batch.mockReturnValue(batch.promise);
+  await show(true);
+  filtersRef.current.tab = "team";
+  links.settleCanvasGeneration(queued, generation(queued.generation_id));
+  await act(async () => batch.resolve({ items: { [mine.generation_id]: generation(mine.generation_id) } }));
+  expect(setGens).not.toHaveBeenCalled();
+  for (const item of [mine, queued]) {
+    expect(currentCard(item.card_id).pendingGenerationAttempts).toBeUndefined();
+    expect(currentCard(item.card_id).genIds).toEqual([item.generation_id]);
+  }
+  expect(io.seed).toHaveBeenCalledWith([queued.generation_id]);
 });
 
 it.each(["returned", "reacquired"])("복구 응답은 조회한 씬의 같은 소유 회차에만 적용한다: %s", async mode => {

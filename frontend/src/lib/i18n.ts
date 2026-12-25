@@ -37,6 +37,7 @@ const EN: Record<string, string> = {
   "재생성 위치를 저장하지 못해 제출을 중단했습니다.": "Couldn't save the destination. Regeneration was stopped before submission.",
   "워크스페이스 정보를 확인하는 중입니다. 잠시 후 다시 시도하세요.": "Checking your workspace. Try again in a moment.",
   "재생성 잡을 큐에 등록했습니다.": "Regeneration queued.",
+  "앞서 보낸 재생성 요청이 이미 이 카드에 연결됐습니다.": "Your earlier regeneration request is already linked to this card.",
   "재생성 실패": "Regeneration failed",
   "생성 요청 실패": "Generation request failed",
   "생성 요청을 제출하지 못했습니다.": "Couldn't submit the generation request.",

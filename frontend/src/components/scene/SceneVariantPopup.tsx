@@ -1,4 +1,5 @@
 import type { DraftResolution } from "../../lib/seedanceDraft";
+import type { CanvasGenerationTarget } from "../../lib/canvasGenerationRecovery";
 // '생성 결과' 창 — 캔버스 카드에 쌓인 결과를 라이브러리와 같은 격자·툴바·선택 막대로 본다(Jay 2026-10-07: 폴더 창처럼).
 //  데이터(씬의 genData)·선택·캔버스 고유 동작(대표 지정·비활성·다빈치 선택)은 SceneBoard 가 갖고, 여기는 라이브러리 부품을
 //  조립만 한다. 창 껍데기는 '폴더 보기' 창의 모양을 쓰되 .folder-peek 클래스는 달지 않는다 — 그 클래스는 "이 안의 키는
@@ -27,7 +28,7 @@ export interface VariantResolveControls {
 
 // Draft 생성 컨트롤 — App 의 finishDraft·draftRequests 를 SceneBoard 를 거쳐 그대로 전달(캔버스 선택바와 같은 처리).
 export interface VariantDraftControls {
-  finish: (generation: Generation, resolution: DraftResolution) => void;
+  finish: (generation: Generation, resolution: DraftResolution, target?: CanvasGenerationTarget) => void;
   busy: (generation: Generation, resolution: DraftResolution) => boolean | "uncertain";
   contextKey?: string;
   revision?: number;
@@ -76,7 +77,7 @@ export function SceneVariantPopup({
     canFinalize?: (g: Generation) => boolean;
     onInfo?: (t: InfoTarget) => void;
     onOpenComments?: (g: Generation) => void;
-    onRegenerate?: (g: Generation) => void;
+    onRegenerate?: (g: Generation, target?: CanvasGenerationTarget) => void;
     onPreview?: (t: PreviewTarget) => void;
     // 카드 우클릭 = 앱 메뉴(폴더 창과 같은 부품, Jay 12-14) — 생성 카드면 연 노드를 싣는다. group = 다빈치로 보낼 묶음
     onItemMenu?: (g: Generation, x: number, y: number, sceneId: string | undefined, cardId: string | undefined, group: Generation[]) => void;
@@ -164,6 +165,7 @@ export function SceneVariantPopup({
 
   // 고른 것이 바뀔 때만 새로 — 매번 새 배열이면 다운로드 막대의 목록 계산(useMemo)이 매 렌더 다시 돈다(재확인 낮음)
   const selected = useMemo(() => generations.filter((g) => ui.selectedIds.has(g.id)), [generations, ui.selectedIds]);
+  const canvasTarget = card.kind === "generation" ? { sceneId, cardId: card.id } : undefined;
   const selectionRef = useRef({ card, selected });
   selectionRef.current = { card, selected };
   const closeAndTrash = async () => {
@@ -307,7 +309,7 @@ export function SceneVariantPopup({
           onWorkspaceCommand={gen.onWorkspaceCommand}
           onBulkGradeStep={gen.onGradeStep ? (mode) => gen.onGradeStep?.(selected, mode) : undefined}
           onOpenComments={(g) => gen.onOpenComments?.(g)}
-          onRegenerate={(g) => gen.onRegenerate?.(g)}
+          onRegenerate={(g) => gen.onRegenerate?.(g, canvasTarget)}
           onPublish={gen.onPublish}
           onUnpublish={gen.onUnpublish}
           onFinalize={gen.onFinalize}
@@ -331,7 +333,7 @@ export function SceneVariantPopup({
           <div className="folder-peek-selbar">
             <BoardSelectionActionBar
               selected={selected}
-              upscaleTarget={card.kind === "generation" ? () => ({ sceneId, cardId: card.id }) : undefined} // 업스케일 결과를 이 카드에 쌓는다
+              upscaleTarget={canvasTarget ? () => canvasTarget : undefined} // 업스케일 결과를 이 카드에 쌓는다
               projects={projects}
               onShare={(s) => actions.onVariantShare?.(s)}
               onDownload={(s, mode) => actions.onVariantDownload?.(s, mode)}
@@ -343,9 +345,9 @@ export function SceneVariantPopup({
               resolveRetryProjectName={actions.variantResolve?.retryProjectName || ""}
               resolveTransferBusy={actions.variantResolve?.busy}
               resolveTransferPendingCount={actions.variantResolve?.pendingCount}
-              onFinishDraft={actions.variantDraft?.finish}
+              onFinishDraft={actions.variantDraft && ((g, resolution) => actions.variantDraft?.finish(g, resolution, canvasTarget))}
               draftBusy={(resolution) => selected.length === 1 ? actions.variantDraft?.busy(selected[0], resolution) ?? false : false}
-              draftContextKey={actions.variantDraft?.contextKey} draftRevision={actions.variantDraft?.revision}
+              draftContextKey={JSON.stringify([actions.variantDraft?.contextKey, canvasTarget])} draftRevision={actions.variantDraft?.revision}
             />
           </div>
         )}

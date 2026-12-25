@@ -219,9 +219,13 @@ function UpscaleButton({ selected, targetOf }: { selected: Generation[]; targetO
     <button
       className="sb-upscale"
       title={t("고른 결과를 더 큰 크기로 업스케일 — 결과는 새 카드")}
-      onClick={() => window.dispatchEvent(new CustomEvent(APP_EVENTS.upscale, {
-        detail: { genId: generation.id, mode: kind, ...targetOf?.(generation) },
-      }))}
+      onClick={() => {
+        const target = targetOf?.(generation);
+        if (targetOf && !target) return;
+        window.dispatchEvent(new CustomEvent(APP_EVENTS.upscale, {
+          detail: { genId: generation.id, mode: kind, ...target },
+        }));
+      }}
     >
       ⤢ Upscale
     </button>

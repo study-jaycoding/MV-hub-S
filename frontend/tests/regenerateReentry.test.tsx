@@ -308,5 +308,5 @@ it("blocked_regenerate_releases_canvas_work", async () => {
   expect(send).not.toHaveBeenCalled();
   await canvas(g);
   expect(reject).toHaveBeenCalledTimes(3);
-  expect(flash).toHaveBeenLastCalledWith("접수됐는지 확인하지 못했습니다 — 캔버스의 결과 자리를 먼저 확인해 주세요");
+  expect(flash).toHaveBeenLastCalledWith("재생성 요청이 접수됐는지 확인하지 못했습니다 — 다시 누르면 같은 요청으로 확인합니다.");
 });
