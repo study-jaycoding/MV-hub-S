@@ -60,6 +60,14 @@ describe("prepared generation submission contract", () => {
     expect(next.operationId).not.toBe(operation.operationId);
   });
 
+  it("uses the saved request id for library submissions only", async () => {
+    const fetchMock = vi.fn().mockImplementation(response); vi.stubGlobal("fetch", fetchMock);
+    await api.prepareCreate(body, workspace, undefined, "saved-edit")();
+    await prepareRegenerateSubmission("source", {}, workspace, undefined, undefined, "saved-regen").send();
+    await prepareCreateSubmission(body, workspace, link, undefined, "ignored").send();
+    expect(requestBodies(fetchMock).map(request => request.idempotency_key)).toEqual(["saved-edit", "saved-regen", undefined]);
+  });
+
   it("preserves canvas identity without adding a general idempotency key", async () => {
     const fetchMock = vi.fn().mockImplementation(response); vi.stubGlobal("fetch", fetchMock);
     const operation = prepareCreateSubmission(body, workspace, link);

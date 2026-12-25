@@ -1572,12 +1572,13 @@ async def submit_plan(ctx, plan_id, gate=None):
                 result = await gen_requests.create_gen_request(body, _internal(ctx, "/api/gen-requests", submit=True))
                 item.update(state="submitted", generation_id=result["id"])
             except Exception as exc:
-                code = exc.status_code if isinstance(exc, HTTPException) else None
-                # 409 는 '아무것도 만들기 전 거절' 표식이 있을 때만 거절이다 — 같은 열쇠의 기존 요청 등은 접수됐을 수 있다(Codex 리뷰 P2 ④)
-                not_started = code == 409 and (exc.headers or {}).get("X-MVHub-Submission") == "not-started"
-                rejected = bool(code) and 400 <= code < 500 and (code not in (408, 409, 429) or not_started)
+                rejected = False
+                if isinstance(exc, HTTPException):
+                    code = exc.status_code
+                    not_started = (exc.headers or {}).get("X-MVHub-Submission") == "not-started"
+                    rejected = not_started or (400 <= code < 500 and code not in (408, 409, 429))
                 item.update(state="rejected" if rejected else "uncertain",
-                            error="생성 요청이 거부되었습니다." if code and code < 500 else "접수 여부를 확인할 수 없습니다. get_plan으로 확인하세요.")
+                            error="생성 요청이 거부되었습니다." if rejected else "접수 여부를 확인할 수 없습니다. get_plan으로 확인하세요.")
                 await to_thread_non_abandon(store.update_plan, plan_id, plan["items"], "attention")
                 return _public_plan(await asyncio.to_thread(store.get_plan, ctx.client, plan_id))
             await to_thread_non_abandon(store.update_plan, plan_id, plan["items"], "executing")

@@ -553,17 +553,17 @@ def _scene_row(client, scene_id):
                      (client["owner_uid"], "", scene_id, scene_id, data, hashlib.sha256(data.encode()).hexdigest()))
 
 
+@pytest.mark.parametrize("status", [409, 502, 503])
 @pytest.mark.parametrize("headers,expected", [(dict(gen_requests.NOT_STARTED), "rejected"), (None, "uncertain")])
-def test_409_is_rejected_only_when_marked_not_started(local, monkeypatch, headers, expected):
-    # Codex 리뷰 P2 ④ — 409 를 모두 '불명확'으로 두면 업데이트 중·계정 바뀜처럼 아무것도 안 만든 거절도 '주의'에 고착됐다.
-    #  표식이 있는 409 만 거절, 표식 없는 409(같은 열쇠의 기존 요청 — 접수됐을 수 있다)는 그대로 불명확
+def test_marked_submission_rejection_and_message(local, monkeypatch, status, headers, expected):
     configure(local)
     async def refused(*args):
-        raise HTTPException(409, "refused", headers=headers)
+        raise HTTPException(status, "refused", headers=headers)
     monkeypatch.setattr(gen_requests, "create_gen_request", refused)
     plan = prepare(local)
     result = action(local, "execute_generation_plan", {"plan_id": plan["id"]}).json()
     assert [item["state"] for item in result["items"]] == [expected]
+    assert ("거부" if expected == "rejected" else "접수 여부") in result["items"][0]["error"]
     with db.get_connection() as conn:
         assert conn.execute("SELECT COUNT(*) FROM gen_request").fetchone()[0] == 0
 
@@ -944,6 +944,7 @@ def test_normal_route_deployment_pause_is_enforced(local, monkeypatch):
     response = action(local, "execute_generation_plan", {"plan_id": plan["id"]})
     assert response.status_code == 200
     assert response.json()["status"] == "attention"
+    assert response.json()["items"][0]["state"] == "rejected"
 
 
 def test_normal_route_receives_validated_command(local, monkeypatch):

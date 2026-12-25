@@ -32,10 +32,12 @@ import type { CanvasGenerationTarget } from "../../lib/canvasGenerationRecovery"
 import { submitCanvasResult, type EditCanvasOps } from "../../lib/canvasResultSubmit";
 import { drawItem, type RegionAction, type RegionItem, type DrawItem } from "./drawing/strokes";
 import { api, type GenerationCreateBody } from "../../api";
+import { runSubmission } from "../../features/generation/api";
+import { forgetRequestKey, isReusedKeyConflict, libraryRequestKey, pendingRequestKey } from "../../lib/pendingGenerationRequest";
 import { saveKtResult } from "../../lib/ktResult";
 import { fetchBlob } from "../../lib/download";
 import { flashMsg } from "../../lib/flash";
-import { HttpError } from "../../lib/http";
+import { errorDetail, HttpError } from "../../lib/http";
 import { generationIssueFor } from "../../lib/generationDisplay";
 import { isGenerationWorkspaceReady } from "../../lib/workspaceContext";
 import { holdUnload } from "../../lib/unloadGuard";
@@ -815,7 +817,7 @@ export function PartialEditModal({
   // 스키마 필수 — 파라미터 로드 실패로 빈 스키마가 되면 기본 1:1 로 심하게 크롭된
   // 유료 결과가 나온다(코덱스 WARN). 이미지는 비율도 필수. 주석은 선택사항(프롬프트만으로도 편집 가능 — 웹과 동일).
   // 응답을 잃은 뒤에는 캡처 재업로드·SET 재조립 없이 바로 그 본문과 자리 표로 확인한다.
-  const [uncertain, setUncertain] = useState<GenerationCreateBody | null>(null);
+  const [uncertain, setUncertain] = useState<{ body: GenerationCreateBody; id?: string } | null>(null);
   const readyToSend =
     stage === "draw" &&
     !submitting &&
@@ -1020,7 +1022,7 @@ export function PartialEditModal({
     }
   };
   const submit = async (extract: RegionItem | undefined = restoredExtract) => {
-    if (!src || !(extract ? readyToSend && background && !uncertain : canSubmit)) return;
+    if (!src || !(uncertain ? canSubmit : extract ? readyToSend && background : canSubmit)) return;
     const params = extract ? { ...editParams, background: "transparent", output_format: "png" } : editParams;
     let editState: EditStateV1 | undefined;
     if (supportsState && !sharedOnly && !uncertain) {
@@ -1058,7 +1060,7 @@ export function PartialEditModal({
     if (!mountedRef.current) return;
     if (!isOperationContextCurrent(operation) || !stillOpen()) { setSubmitting(false); return; }
     // 카드 재사용은 display_prompt를 우선하므로 모델 안내가 포함된 원문만 보낸다.
-    const body: GenerationCreateBody = uncertain ?? {
+    const body: GenerationCreateBody = uncertain?.body ?? {
       edit_source_gen_id: gen.id,
       prompt: isVideo
         ? `${prompt.trim()}\n${frameNote(refBits.map((ref) => ref.timeSec), extraRefs.length > 0)}`
@@ -1087,9 +1089,10 @@ export function PartialEditModal({
       for (const ref of refBits) if (ref.discardToken) api.discardCapture(ref.discardToken).catch(() => {});
     };
     let created: Generation;
+    let rechecked = false;
     if (canvasTarget && canvas) {
       const result = await submitCanvasResult(canvasTarget, canvas, body, workspace, editLabel);
-      setUncertain(result.kind === "unknown" ? body : null);
+      setUncertain(result.kind === "unknown" ? { body } : null);
       if (result.kind !== "accepted") {
         if (result.kind === "attached") {
           setHistoryTick(n => n + 1);
@@ -1102,23 +1105,42 @@ export function PartialEditModal({
       }
       created = result.generation;
     } else {
-      // prepareCreate 클로저 = 제출 1회의 idempotency key. 답이 없을 때의 재전송은 전송 층(jsonFetch)이 같은 key·같은 헤더로
-      // 한 번 한다 — 여기서 또 부르면 최대 네 번 보냈고, 새 변경 id·토큰으로 나갔다(Jay 결정 2A, Codex D5).
-      const run = api.prepareCreate(body, workspace);
-      try {
-        created = await run();
-      } catch (e) {
-        // 확정 거절(400/422)만 방금 올린 신규 캡처를 정리한다 — 4xx 는 서버에 커밋된 적이 없다는 뜻.
-        // 네트워크 오류·5xx·타임아웃·408/409/429 는 커밋됐을 수 있어 절대 지우지 않는다(코덱스).
-        if (e instanceof HttpError && (e.status === 400 || e.status === 422)) {
-          discardNew();
+      const key = libraryRequestKey(operation, workspace, "partial_edit", gen.id, body);
+      const { id, reused } = uncertain?.id ? { id: uncertain.id, reused: true } : pendingRequestKey(key);
+      const result = await runSubmission({
+        operationId: id, context: { workspace, operation, isCurrent: stillOpen },
+        send: api.prepareCreate(body, workspace, undefined, id),
+      });
+      if (!result.generation) {
+        const error = result.error;
+        const conflict = isReusedKeyConflict(reused, error);
+        const unknown = reused || result.outcome.kind === "acceptance_unknown";
+        if (conflict || !unknown) {
+          forgetRequestKey(key, id);
+          if (error instanceof HttpError && (error.status === 400 || error.status === 422)) discardNew();
         }
         if (mountedRef.current) {
           setSubmitting(false);
-          setError(requestError(`생성 요청 실패: ${String(e)}`, e));
+          if (!stillOpen()) return;
+          if (conflict) {
+            setUncertain(null);
+            setError(t("앞서 보낸 같은 요청을 서버가 이미 받았습니다 — 라이브러리에서 결과를 먼저 확인하세요. 다시 누르면 새로 만들어 크레딧이 또 나갑니다."));
+          } else if (unknown) {
+            setUncertain({ body, id });
+            const reason = result.outcome.kind === "rejected" && error ? requestError(errorDetail(error), error) : "";
+            setError(reused ? t("앞서 보낸 요청이 접수됐는지 확인하지 못했습니다 — 라이브러리에서 기존 요청을 먼저 확인해 주세요.")
+              + (reason ? " " + reason : "")
+              : t("수정 요청이 접수됐는지 확인하지 못했습니다 — 접수 확인을 누르면 같은 요청으로 확인합니다."));
+          } else {
+            setError(requestError(error ? t("생성 요청 실패") + " — " + String(error) : t("생성 요청을 제출하지 못했습니다."), error));
+          }
         }
         return;
       }
+      forgetRequestKey(key, id);
+      if (mountedRef.current) setUncertain(null);
+      rechecked = reused;
+      created = result.generation;
     }
     if (!isOperationContextCurrent(operation)) {
       if (mountedRef.current) setSubmitting(false);
@@ -1126,11 +1148,12 @@ export function PartialEditModal({
     }
     // 서버가 생성과 함께 수정 원본을 기록한다. 별도 연결 요청은 없다.
     onQueued(created); // 카드가 생겼으면 unmount 여부와 무관하게 목록에 알린다
+    if (rechecked) flashMsg(t("앞서 보낸 요청으로 확인했습니다. 한 장 더 만들려면 다시 누르세요."));
     if (!mountedRef.current) return;
     setQueuedId(created.id);
     setHistoryTick(n => n + 1);
     if (!WAIT_IN_WINDOW) {
-      flashMsg(`${editLabel} 요청을 보냈습니다 — 완료되면 라이브러리 카드에 나타납니다.`);
+      if (!rechecked) flashMsg(`${editLabel} 요청을 보냈습니다 — 완료되면 라이브러리 카드에 나타납니다.`);
       setSubmitting(false);
       return;
     }
@@ -1778,7 +1801,7 @@ export function PartialEditModal({
                       onClick={() => void submit()}
                       title={costKnown ? `${editLabel} — 예상 ${formatCredits(cost!)} 크레딧` : `${editLabel} — 견적 확인 안 됨`}
                     >
-                      {submitting ? "보내는 중" : stage === "load" ? "원본 받는 중" : uncertain ? "접수 확인" : "Generate"} <span className="sl-sparkle">✦</span>
+                      {submitting ? "보내는 중" : stage === "load" ? "원본 받는 중" : uncertain ? t("접수 확인") : "Generate"} <span className="sl-sparkle">✦</span>
                       {costKnown ? <span className="sl-cost partial-edit-cost">{formatCredits(cost!)}</span>
                         : costLoading ? <span className="sl-cost loading partial-edit-cost">…</span> : null}
                     </button>

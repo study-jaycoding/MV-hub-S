@@ -95,8 +95,9 @@ export function prepareCreateSubmission(
   workspace: WorkspaceContext,
   canvasLink?: SubmissionCanvasLink,
   scope?: Pick<SubmissionContext, "operation" | "isCurrent">,
+  idempotencyKey?: string,
 ): PreparedSubmission {
-  return prepare("create", body, workspace, canvasLink, undefined, undefined, scope);
+  return prepare("create", body, workspace, canvasLink, undefined, idempotencyKey, scope);
 }
 
 export function prepareRegenerateSubmission(
@@ -105,8 +106,9 @@ export function prepareRegenerateSubmission(
   workspace: WorkspaceContext,
   canvasLink?: SubmissionCanvasLink,
   scope?: Pick<SubmissionContext, "operation" | "isCurrent">,
+  idempotencyKey?: string,
 ): PreparedSubmission {
-  return prepare("regenerate", body, workspace, canvasLink, id, undefined, scope);
+  return prepare("regenerate", body, workspace, canvasLink, id, idempotencyKey, scope);
 }
 
 export function createGeneration(

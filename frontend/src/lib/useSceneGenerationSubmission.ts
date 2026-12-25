@@ -106,7 +106,7 @@ export function useSceneGenerationSubmission({
       return;
     }
     if (sceneRegenInFlightRef.current.has(g.id)) {
-      flash("재생성 처리 중입니다 — 완료 후 다시 누르세요.");
+      flash(t("재생성 처리 중입니다 — 완료 후 다시 누르세요."));
       return;
     }
     const capturedScope = captureSubmissionScope(workspaceContext);
@@ -125,12 +125,15 @@ export function useSceneGenerationSubmission({
         return;
       }
       const link = (await prepareCanvasGenerationBatch(activeScene.id, [target.id]))[0];
-      if (!operationScope.isCurrent!()) return;
+      const discard = () => {
+        if (link && capturedScope.isCurrent!()) discardCanvasGeneration(link);
+      };
+      if (!operationScope.isCurrent!()) { discard(); return; }
       if (!link) {
-        flash("재생성 위치를 저장하지 못해 제출을 중단했습니다.");
+        flash(t("재생성 위치를 저장하지 못해 제출을 중단했습니다."));
         return;
       }
-      await onRegenerate(g, link, () => discardCanvasGeneration(link), {
+      await onRegenerate(g, link, discard, {
         scope: operationScope,
         destination: { confirm: () => confirmCanvasGeneration([link]), apply: generation => settleCanvasGeneration(link, generation) },
       });

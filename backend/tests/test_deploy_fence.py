@@ -87,7 +87,10 @@ def test_pause_on_rejects_intake_and_off_restores_success(fence_db):
         asyncio.run(gen_requests_router.create_gen_request(_create_body(), object()))
 
     assert caught.value.status_code == 503
-    assert caught.value.headers == {"Retry-After": "60"}
+    assert caught.value.headers == {"Retry-After": "60", **gen_requests_router.NOT_STARTED}
+    with pytest.raises(HTTPException) as poll:
+        asyncio.run(gen_requests_router._require_generation_deployment_open())
+    assert poll.value.headers == {"Retry-After": "60"}
     with db.get_connection() as connection:
         assert connection.execute("SELECT COUNT(*) FROM gen_request").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM generation").fetchone()[0] == 0
