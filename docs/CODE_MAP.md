@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-24
+updated: 2026-12-25
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -1147,6 +1147,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 |---|---|---|
 | `storage.ts` | 저장 | localStorage JSON/문자열 안전 읽기·쓰기 + prefix Store |
 | `storageKeys.ts` | 순수 | localStorage 키 상수 사전 |
+| `pendingGenerationRequest.ts` | 저장소 | 접수 불명 요청의 키 보관·정리. 재생성·부분 수정은 본문 해시, 업스케일은 기존 저장 형식 유지 |
 | `accountScope.ts` | 저장 | "지금 어느 계정 범위인가"(탭별) 네임스페이스 |
 | `personalSettings.ts` | 저장 | 계정 전환 시 개인 설정 키 일괄 제거 |
 | `deactivated.ts` | 저장 | 생성물·에셋·폴더 비활성(회색) 로컬 표시 |
