@@ -290,6 +290,21 @@ class SendTests(_DbCase):
             publish.publish_bundle_to_server(["g3"])
         self.assertEqual(ctx.exception.status_code, 409)
 
+    def test_mixed_publish_timeout_preserves_success_and_refs(self):
+        self._with_tilted_g3()
+        self.capability["comment_text_rot"] = 1
+
+        def slow_drawings(method, url, **kwargs):
+            if url.endswith("/publish-bundle-v2"):
+                raise HTTPException(502, "slow", headers={publish._proxy.UPSTREAM_STATE_HEADER: "timeout"})
+            return self.remote(method, url, **kwargs)
+
+        with mock.patch.object(publish, "_http_json", slow_drawings):
+            out = publish.publish_bundle_to_server(["g1", "g2", "g3"])
+        self.assertEqual((out["published"], out.remote_accepted, out.get("blocked", 0)), (1, 1, 0))
+        self.assertEqual([ref["gen_id"] for ref in out["confirming"]], ["g1", "g3"])
+        self.assertTrue(all("scope" in ref and ref["intent_id"] and ref["seq"] for ref in out["confirming"]))
+
     def test_new_server_publishes_all_three_groups(self):
         self._with_tilted_g3()
         self.capability = {"share_command": 0, "comment_drawings": 1, "comment_text_rot": 1}

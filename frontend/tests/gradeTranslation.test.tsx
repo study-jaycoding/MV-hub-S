@@ -256,6 +256,33 @@ it("consecutive runs keep the record current — unpublish, publish, then the ne
 });
 
 // Jay 결정 10A(Codex 재검토) — 묶음 발행이 늦어 결과 불명이면 실패가 아니라 확인 중이다. 허브가 걸러 보내지 않은 것은 확인 중에 넣지 않는다.
+it.each([false, true])("accepted_one_of_two_with_mirror_pending (confirming=%s)", async (slow) => {
+  const { watchSlowRequests } = await import("../src/lib/shareConfirm");
+  const flash = vi.fn(), reload = vi.fn().mockResolvedValue(undefined);
+  let grade!: ReturnType<typeof useGradeStep>, share!: ReturnType<typeof useGenerationShareActions>;
+  function Harness() {
+    grade = useGradeStep({ canFinalize: () => true, flash, reload });
+    share = useGenerationShareActions({ flash, reload, bumpBoard: noop });
+    return null;
+  }
+  act(() => root.render(<Harness />));
+  const selected = ["a", "b"].map(id => gen({ id, shared: false }));
+  const confirming = slow ? [{ gen_id: "b", intent_id: "i", seq: 1, scope: "ws" }] : [];
+  vi.mocked(api.publishToShared).mockResolvedValue({ ok: true, published: 0, accepted: 1, mirror_pending: true,
+    confirming, remote: { inserted: 1, updated: 0, unchanged: 0, skipped: 0 } });
+  const notice = " Some local updates will sync automatically shortly.";
+  await act(async () => share.boardShare(selected));
+  expect(flash).toHaveBeenLastCalledWith("1 shared with the team." + (slow ? " · 1 being confirmed" : "") + notice);
+  if (slow) expect(watchSlowRequests).toHaveBeenCalledWith(confirming, flash, expect.any(Function));
+  vi.mocked(watchSlowRequests).mockClear();
+  act(() => grade.requestGradeStep(selected, "up"));
+  await act(async () => grade.confirm());
+  expect(flash).toHaveBeenLastCalledWith("1 applied · " + (slow ? "1 being confirmed" : "1 failed/skipped") + notice);
+  expect(watchSlowRequests).toHaveBeenCalledWith(confirming, flash, expect.any(Function));
+  act(() => grade.requestGradeStep(selected, "up"));
+  expect(grade.pending?.ops.map(op => op.action)).toEqual(["publish", "publish"]);
+});
+
 it("a slow bulk publish counts sent items as being confirmed and the ones the hub did not send as failed/skipped", async () => {
   const { HttpError } = await import("../src/lib/http");
   const { watchSlowRequests } = await import("../src/lib/shareConfirm");
