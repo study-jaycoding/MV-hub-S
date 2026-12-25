@@ -9,6 +9,7 @@ import { type Lang, LANG_KEY, loadLang, saveLang } from "./theme";
 const EN: Record<string, string> = {
   "알림": "Notice",
   "나가기": "Leave",
+  "관리 표에 저장하지 않은 크레딧 또는 프로젝트 설정이 있습니다. 나가면 입력이 사라집니다. 나갈까요?": "The management table has unsaved credit or project settings. Leave and discard your changes?",
   "휴지통으로 이동": "Move to Trash",
   "영구 삭제": "Delete permanently",
   "비우기": "Empty",
@@ -2457,6 +2458,8 @@ const EN: Record<string, string> = {
   "최종 지정이 들어가지 않았습니다(공유는 그대로)": "Final selection did not go through (still shared)",
   "그사이 계정이 바뀌어 확인하지 못했습니다": "The account changed meanwhile, so it could not be confirmed",
   " · {count}개 확인 중": " · {count} being confirmed",
+  "{count}개는 보내지 않았습니다.": "{count} not sent.",
+  "다시 공유해 주세요.": "Please share again.",
   "팀 서버에는 옮겼지만 이 PC 에는 반영하지 못했습니다. 목록을 새로고침한 뒤 다시 옮겨 주세요.":
     "Moved on the team server, but not on this PC. Refresh the list and move the items again.",
   "대상을 찾을 수 없습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.":

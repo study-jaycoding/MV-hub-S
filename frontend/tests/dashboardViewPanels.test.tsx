@@ -58,13 +58,13 @@ it("L3-1 요약이 오기 전에도 워크스페이스 판을 그리고, 워크�
   expect(mocks.mounts.count).toBe(1);
 });
 
-it("관리 표에 저장하지 않은 크레딧이 있으면 다른 판·워크스페이스로 가기 전에 묻고, 취소하면 그대로 있다", async () => {
+it.each(["member-credit", "member-planning"])("invalid_planning_blocks_navigation — 미저장 %s 이탈을 취소하면 그대로 있다", async (holder) => {
   const confirm = vi.fn(() => false), moved = vi.fn();
   vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await act(async () => { root.render(<DashboardView caps={caps} workspaceId="a" reloadSignal={0} onWorkspaceIdChange={moved} />); });
   await settle();
   await click("[data-console]");
-  holdUnload("member-credit", true);
+  holdUnload(holder, true);
   try {
     await click("[data-detail]");
     await click("[data-workspace]");
@@ -74,7 +74,7 @@ it("관리 표에 저장하지 않은 크레딧이 있으면 다른 판·워크�
     confirm.mockResolvedValue(true);
     await click("[data-workspace]");
     expect(moved).toHaveBeenCalledWith("b");
-  } finally { holdUnload("member-credit", false); }
+  } finally { holdUnload(holder, false); }
 });
 
 it("L3-4 상세를 읽는 중에 예약된 재조회는 그 사이 판을 닫으면 버린다(Codex 2라운드 A-4)", async () => {

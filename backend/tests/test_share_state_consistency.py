@@ -431,6 +431,21 @@ def test_crash_after_write_ahead_keeps_prepared_and_local_unchanged(isolated_con
     assert repo.get_generation(gen_id)["shared"] is False
 
 
+def test_accepted_one_of_two_with_mirror_pending(isolated_content_db):
+    gid = _seed_generation(shared=True)
+    remote = {"inserted": 0, "updated": 0, "unchanged": 1, "skipped": 0, "blocked": 0, "blocked_ids": []}
+    with (
+        mock.patch.object(publish._proxy, "proxying", return_value=True),
+        mock.patch.object(publish, "_http_json", return_value=(200, remote)),
+        mock.patch.object(publish.repo, "apply_share_state_intent_local", side_effect=RuntimeError("mirror")),
+        mock.patch.object(publish, "kick_share_state_reconciler"),
+        mock.patch.object(publish.selection_monitor, "share_changed"),
+    ):
+        out = publish.publish_to_shared(publish.PublishToSharedIn(gen_ids=[gid, "missing"]), _request())
+    assert out["mirror_pending"] and out["published"] == 0
+    assert out["accepted"] == 1
+
+
 def test_publish_local_failure_returns_mirror_pending_and_waiting_ledger(isolated_content_db):
     gen_id = _seed_generation()
     remote_response = {

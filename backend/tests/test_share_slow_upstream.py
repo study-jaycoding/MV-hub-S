@@ -127,6 +127,22 @@ def test_slow_bundle_publish_returns_a_ref_per_item_and_folder_share_counts_them
     assert (len(out["confirming"]), out["unprocessed"], out["accepted"]) == (2, 248, 0)
 
 
+def test_folder_accumulates_confirming_across_chunks(isolated_content_db, monkeypatch):
+    monkeypatch.setattr(publish._proxy, "proxying", lambda: True)
+    monkeypatch.setattr(publish, "_FOLDER_SHARE_CHUNK", 2)
+    monkeypatch.setattr(publish.repo, "folder_share_candidates", lambda *a: list("abcdefg"))
+    refs = [{"gen_id": gid, "intent_id": gid, "seq": 1, "scope": "ws"} for gid in "bdf"]
+    parts = [publish.PublishBundleResult({"published": 1, "confirming": [ref]}, {}, 1) for ref in refs[:2]]
+    slow = HTTPException(502, {"code": "upstream_timeout", "refs": refs[2:], "message": "slow"})
+    with (
+        mock.patch.object(publish, "_publish_saved", side_effect=[*parts, slow]),
+        mock.patch.object(publish.selection_monitor, "share_changed"),
+    ):
+        out = publish._publish_folder_pinned("p1", "ep01", _request())
+    assert out["confirming"] == refs
+    assert (out["accepted"], out["unprocessed"], out["error"]) == (2, 2, "slow")
+
+
 def _intent(**fields) -> dict:
     ref = repo.prepare_share_state_intent(
         "http://share.example.test",

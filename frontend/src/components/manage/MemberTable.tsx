@@ -59,7 +59,7 @@ import { getAccountNamespace, getConnectionKey, subscribeAccountContext } from "
 import { getAuthToken, subscribeAuthToken } from "../../lib/http";
 import { unknownUsageLabel, usageBasisText, usagePeriodText, type UsageBasis as Basis } from "../../lib/creditUsage";
 import { errorDetail, isHttpStatus, isRouteMissing } from "../../lib/http";
-import { holdUnload } from "../../lib/unloadGuard";
+import { holdUnload, trackPlanningSave } from "../../lib/unloadGuard";
 import { HostConfirm } from "../common/HostConfirm";
 import { manageApi } from "../../lib/manageApi";
 import { manageConnection, subscribeManageConnection } from "../../lib/useManageCaps";
@@ -772,7 +772,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     savedRef.current = true;
     holdRoles(1);
     const from = retained?.from ?? readIdentityRef.current; // 다시 저장은 처음 고른 때의 연결로 본다
-    void queue.enqueue(async () => {
+    return queue.enqueue(async () => {
       try {
         if (from !== identity() || !manageConnection.verified) { setCreditBusy(false); setStatusBusy(false); setPlanningBusy(new Set()); setMemberAdd((current) => current && { ...current, saving: false }); } // 저장을 부르지 않으므로 그 안의 잠금 풀기도 여기서
         try { requireIdentity(from); } catch (reason) { refused?.(reason); throw reason; } // 저장에 들어가지 못했다 — 칸의 실패 표시를 여기서
@@ -1380,7 +1380,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
    *  저장 도중 또 고쳤으면 그 초안은 남기고 기준만 새 revision 으로 옮겨 다음 저장이 이어 간다. 검사에 걸리면 줄을 빨갛게 두고 저장하지 않는다. */
   const queuePlanningSave = (projectId: string) => {
     if (!data || !inScope || !canPlan) return;
-    save(async () => {
+    const pending = save(async () => {
       const draft = planningEditsRef.current[projectId];
       const project = dataRef.current?.projects.find((item) => item.id === projectId);
       if (!draft || !project) return; // 앞선 저장이 이미 가져갔다
@@ -1408,6 +1408,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         setPlanningBusy((busy) => { const next = new Set(busy); next.delete(projectId); return next; });
       }
     });
+    trackPlanningSave(pending, () => Object.keys(planningEditsRef.current).length > 0);
   };
   /** 예산 열 저장 — 프로젝트마다 따로 보낸다. 하나가 실패해도 나머지는 저장되고, 실패한 칸만 빨갛게 남는다. */
   const saveBudgets = (changes: CreditChange<Planning>[]) => {

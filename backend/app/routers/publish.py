@@ -1155,6 +1155,9 @@ def _merge_publish_results(first: "PublishBundleResult", second: "PublishBundleR
         out["message"] = " / ".join(m for m in (first.get("message"), second.get("message")) if m)
     if first.get("mirror_pending") or second.get("mirror_pending"):
         out["mirror_pending"] = True
+    confirming = first.get("confirming", []) + second.get("confirming", [])
+    if confirming:
+        out["confirming"] = confirming
     return PublishBundleResult(out, {**first.intent_refs, **second.intent_refs},
                                int(first.remote_accepted) + int(second.remote_accepted))
 
@@ -1235,7 +1238,15 @@ def publish_bundle_to_server(
                 except db.DatabaseEpochChanged:
                     raise
                 except HTTPException as exc:
-                    part = _drawn_half_refused(ids, exc)
+                    detail = exc.detail if isinstance(exc.detail, dict) else {}
+                    if detail.get("code") == "upstream_timeout" and detail.get("refs"):
+                        refs = detail["refs"]
+                        part = PublishBundleResult({"published": 0, "remote": {}, "confirming": refs}, {}, 0)
+                        unsent = len(ids) - len(refs)  # 중복 작업·프로젝트 없는 로컬 결과 등은 원장 등록 전에 빠진다.
+                        if unsent > 0:
+                            part.update(blocked=unsent, message=f"{unsent}개는 보내지 않았습니다.")
+                    else:
+                        part = _drawn_half_refused(ids, exc)
                 result = _merge_publish_results(result, part)
             return result
 
@@ -1296,7 +1307,7 @@ def publish_bundle_to_server(
         if not targets:
             if operation_kind == "composite_finalize":
                 raise HTTPException(status_code=409, detail=SHARE_PROJECT_REQUIRED)
-            return PublishBundleResult(_blocked_summary({"published": 0, "remote": {}}, len(refused)), {}, False)
+            return PublishBundleResult(_blocked_summary({"published": 0, "remote": {}}, len(refused)), {}, 0)
         from ..services import comment_strokes, share_commands
         drawn_items = sum(1 for item in bundle["generations"] if share_commands.item_has_drawings(item))
         rot_items = sum(1 for item in bundle["generations"]
@@ -1587,7 +1598,7 @@ def publish_to_shared(body: PublishToSharedIn, request: Request):
         r = _publish_saved(request, body.gen_ids)
         if r.remote_accepted:
             selection_monitor.share_changed()
-        return {"ok": True, **r}
+        return {"ok": True, **r, "accepted": int(r.remote_accepted)}
 
 
 # 폴더 우클릭 '팀에 공유'(2026-09-09, 코덱스 설계 검토 반영) — 한 번에 200건씩 순차 발행. 번들 SQL 은 id 수의 2배
@@ -1658,10 +1669,11 @@ def _publish_folder_pinned(project_id: str, folder_path: str, request: Request) 
             slow = e.detail if isinstance(e.detail, dict) and e.detail.get("code") == "upstream_timeout" else None
             if slow:
                 # 이 묶음은 서버가 늦어 결과 불명 — '확인 중'(원장 참조)으로 따로 돌려주고, 보내지 않은 뒤 묶음만 미처리로 센다(Jay 결정 10A)
-                out["confirming"] = slow.get("refs") or []
+                refs = slow.get("refs") or []
+                out["confirming"].extend(refs)
                 out["error"] = slow.get("message")
                 # 확인 중이 아닌 것은 모두 미처리 — 이 묶음에서 허브가 보내지 않고 걸러 낸 것도 빠지지 않게(Codex 10A 리뷰)
-                out["unprocessed"] = len(ids) - offset - len(out["confirming"])
+                out["unprocessed"] = len(ids) - offset - len(refs)
             else:
                 out["error"] = str(e.detail)
                 out["unprocessed"] = len(ids) - offset
@@ -1672,6 +1684,8 @@ def _publish_folder_pinned(project_id: str, folder_path: str, request: Request) 
             break
         out["attempted"] += len(chunk)
         out["accepted"] += accepted
+        # 일부만 늦으면 원장 참조를 모으고 다음 묶음은 계속 보낸다.
+        out["confirming"].extend(r.get("confirming") or [])
         out["published"] += int(r.get("published") or 0)
         out["blocked"] += int(r.get("blocked") or 0)
         if r.get("mirror_pending"):

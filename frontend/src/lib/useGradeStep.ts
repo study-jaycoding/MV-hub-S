@@ -3,7 +3,7 @@ import { api } from "../api";
 import { postLibraryChanged } from "./libraryBroadcast";
 import { computeGradeStep, type GradeMode, type GradeStepResult } from "./gradeStep";
 import type { Generation } from "../types";
-import { withMirrorPendingNotice } from "./shareMirrorPending";
+import { publishedSuccessCount, withMirrorPendingNotice } from "./shareMirrorPending";
 import { t } from "./i18n";
 import { armStateGlow } from "./stateGlow";
 import { HttpError } from "./http";
@@ -77,20 +77,20 @@ export function useGradeStep({ canFinalize, reload, flash }: Args) {
     let fail = 0;
     let mirrorPending = false;
     const slow: IntentRef[] = []; // 서버가 늦어 확인 중인 요청(Jay 결정 10A)
-    // 공유(publish)는 벌크 1회 — 서버가 실제 발행한 개수(published)로 성공/생략 집계.
+    // 공유는 한 번에 보내고 서버 수락·확인 중·실패를 따로 센다.
     const pubIds = ops.filter((o) => o.action === "publish").map((o) => o.gen.id);
     if (pubIds.length) {
       try {
         const r = await api.publishToShared(pubIds);
-        const succeeded = r.mirror_pending
-          ? Math.max(0, pubIds.length - (r.blocked ?? 0))
-          : (r.published ?? 0);
+        const succeeded = publishedSuccessCount(r, pubIds.length);
+        const confirming = r.confirming ?? [];
+        slow.push(...confirming);
         ok += succeeded;
-        fail += pubIds.length - succeeded;
+        fail += Math.max(0, pubIds.length - succeeded - confirming.length);
         mirrorPending ||= !!r.mirror_pending;
         // 전부 됐을 때만 '공유됨'으로 적는다 — 답에는 수만 있어, 일부만 됐으면 어느 것인지 모른다(그때는 앞의 기록도 지운다).
         //  안 적으면 방금 '공유 해제'로 적어 둔 기록이 남아, 발행한 뒤의 ↑ 가 또 발행이 된다(Codex 3차)
-        const all = succeeded === pubIds.length;
+        const all = succeeded === pubIds.length && !confirming.length;
         for (const id of pubIds) note(id, all ? { shared: true, is_final: false, is_held: false } : null);
       } catch (error) {
         // 서버가 늦어 결과 불명이면 실패가 아니라 '확인 중' — 끝은 원장으로 확인한다(Jay 결정 10A)
