@@ -646,6 +646,7 @@ def overview(backfill_projects: bool = False) -> dict[str, Any]:
         "subs": subs,
         "totals": {
             **subtotal,
+            "archived_workspace_count": len(archived_ids),
             # 앞으로 30일 동안 자동으로 나갈 정기 할당 합(주·일 주기는 횟수만큼) — 예정표와 같은 값
             "recurring_30d": credit_plan._shown(sum(float(s["monthly_topup"] or 0) * len(s["upcoming"]) for s in subs)),
             "topups_cycle": sum(s["topups_cycle"]["credits"] for s in subs),

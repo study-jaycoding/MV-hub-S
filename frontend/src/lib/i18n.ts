@@ -603,6 +603,7 @@ const EN: Record<string, string> = {
   "지난 달": "Last month",
   "사용 기록": "Usage records",
   "확인 안 된 서브 {count}곳": "{count} subspaces not confirmed",
+  "내린 서브 {count}곳 포함": "Archived subspaces included ({count})",
   "금액 미확인 {unknown}곳 · 확인 시각 미상 {legacy}곳 · 오래된 확인 {stale}곳": "Amount unknown: {unknown} · Confirmation time unknown: {legacy} · Old confirmation: {stale}",
   "계산할 수 없음": "Cannot calculate",
   "일별 잔액 확인이 쌓이는 중입니다 · {count}일 기록": "Collecting daily balance confirmations · {count} days recorded",

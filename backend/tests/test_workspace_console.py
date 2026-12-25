@@ -354,7 +354,8 @@ def test_archived_balance_quality_is_preserved(isolated, monkeypatch, basis):
     alloc = after["allocation"]
     assert alloc["complete"] is complete and not alloc["fresh"]
     assert (alloc["unused"], alloc["allocated"], alloc["spent"]) == ((100, 100, 0) if complete else (20, None, None))
-    assert after["totals"] == before["totals"]
+    assert before["totals"]["archived_workspace_count"] == 0
+    assert after["totals"] == {**before["totals"], "archived_workspace_count": 1}
 
 
 def test_archived_budget_is_derived_only_before_switch(isolated):

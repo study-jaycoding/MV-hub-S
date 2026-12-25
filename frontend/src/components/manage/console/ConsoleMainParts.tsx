@@ -24,6 +24,7 @@ export function PoolCard({ data, canEdit, onChanged }: { data: ConsoleOverview; 
   // 막대 = 할당된 크레딧만(사용 | 미사용). 할당 가능은 범례에만 — 힉스필드 'Allocated usage' 와 같은 모양.
   const complete = data.allocation.complete !== false && allocated != null && spent != null;
   const unconfirmed = balanceUnconfirmedCount(data.totals);
+  const archived = data.totals?.archived_workspace_count ?? 0;
   const pct = (v: number | null) => (allocated != null && allocated > 0 && v != null ? `${(Math.max(v, 0) / allocated) * 100}%` : "0%");
   const allocTile = (
     <>
@@ -46,7 +47,10 @@ export function PoolCard({ data, canEdit, onChanged }: { data: ConsoleOverview; 
         </div> : <div className="wc-note">{t("계산할 수 없음")}</div>}
         <div className="wc-pool-legend">
           <span><i className="spent" /><b>{complete ? formatCredits(spent) : "—"}</b> 사용</span>
-          <span><i className="unused" /><b>{formatCredits(unused)}</b> 미사용(서브 잔액) {unconfirmed > 0 ? <span className="wc-chip" title={t("금액 미확인 {unknown}곳 · 확인 시각 미상 {legacy}곳 · 오래된 확인 {stale}곳").replace("{unknown}", String(data.totals.unknown_workspace_count ?? 0)).replace("{legacy}", String(data.totals.legacy_workspace_count ?? 0)).replace("{stale}", String(data.totals.stale_workspace_count ?? 0))}>{t("확인 안 된 서브 {count}곳").replace("{count}", String(unconfirmed))}</span> : null}</span>
+          <span><i className="unused" /><b>{formatCredits(unused)}</b> 미사용(서브 잔액){" "}
+            {archived > 0 ? <span className="wc-chip">{t("내린 서브 {count}곳 포함").replace("{count}", String(archived))}</span> : null}
+            {unconfirmed > 0 ? <span className="wc-chip" title={t("금액 미확인 {unknown}곳 · 확인 시각 미상 {legacy}곳 · 오래된 확인 {stale}곳").replace("{unknown}", String(data.totals.unknown_workspace_count ?? 0)).replace("{legacy}", String(data.totals.legacy_workspace_count ?? 0)).replace("{stale}", String(data.totals.stale_workspace_count ?? 0))}>{t("확인 안 된 서브 {count}곳").replace("{count}", String(unconfirmed))}</span> : null}
+          </span>
           <span><i className="avail" /><b>{formatCredits(pool)}</b> 할당 가능</span>
         </div>
         <div className="wc-note">{source === "baseline"
