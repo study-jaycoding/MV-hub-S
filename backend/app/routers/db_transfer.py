@@ -918,6 +918,9 @@ async def import_db(request: Request, file: UploadFile = File(...)):
     가져온 DB는 현재 스키마로 마이그레이션하고 신원 캐시를 리셋한다.
     AUTH on(공유 서버)에선 admin 만 — 임의 DB 로 서버를 덮어쓰는 행위 차단. AUTH off(로컬)면 통과."""
     require_admin(request)
+    # 첫 await 전에 접수 계정을 확정한다. 경로/포인터만 읽고 DB 연결은 열지 않는다.
+    account = getattr(getattr(request, "state", None), "account", None) or {}
+    expected = _capture_restore_target_nowait(agent_email=norm_email(account.get("email")))
     await asyncio.to_thread(_require_local_when_open, request)
     try:
         upload_limits.validate_upload_batch(
@@ -936,9 +939,6 @@ async def import_db(request: Request, file: UploadFile = File(...)):
             headers=upload_limits.limit_headers(upload_limits.DB_UPLOAD_FILE_MAX_BYTES),
         ) from exc
 
-    # 첫 await 전에 접수 계정을 확정한다. 경로/포인터만 읽고 DB 연결은 열지 않는다.
-    account = getattr(getattr(request, "state", None), "account", None) or {}
-    expected = _capture_restore_target_nowait(agent_email=norm_email(account.get("email")))
     expected = await to_thread_non_abandon(_complete_restore_target, expected)
     # 전체 파일을 bytes로 복제하지 않고 1MiB씩 임시파일로 옮긴 뒤 검증한다. 난수 이름으로
     # 동시 가져오기 충돌을 막고, 성공·실패 어느 경로에서도 finally로 정리한다.
