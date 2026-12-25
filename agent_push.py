@@ -4108,9 +4108,9 @@ def _submit_one_attempt(
         if r.get("claim_phase") == "claimed" and not _begin_submission(
             server, token, rid, agent_id, submission_fingerprint
         ):
-            # 개별 거절은 이번 사이클의 재선점만 막고 이미 가져온 다른 요청은 계속 제출한다.
-            account.returned.set()
-            _release_claim(server, token, rid, agent_id)
+            # 실제로 대기열에 돌려놓은 경우만 이번 사이클의 재선점을 막는다.
+            if _release_claim(server, token, rid, agent_id):
+                account.returned.set()
             if not account.stop.is_set():
                 print("  ✗ 서버 제출 허가를 확인하지 못해 생성하지 않았습니다")
             return None

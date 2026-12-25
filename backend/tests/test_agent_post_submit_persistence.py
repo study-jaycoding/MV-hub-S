@@ -201,6 +201,38 @@ def test_hf_begin_refusal_scope(harness, monkeypatch, status, reason, held):
     assert agent._next_wait_seconds() == (agent._DIRECT_CHECK_INTERVAL_SECONDS if held else None)
 
 
+def test_cancelled_claim_refills_slot_before_other_submit_finishes(harness, monkeypatch):
+    h = harness
+    agent = h.agent
+    slow = Future()
+    fresh = dict(h.requests[0], id="rid-2")
+    original = agent._LOCAL_OPENER.open
+
+    def respond(request, **kwargs):
+        if "/rid-0/" in request.full_url:  # 취소돼 제출 승인과 반환이 모두 거절된다.
+            raise urllib.error.HTTPError(request.full_url, 409, "cancelled", {}, io.BytesIO(b"{}"))
+        return original(request, **kwargs)
+
+    class BusyExecutor(InlineExecutor):
+        def submit(self, function, *args):
+            if args[4] is h.requests[1]:
+                return slow
+            return super().submit(function, *args)
+
+    def finish_slow(*args, **kwargs):
+        assert [job["rid"] for job in h.active().values()] == [fresh["id"]]
+        slow.set_result(None)
+
+    monkeypatch.setattr(agent._LOCAL_OPENER, "open", respond)
+    agent.ThreadPoolExecutor = BusyExecutor
+    agent.futures_wait = finish_slow
+    agent._SUBMIT_WORKERS = 2
+    agent._claim_pending = Mock(side_effect=[(200, h.requests), (200, [fresh]), (200, [])])
+    assert agent.execute_pending(SERVER, TOKEN, "cli") == 3
+    assert agent._claim_pending.call_args_list[1].args[2] == 1
+    assert len(h.creates) == 1
+
+
 def test_hf_recheck_when_credentials_reappear(harness, tmp_path):
     agent = harness.agent
     path = tmp_path / "credentials.json"
