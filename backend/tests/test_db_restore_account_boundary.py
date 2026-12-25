@@ -233,6 +233,18 @@ def test_switch_rejects_before_flush_or_target_writes(hub, monkeypatch, route, f
     hub.activate.assert_not_called()
 
 
+def test_import_rejects_account_switch_during_local_check(hub, monkeypatch):
+    """로컬 검사는 스레드에서 기다린다 — 그사이 바뀐 계정의 DB 를 교체 대상으로 삼지 않는다."""
+    monkeypatch.setattr(db_transfer, "_require_local_when_open",
+                        lambda request: active_account.set_active(ACCOUNT_B, "uid-b"))
+    with pytest.raises(HTTPException) as error:
+        invoke(hub, monkeypatch, "import")
+    assert error.value.status_code == 409
+    assert {key: marker(path) for key, path in hub.paths.items()} == {key: key for key in hub.paths}
+    assert active_account.account_key() == ACCOUNT_B
+    assert_no_restore_temp(hub)
+
+
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("auth", (False, True))
 @pytest.mark.parametrize("fixed", (False, True))
