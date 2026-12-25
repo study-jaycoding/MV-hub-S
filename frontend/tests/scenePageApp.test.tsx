@@ -285,7 +285,7 @@ it("접수 복구가 필요한 재생성은 예약한 자리를 걷고 창 이�
   const common = { armedAutoTags: new Set<string>(), flash: vi.fn(), reload: async () => {}, bumpBoard: vi.fn() };
   let submission!: ReturnType<typeof useSceneGenerationSubmission>;
   function Submit() {
-    const links = useCanvasGenerationLinks({ authReady: false, scenes: [scene], canvasDocument, setGens: vi.fn() });
+    const links = useCanvasGenerationLinks({ authReady: false, scenes: [scene], canvasDocument, setGens: vi.fn(), filtersRef: { current: { tab: "compose" } } });
     const { onRegenerate } = useGenerationCardActions({ ...common, workspace, canFinalize: () => true, navTab: vi.fn() });
     submission = useSceneGenerationSubmission({ ...common, ...links, onRegenerate, activeScene: scene, workspaceContext: workspace,
       sceneWorkspaceBlock: null, batchCount: 1, armedFolder: null, flushScenePending: vi.fn(), reportPromptError: vi.fn(),

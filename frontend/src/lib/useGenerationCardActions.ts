@@ -37,6 +37,9 @@ interface UseGenerationCardActionsArgs {
   workspace: WorkspaceContext;
 }
 
+// 같은 태그 집합은 순서가 달라도 같은 요청이다. 캔버스는 이 본문으로 자리를 찾고 그대로 제출한다.
+export const regenerateBody = (g: Generation, tags: Set<string>) => ({ prompt: g.prompt, auto_tags: [...tags].sort() });
+
 export function useGenerationCardActions({
   recoveryTarget,
   armedAutoTags,
@@ -60,7 +63,13 @@ export function useGenerationCardActions({
     g: Generation,
     canvasLink?: CanvasGenerationLink,
     onDefinitiveReject?: () => void,
-    submission?: { scope: Pick<SubmissionContext, "operation" | "isCurrent">; destination?: SubmissionDestination },
+    submission?: {
+      scope: Pick<SubmissionContext, "operation" | "isCurrent">;
+      destination?: SubmissionDestination;
+      body?: ReturnType<typeof regenerateBody>;
+      onUnknown?: () => void;
+      rechecking?: boolean;
+    },
   ): Promise<Generation | null> => {
     if (g.execution_phase === "recovery_required") {
       onDefinitiveReject?.();
@@ -88,8 +97,7 @@ export function useGenerationCardActions({
     }
     const operationWorkspace = { ...workspace };
     const operationScope = submission?.scope ?? captureSubmissionScope(operationWorkspace);
-    // 구버전 prompt는 API 경계에서 복원된 값을 명시해 보낸다. 같은 태그 집합은 순서가 달라도 같은 요청이다.
-    const body = { prompt: g.prompt, auto_tags: [...armedAutoTags].sort() };
+    const body = submission?.body ?? regenerateBody(g, armedAutoTags);
     const key = canvasLink ? undefined : libraryRequestKey(operationScope.operation!, operationWorkspace, "regenerate", g.id, body);
     const request = key ? pendingRequestKey(key) : undefined;
     regenInFlightRef.current.add(g.id);
@@ -101,19 +109,20 @@ export function useGenerationCardActions({
       regenInFlightRef.current.delete(g.id); // 목록 갱신까지 잡고 있지 않는다
     }
     if (!result.generation) {
-      if (key && request && isReusedKeyConflict(request.reused, result.error)) {
-        forgetRequestKey(key, request.id);
-        if (operationScope.isCurrent!()) flash(t("앞서 보낸 같은 요청을 서버가 이미 받았습니다 — 라이브러리에서 결과를 먼저 확인하세요. 다시 누르면 새로 만들어 크레딧이 또 나갑니다."));
-        return null;
-      }
-      if (result.outcome.kind === "acceptance_unknown" || request?.reused) {
+      if (result.outcome.kind === "acceptance_unknown") submission?.onUnknown?.();
+      const rechecking = request?.reused ?? submission?.rechecking ?? false;
+      if (result.outcome.kind === "acceptance_unknown" || rechecking) {
         if (!operationScope.isCurrent!()) return null;
-        const reason = result.outcome.kind === "rejected" && result.error ? errorDetail(result.error) : "";
-        flash(canvasLink
-          ? t("접수됐는지 확인하지 못했습니다 — 캔버스의 결과 자리를 먼저 확인해 주세요")
+        const conflict = isReusedKeyConflict(rechecking, result.error);
+        const reason = result.error && (result.outcome.kind === "rejected" || conflict) ? errorDetail(result.error) : "";
+        const message = canvasLink
+          ? t("접수됐는지 확인하지 못했습니다 — 잠시 뒤 자동으로 확인합니다. 바로 확인하려면 결과 창에서 원본을 다시 누르세요.")
+          : conflict && request ? t("앞서 보낸 같은 요청을 서버가 이미 받았습니다 — 라이브러리에서 결과를 먼저 확인하세요. 다시 누르면 새로 만들어 크레딧이 또 나갑니다.")
           : request?.reused ? t("앞서 보낸 요청이 접수됐는지 확인하지 못했습니다 — 라이브러리에서 기존 요청을 먼저 확인해 주세요.")
-            + (reason ? " " + reason : "")
-          : t("재생성 요청이 접수됐는지 확인하지 못했습니다 — 다시 누르면 같은 요청으로 확인합니다."));
+          : t("재생성 요청이 접수됐는지 확인하지 못했습니다 — 다시 누르면 같은 요청으로 확인합니다.");
+        flash(message + (reason ? " " + reason : ""));
+        // 새 요청 비용을 알린 라이브러리 키만 해제한다. 캔버스 자리는 복구 결과를 따른다.
+        if (conflict && key && request) forgetRequestKey(key, request.id);
         return null;
       }
       if (key && request) forgetRequestKey(key, request.id);

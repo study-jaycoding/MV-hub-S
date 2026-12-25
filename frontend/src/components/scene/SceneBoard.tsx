@@ -258,6 +258,7 @@ import { SetCard } from "./cards/SetCard";
 import { ListCard, InputCount } from "./cards/ListCard";
 import { RenderCard, RenderBar } from "./cards/RenderCard";
 import { GenerationCard, ResultTagEditor } from "./cards/GenerationCard";
+import type { CanvasGenerationTarget } from "../../lib/canvasGenerationRecovery";
 import { useGenerationViewsSynced } from "../../lib/useGenerationViewsSynced";
 import { ComfyCard } from "./cards/ComfyCard";
 import { ModelCard } from "./cards/ModelCard";
@@ -525,7 +526,7 @@ interface Props {
   // 생성 결과 카드 = 히스토리 카드(HistoryBoardNode). 히스토리와 동일한 액션을 그대로 위임.
   onPreview?: (t: PreviewTarget) => void;
   onInfo?: (t: InfoTarget) => void;
-  onRegenerate?: (g: Generation) => void;
+  onRegenerate?: (g: Generation, target?: CanvasGenerationTarget) => void;
   onPublish?: (g: Generation) => void;
   onUnpublish?: (g: Generation) => void;
   onFinalize?: (g: Generation) => void;
@@ -548,7 +549,7 @@ interface Props {
   variantDraft?: VariantDraftControls; // ▤ 팝업 선택바의 Draft 생성(캔버스 선택바와 동일)
   onVariantDelete?: (sel: Generation[], current?: () => boolean) => Promise<string[]>; // 삭제 성공 id 반환
   // 캔버스에서 선택된 '결과 카드'들의 Generation 을 App 에 올려 프롬프트 위 선택바를 띄운다.
-  onSelectionGens?: (gens: Generation[]) => void;
+  onSelectionGens?: (gens: Generation[], target?: CanvasGenerationTarget) => void;
   // 선택바의 '삭제'·트레이 편집이 부를 명령형 핸들.
   actionRef?: MutableRefObject<{
     commitDocument: (command: CanvasInputCommand) => boolean;
@@ -3047,27 +3048,29 @@ export function SceneBoard({
     });
   const onSelGensRef = useRef(onSelectionGens);
   onSelGensRef.current = onSelectionGens;
-  const lastSelGensRef = useRef<Generation[]>([]);
+  const lastSelGensRef = useRef<{ gens: Generation[]; target?: CanvasGenerationTarget }>({ gens: [] });
   useEffect(() => {
     // 변형 팝업이 열려 있으면(그 자체 액션바가 있으니) 캔버스 선택바는 숨긴다 — 선택 자체는 유지.
     //  GPU 보기 모드도 숨긴다(선택바의 지우기·공유·폴더 지정은 변경이다) — 편집 모드로 돌아오면 다시 보인다.
-    const gens = cardMenu || !cardEditAllowed
+    const resultCards = cardMenu || !cardEditAllowed
       ? []
       : [...selected]
           .map((id) => cards.find((c) => c.id === id))
           .filter(
             (c): c is SceneCard =>
               !!c && c.kind === "generation" && !!c.genId && !!generationForCard(c, ownEntry(genData, c.genId))?.assets?.[0],
-          )
-          .map((c) => generationForCard(c, ownEntry(genData, c.genId!))!);
+          );
+    const gens = resultCards.map((c) => generationForCard(c, ownEntry(genData, c.genId!))!);
+    const target = resultCards.length === 1 ? { sceneId: cardsSceneId, cardId: resultCards[0].id } : undefined;
     // 같은 카드라도 자료가 바뀌었으면 다시 올린다(조작 규칙 42). 전엔 id 만 견줘, 고른 채로 공유를 풀거나 등급을 바꾼 카드가 App 의
     //  선택바에 옛 객체로 남았다 — [팀 공유]가 "공유할 항목이 없습니다"처럼 옛 상태로 대상을 가렸다. 자료는 내용이 같으면 같은 객체라
     //  (useSceneGenData 의 reconcileRecordState) 바뀌지 않은 동안에는 App 을 다시 깨우지 않는다.
     const last = lastSelGensRef.current;
-    if (gens.length === last.length && gens.every((g, index) => g === last[index])) return;
-    lastSelGensRef.current = gens;
-    onSelGensRef.current?.(gens);
-  }, [selected, cards, genData, cardMenu, cardEditAllowed]);
+    if (target?.sceneId === last.target?.sceneId && target?.cardId === last.target?.cardId
+      && gens.length === last.gens.length && gens.every((g, index) => g === last.gens[index])) return;
+    lastSelGensRef.current = { gens, target };
+    onSelGensRef.current?.(gens, target);
+  }, [selected, cards, cardsSceneId, genData, cardMenu, cardEditAllowed]);
   useEffect(() => () => onSelGensRef.current?.([]), []); // 언마운트 → 선택바 비우기
   // 명령형 핸들 바인딩은 렌더 중 write(비순수) 대신 커밋 후 useLayoutEffect 에서(refs 라 항상 최신).
   //  언마운트(탭 이탈·씬 언마운트) 시 핸들을 비워 옛 SceneBoard 클로저/refs 가 App 에 붙잡히지 않게 한다.

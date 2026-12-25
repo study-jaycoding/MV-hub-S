@@ -1115,7 +1115,7 @@ export function PartialEditModal({
         const error = result.error;
         const conflict = isReusedKeyConflict(reused, error);
         const unknown = reused || result.outcome.kind === "acceptance_unknown";
-        if (conflict || !unknown) {
+        if (!unknown) {
           forgetRequestKey(key, id);
           if (error instanceof HttpError && (error.status === 400 || error.status === 422)) discardNew();
         }
@@ -1123,8 +1123,11 @@ export function PartialEditModal({
           setSubmitting(false);
           if (!stillOpen()) return;
           if (conflict) {
+            const reason = errorDetail(error);
             setUncertain(null);
-            setError(t("앞서 보낸 같은 요청을 서버가 이미 받았습니다 — 라이브러리에서 결과를 먼저 확인하세요. 다시 누르면 새로 만들어 크레딧이 또 나갑니다."));
+            setError(t("앞서 보낸 같은 요청을 서버가 이미 받았습니다 — 라이브러리에서 결과를 먼저 확인하세요. 다시 누르면 새로 만들어 크레딧이 또 나갑니다.")
+              + (reason ? " " + reason : ""));
+            forgetRequestKey(key, id);
           } else if (unknown) {
             setUncertain({ body, id });
             const reason = result.outcome.kind === "rejected" && error ? requestError(errorDetail(error), error) : "";

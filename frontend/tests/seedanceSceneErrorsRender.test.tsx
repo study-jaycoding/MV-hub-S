@@ -29,7 +29,10 @@ const regenTarget = { id: "made-gen", prompt: "만든 것", model: "seedance_2_5
 let logoutResult = true;
 let logoutRun: Promise<unknown> | undefined;
 let gensWrites: unknown[] = [];
+let listFilters: { tab: string };
 let draftSelected = false;
+let selectedCardId: string;
+let selectedSceneId: string;
 let draftRun: Promise<void> | undefined;
 const draftTarget = { ...regenTarget, job_id: "synthetic-draft", is_mine: true, params: { draft: true } } as Generation;
 const noop = () => {};
@@ -67,8 +70,12 @@ function installAppBoundaries() {
   }
   vi.doMock("../src/components/app/SelectionActionBar", () => ({
     LibrarySelectionActionBar: () => null,
-    BoardSelectionActionBar: ({ onFinishDraft }: { onFinishDraft?: (generation: Generation, resolution: "1080p" | "4k") => Promise<void> }) => draftSelected ? (
-      <button onClick={() => { draftRun = Promise.resolve(onFinishDraft?.(draftTarget, "1080p")); }}>시험 Draft 완료</button>
+    BoardSelectionActionBar: ({ onFinishDraft, upscaleTarget }: {
+      onFinishDraft?: (generation: Generation, resolution: "1080p" | "4k") => Promise<void>;
+      upscaleTarget?: (g: Generation) => { cardId: string } | undefined;
+    }) => draftSelected ? (
+      <button data-upscale={upscaleTarget?.(draftTarget)?.cardId}
+        onClick={() => { draftRun = Promise.resolve(onFinishDraft?.(draftTarget, "1080p")); }}>시험 Draft 완료</button>
     ) : null,
   }));
   vi.doMock("../src/components/app/AppOverlays", () => ({
@@ -85,7 +92,7 @@ function installAppBoundaries() {
         </button>
         <button onClick={() => {
           if (!onRegenerate) throw new Error("App이 재생성 콜백을 연결하지 않았습니다.");
-          regenRuns.push(Promise.resolve(onRegenerate(regenTarget)));
+          regenRuns.push(Promise.resolve(onRegenerate(regenTarget, { sceneId: selectedSceneId, cardId: selectedCardId })));
         }}>
           시험 씬 재생성
         </button>
@@ -137,6 +144,7 @@ function installAppBoundaries() {
       return {
         scenes: [scene], activeSceneId: scene.id, activeScene: scene,
         sceneBinding: null, setSceneBinding: noop, sceneSelGens: draftSelected ? [draftTarget] : [], setSceneSelGens: noop,
+        sceneSelTarget: draftSelected ? { sceneId: selectedSceneId, cardId: selectedCardId } : undefined,
         sceneActionRef, flushScenePending: noop, flushBeforeSceneLeave: noop, canvasDocument: useMemo(() => createCanvasDocumentPort({ flushPending: noop, write: patchSceneById }), [patchSceneById]),
         selectScene: () => true, addScene: noop, importSceneSnapshot: noop, renameScene: noop,
         removeSceneById: noop, reorderScenes: noop, setSceneWorkspace: noop,
@@ -153,6 +161,7 @@ function installAppBoundaries() {
       const gensRef = useRef(gens);
       gensRef.current = gens;
       const filtersRef = useRef({ tab: "compose" });
+      listFilters = filtersRef.current;
       const projectsLoadedRef = useRef(true);
       return {
         gens, setGens, gensRef, facets, setFacets, filtersRef, projectsLoadedRef,
@@ -181,6 +190,8 @@ beforeEach(() => {
   logoutRun = undefined;
   gensWrites = [];
   draftSelected = false;
+  selectedCardId = "made";
+  selectedSceneId = scene.id;
   draftRun = undefined;
   reload.mockClear();
   installAppBoundaries();
@@ -198,6 +209,151 @@ afterEach(() => {
 });
 
 describe("App: 프롬프트 숨김 상태에서 씬의 부분 성공과 카드별 오류", () => {
+  const regenerate = async () => {
+    click(button(view.container, "시험 씬 재생성"));
+    await act(async () => { await Promise.all(regenRuns); });
+    await settle();
+  };
+  it("copy_B_regenerate_draft_upscale", async () => {
+    draftSelected = true;
+    selectedCardId = "copy";
+    scene.cards.push({ ...scene.cards.find(c => c.id === "made")!, id: "copy" });
+    const prepare = vi.fn((_id, _body, _ws, link) => async () => ({ ...regenTarget, id: link.generation_id }));
+    Object.assign(boundary.api, { prepareRegenerate: prepare });
+    const { default: App } = await import("../src/App");
+    act(() => view.root.render(<App />)); await settle();
+    const finish = button(view.container, "시험 Draft 완료");
+    expect.soft(finish.getAttribute("data-upscale")).toBe("copy");
+    click(finish);
+    await act(async () => { await draftRun; });
+    await regenerate();
+    expect(prepare.mock.calls.map(call => call[3].card_id)).toEqual(["copy", "copy"]);
+    expect(scene.cards.find(c => c.id === "made")!.genIds).toEqual(["made-gen"]);
+    expect(scene.cards.find(c => c.id === "copy")!.genIds).toHaveLength(3);
+  }, 20_000);
+
+  it.each(["removed", "other-page", "wrong-source"])("removed_target_never_falls_back (%s)", async reason => {
+    draftSelected = true;
+    if (reason === "other-page") selectedSceneId = "other";
+    else selectedCardId = reason === "removed" ? "removed" : "valid";
+    const prepare = vi.fn(() => async () => regenTarget);
+    Object.assign(boundary.api, { prepareRegenerate: prepare });
+    const { default: App } = await import("../src/App");
+    act(() => view.root.render(<App />)); await settle();
+    click(button(view.container, "시험 Draft 완료"));
+    await act(async () => { await draftRun; });
+    await regenerate();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(sceneWrites).toBe(0);
+  }, 20_000);
+
+  it("team_excludes_local_queue — 부분 수정·업스케일 응답 시점의 탭을 따른다", async () => {
+    const Queue = ({ onQueued }: { onQueued: (g: Generation) => void }) =>
+      <button data-queue onClick={() => onQueued(regenTarget)} />;
+    vi.doMock("../src/components/edit/PartialEditHost", () => ({ PartialEditHost: Queue }));
+    vi.doMock("../src/components/upscale/UpscaleHost", () => ({ UpscaleHost: Queue }));
+    try {
+      const { default: App } = await import("../src/App");
+      act(() => view.root.render(<App />)); await settle();
+      const buttons = view.container.querySelectorAll<HTMLButtonElement>("[data-queue]");
+      expect(buttons).toHaveLength(2);
+      listFilters.tab = "team";
+      buttons.forEach(click);
+      expect(gensWrites).toHaveLength(0);
+      listFilters.tab = "compose";
+      buttons.forEach(click);
+      expect(gensWrites).toHaveLength(2);
+    } finally {
+      vi.doUnmock("../src/components/edit/PartialEditHost");
+      vi.doUnmock("../src/components/upscale/UpscaleHost");
+    }
+  }, 20_000);
+
+  it("같은 원본을 복사한 A·B에서 미확인 재생성 자리를 따로 유지한다", async () => {
+    scene.cards.push({ ...scene.cards.find(c => c.id === "made")!, id: "copy" });
+    const prepare = vi.fn((_id, _body, _ws, _link) => async () => { throw new TypeError("lost"); });
+    Object.assign(boundary.api, { prepareRegenerate: prepare });
+    const { default: App } = await import("../src/App");
+    act(() => view.root.render(<App />)); await settle();
+    for (const id of ["made", "copy", "made", "copy"]) {
+      selectedCardId = id;
+      await regenerate();
+    }
+    const links = prepare.mock.calls.map(call => call[3]);
+    expect(links.map(link => link.card_id)).toEqual(["made", "copy", "made", "copy"]);
+    expect(links[0].attempt_id).not.toBe(links[1].attempt_id);
+    expect(links.slice(2)).toEqual(links.slice(0, 2));
+  }, 20_000);
+
+  it("재확인 도중 최초 예약의 2분 경계를 넘어 응답을 또 잃어도 같은 자리로 확인한다", async () => {
+    const retry = deferred<void>();
+    const send = vi.fn().mockRejectedValueOnce(new TypeError("lost"))
+      .mockImplementationOnce(async () => { await retry.promise; throw new TypeError("lost again"); });
+    const prepare = vi.fn((_id, _body, _ws, link) => send.mockResolvedValue({ ...regenTarget, id: link.generation_id }));
+    Object.assign(boundary.api, { prepareRegenerate: prepare });
+    const { default: App } = await import("../src/App");
+    act(() => view.root.render(<App />)); await settle();
+    await regenerate();
+    const made = () => scene.cards.find(c => c.id === "made")!;
+    const first = prepare.mock.calls[0][3];
+    const start = made().pendingGenerationAttempts![0].createdAt;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start + 119_000);
+    try {
+      click(button(view.container, "시험 씬 재생성"));
+      await settle();
+      expect(send).toHaveBeenCalledTimes(2);
+      clock.mockReturnValue(start + 120_001);
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await settle();
+      expect.soft(made().pendingGenerationAttempts?.[0]?.createdAt).toBe(start + 119_000);
+    } finally {
+      await act(async () => { retry.resolve(); await Promise.all(regenRuns); });
+      clock.mockRestore();
+    }
+    await regenerate();
+    expect(prepare.mock.calls.map(call => call[3])).toEqual([first, first, first]);
+  }, 20_000);
+
+  it.each(["accepted", "attached", "gone"])("unknown_regen_reuses_link_until_reconciled (%s)", async outcome => {
+    const { HttpError } = await import("../src/lib/http");
+    const send = vi.fn().mockRejectedValueOnce(new TypeError("lost"))
+      .mockRejectedValueOnce(new HttpError(outcome === "accepted" ? 400 : 409, "서버에서 이어 갈 수 없음"));
+    const prepare = vi.fn((_id, _body, _ws, link) => {
+      send.mockResolvedValue({ ...regenTarget, id: link.generation_id });
+      return send;
+    });
+    Object.assign(boundary.api, { prepareRegenerate: prepare });
+    const { default: App } = await import("../src/App");
+    act(() => view.root.render(<App />)); await settle();
+    const made = () => scene.cards.find(c => c.id === "made")!;
+    await regenerate();
+    const first = prepare.mock.calls[0][3];
+    expect.soft(view.container.textContent).toContain("잠시 뒤 자동으로 확인합니다.");
+    sceneConfirmFails = true;
+    await regenerate();
+    expect(send).toHaveBeenCalledTimes(1);
+    sceneConfirmFails = false;
+    await regenerate();
+    expect.soft(view.container.textContent).toContain("결과 창에서 원본을 다시 누르세요. 서버에서 이어 갈 수 없음");
+    expect(prepare.mock.calls.at(-1)![3]).toEqual(first);
+    expect(made().pendingGenerationAttempts?.map(a => a.attemptId)).toEqual([first.attempt_id]);
+    if (outcome !== "accepted") {
+      // 표식 없는 409 자체로는 예약을 지우지 않는다. 창 복귀 때 실제 복구 훅이 서버 연결을 대조한다.
+      if (outcome === "attached") boundary.api.resolveCanvasGenerationLinks.mockResolvedValue({ links: [first] });
+      else made().pendingGenerationAttempts![0].createdAt -= 120_001;
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await settle();
+      expect(made().pendingGenerationAttempts).toBeUndefined();
+      expect(made().genIds?.includes(first.generation_id)).toBe(outcome === "attached");
+    }
+    await regenerate();
+    expect(send).toHaveBeenCalledTimes(outcome === "attached" ? 2 : 3);
+    if (outcome === "attached") expect(view.container.textContent).toContain("앞서 보낸 재생성 요청이 이미 이 카드에 연결됐습니다. 한 장 더 만들려면 다시 누르세요.");
+    if (outcome === "accepted") expect(prepare.mock.calls.at(-1)![3]).toEqual(first);
+    if (outcome !== "gone") await regenerate();
+    expect(prepare.mock.calls.at(-1)![3].attempt_id).not.toBe(first.attempt_id);
+  }, 20_000);
+
   it.each([false, true])("Draft 확정 거절 뒤 현재 문맥에서만 표식을 정리한다(계정 ABA=%s)", async (aba) => {
     draftSelected = true;
     const { setAccountScope } = await import("../src/lib/accountScope");

@@ -8,7 +8,9 @@ import { relationProblem, PAGE_RELATION_MESSAGE } from "./scenePages";
 import { api } from "../api";
 import { t } from "./i18n";
 import type { Generation, ModelParam, WorkspaceContext } from "../types";
-import { listScenes, variantIds, type Scene, type SceneModelCfg } from "./scenes";
+import { listScenes, sceneCardFor, type Scene, type SceneModelCfg } from "./scenes";
+import { canvasGenerationState, type CanvasGenerationLink, type CanvasGenerationTarget } from "./canvasGenerationRecovery";
+import { libraryRequestKey } from "./pendingGenerationRequest";
 import { resolvePortEdges, type SceneGenerationRun } from "./sceneEdges";
 import { buildSceneGenerationJobInput, sceneAssignmentParams, type SceneGenerationJobInput } from "./sceneGenerationInputs";
 import { acquireSceneGeneration, executeSceneGenerationBatch } from "./sceneGenerationSubmission";
@@ -63,7 +65,7 @@ import { currentModelPolicy, modelBlockMessage } from "./modelPolicy";
 import { modelAllowed } from "./modelPolicyCore";
 import { SVG_REF_MESSAGE, isSvgWithReferences } from "./svgReference";
 import type { useCanvasGenerationLinks } from "./useCanvasGenerationLinks";
-import type { useGenerationCardActions } from "./useGenerationCardActions";
+import { regenerateBody, type useGenerationCardActions } from "./useGenerationCardActions";
 
 type CanvasLinks = ReturnType<typeof useCanvasGenerationLinks>;
 interface Options {
@@ -77,6 +79,7 @@ interface Options {
   flushScenePending: (sceneId: string) => void;
   prepareCanvasGenerationBatch: CanvasLinks["prepareCanvasGenerationBatch"];
   confirmCanvasGeneration: CanvasLinks["confirmCanvasGeneration"];
+  refreshCanvasGeneration: CanvasLinks["refreshCanvasGeneration"];
   settleCanvasGeneration: CanvasLinks["settleCanvasGeneration"];
   discardCanvasGeneration: CanvasLinks["discardCanvasGeneration"];
   onRegenerate: ReturnType<typeof useGenerationCardActions>["onRegenerate"];
@@ -90,15 +93,16 @@ interface Options {
 export function useSceneGenerationSubmission({
   activeScene, workspaceContext, sceneWorkspaceBlock, generationProjectId, batchCount,
   armedFolder, armedAutoTags, flushScenePending, prepareCanvasGenerationBatch, confirmCanvasGeneration,
-  settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash, reportPromptError,
+  refreshCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash, reportPromptError,
   mergeFacetTags, reload, bumpBoard,
 }: Options) {
   const uiContext = useRef({ sceneId: activeScene?.id });
   if (uiContext.current.sceneId !== activeScene?.id) uiContext.current = { sceneId: activeScene?.id };
   // 같은 생성물의 재생성이 도는 동안의 다시 누름은 pending 연결을 만들기 **전에** 막는다(조작 규칙 39 — 누름마다 유료 요청이 하나씩 나갔다).
   const sceneRegenInFlightRef = useRef(new Set<string>());
-  const onSceneRegenerate = async (g: Generation) => {
-    if (!activeScene) return;
+  const unknownRegens = useRef(new Map<string, CanvasGenerationLink>());
+  const onSceneRegenerate = async (g: Generation, target?: CanvasGenerationTarget) => {
+    if (!activeScene || (target && target.sceneId !== activeScene.id)) return;
     if (relationProblem(listScenes(null), activeScene.id)) { flash(t(PAGE_RELATION_MESSAGE)); return; }
     const blocked = modelBlockMessage(g.model); // 못 쓰는 모델은 pending 링크를 만들기 전에 거절
     if (blocked) {
@@ -118,25 +122,44 @@ export function useSceneGenerationSubmission({
     sceneRegenInFlightRef.current.add(g.id);
     try {
       flushScenePending(activeScene.id);
-      const latest = listScenes(null).find((scene) => scene.id === activeScene.id) || activeScene;
-      const target = latest.cards.find((card) => variantIds(card).includes(g.id));
-      if (!target) {
+      const latest = listScenes(null).find((scene) => scene.id === activeScene.id);
+      const card = latest && sceneCardFor(latest.cards, g.id, target?.cardId);
+      if (!card) {
         flash("재생성 결과를 쌓을 캔버스 카드를 찾지 못했습니다.");
         return;
       }
-      const link = (await prepareCanvasGenerationBatch(activeScene.id, [target.id]))[0];
+      const body = regenerateBody(g, armedAutoTags);
+      const key = JSON.stringify([activeScene.id, card.id,
+        libraryRequestKey(capturedScope.operation!, workspaceContext, "regenerate", g.id, body)]);
+      const previous = unknownRegens.current.get(key);
+      const state = previous && canvasGenerationState(previous);
+      if (previous && state !== "pending") unknownRegens.current.delete(key);
+      if (state === "attached") {
+        flash(t("앞서 보낸 재생성 요청이 이미 이 카드에 연결됐습니다. 한 장 더 만들려면 다시 누르세요."));
+        return;
+      }
+      const rechecking = state === "pending";
+      const link = rechecking ? previous : (await prepareCanvasGenerationBatch(activeScene.id, [card.id]))[0];
       const discard = () => {
-        if (link && capturedScope.isCurrent!()) discardCanvasGeneration(link);
+        // 재확인 실패는 앞선 요청이 접수되지 않았다는 증거가 아니다.
+        if (!rechecking && link && capturedScope.isCurrent!()) discardCanvasGeneration(link);
       };
       if (!operationScope.isCurrent!()) { discard(); return; }
       if (!link) {
         flash(t("재생성 위치를 저장하지 못해 제출을 중단했습니다."));
         return;
       }
-      await onRegenerate(g, link, discard, {
+      const generation = await onRegenerate(g, link, discard, {
         scope: operationScope,
-        destination: { confirm: () => confirmCanvasGeneration([link]), apply: generation => settleCanvasGeneration(link, generation) },
+        body,
+        rechecking,
+        onUnknown: () => unknownRegens.current.set(key, link),
+        destination: {
+          confirm: () => rechecking ? refreshCanvasGeneration(link) : confirmCanvasGeneration([link]),
+          apply: generation => settleCanvasGeneration(link, generation),
+        },
       });
+      if (generation) unknownRegens.current.delete(key);
     } finally {
       sceneRegenInFlightRef.current.delete(g.id);
     }

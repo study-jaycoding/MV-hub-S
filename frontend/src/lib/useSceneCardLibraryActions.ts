@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState, type MutableRefObject } from "react";
 import type { Generation } from "../types";
 import { applyWorkspaceReview, canOpenWorkspaceReview, type ReviewAction } from "./generationReview";
-import { variantIds, type SceneCard } from "./scenes";
+import { sceneCardFor, type SceneCard } from "./scenes";
 import { ownEntry } from "./ownEntry";
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "./workspaceCommand";
 import type { SceneGenDataApi, useSceneGenData } from "./useSceneGenData";
@@ -133,10 +133,8 @@ export function useSceneCardLibraryActions({ cardsRef, selectedRef, genDataRef, 
   const onNodeSConfirmNo = useCallback(() => setSConfirm(null), []);
   // T(태그) — 이 생성물이 얹힌 캔버스 카드를 찾아 그 카드의 태그 편집 팝업을 연다(# 키와 동일 경로).
   // 안정 참조(useCallback)라 HistoryBoardNode 의 memo 를 깨지 않는다.
-  const onNodeTag = useCallback((g: Generation) => {
-    const card = cardsRef.current.find(
-      (c) => (c.kind === "generation" || c.kind === "comfy" || c.kind === "kt") && variantIds(c).includes(g.id),
-    );
+  const onNodeTag = useCallback((g: Generation, cardId: string) => {
+    const card = sceneCardFor(cardsRef.current, g.id, cardId, "tag");
     if (card) {
       setTagEditCardId(card.id);
       setTagEditNodeGenId(g.id);

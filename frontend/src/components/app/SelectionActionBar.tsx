@@ -10,6 +10,7 @@ import { CompareIcon, GridIcon, KIND_ICON } from "../common/ViewIcons";
 import { downloadItemsForGenerations, type DownloadMode } from "../../lib/download";
 import { useT } from "../../lib/i18n";
 import { APP_EVENTS } from "../../lib/appEvents";
+import { flashMsg } from "../../lib/flash";
 import type { GradeMode } from "../../lib/gradeStep";
 import type { Generation, Project } from "../../types";
 import { canFinishDraft, draftRule, isDraftGeneration, normalizeSeedanceDraftParams, summarizeDraftChildren, type DraftResolution } from "../../lib/seedanceDraft";
@@ -219,9 +220,13 @@ function UpscaleButton({ selected, targetOf }: { selected: Generation[]; targetO
     <button
       className="sb-upscale"
       title={t("고른 결과를 더 큰 크기로 업스케일 — 결과는 새 카드")}
-      onClick={() => window.dispatchEvent(new CustomEvent(APP_EVENTS.upscale, {
-        detail: { genId: generation.id, mode: kind, ...targetOf?.(generation) },
-      }))}
+      onClick={() => {
+        const target = targetOf?.(generation);
+        if (targetOf && !target) return flashMsg(t("원본 카드를 찾지 못했습니다"));
+        window.dispatchEvent(new CustomEvent(APP_EVENTS.upscale, {
+          detail: { genId: generation.id, mode: kind, ...target },
+        }));
+      }}
     >
       ⤢ Upscale
     </button>

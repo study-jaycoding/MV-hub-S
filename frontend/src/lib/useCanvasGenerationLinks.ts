@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, type Dispatch, type SetStateAc
 import { api } from "../api";
 import { canvasTarget, type CanvasDocumentPort } from "../features/canvas/api";
 import { getAccountNamespace } from "./accountScope";
-import type { Generation } from "../types";
+import type { Filters, Generation } from "../types";
+import { mergeLocalGenerations } from "./usePromptCreatedActions";
 import { subscribeSceneSaveState, listPersistedScenes, listScenes, type Scene } from "./scenes";
 import {
   createCanvasGenerationLinks,
@@ -16,10 +17,11 @@ interface Args {
   authReady: boolean;
   scenes: Scene[];
   canvasDocument: CanvasDocumentPort;
+  filtersRef: { current: Pick<Filters, "tab"> };
   setGens: Dispatch<SetStateAction<Generation[]>>;
 }
 
-export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, setGens }: Args) {
+export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, filtersRef, setGens }: Args) {
   const generationWork = useRef(new Map<string, () => void>());
   const finishGeneration = (id: string) => { const done = generationWork.current.get(id); generationWork.current.delete(id); done?.(); };
   // 생성 표식이 **저장소 확정본**에 실제로 들어 있는가. 확정 Promise 가 true 여도, 그사이 대상 카드가
@@ -93,17 +95,13 @@ export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, se
   ) => {
     finishGeneration(generation.id);
     // 서버 성공은 카드 저장과 별개다. 연결 실패는 호출자가 반영 실패로 집계해 재제출을 막는다.
-    setGens((previous) =>
-      previous.some((item) => item.id === generation.id)
-        ? previous
-        : [generation, ...previous],
-    );
+    mergeLocalGenerations(filtersRef, setGens, [generation]);
     seedPending([generation.id]);
     // 띄우기 전에 낸 생성의 결과 — 캔버스가 다른 창에 떠 있으면 그 창의 복구(아래 recover)가 카드에 붙인다. 여기서 쓰면 그 창이 모른 채 덮는다
     if (!ownsScene(canvasSceneTarget(link.scene_id))) return;
     const receipt = canvasDocument.commit(canvasTarget(link.scene_id), { type: "settleGeneration", cardId: link.card_id, generationId: generation.id });
     if (!receipt.queued && listScenes(null).some(scene => scene.id === link.scene_id)) throw new Error("캔버스 생성 결과를 저장하지 못했습니다.");
-  }, [canvasDocument, setGens]);
+  }, [canvasDocument, filtersRef, setGens]);
   const discardCanvasGeneration = useCallback((link: CanvasGenerationLink) => {
     finishGeneration(link.generation_id);
     if (!ownsScene(canvasSceneTarget(link.scene_id))) return;
@@ -159,13 +157,7 @@ export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, se
           ]);
           if (!alive || accountNamespace !== getAccountNamespace()) return;
           const existing = new Set(Object.keys(batch.items));
-          if (existing.size) {
-            setGens((previous) => {
-              const known = new Set(previous.map((item) => item.id));
-              const fresh = Object.values(batch.items).filter((item) => !known.has(item.id));
-              return fresh.length ? [...fresh, ...previous] : previous;
-            });
-          }
+          mergeLocalGenerations(filtersRef, setGens, Object.values(batch.items));
           const resolvedAttemptIds = new Set(resolved.links.map((link) => link.attempt_id));
           const orphanLinks = attempts
             .filter(({ scene, attempt }) =>
@@ -219,11 +211,20 @@ export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, se
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [authReady, canvasAttemptSig, canvasDocument, setGens]);
+  }, [authReady, canvasAttemptSig, canvasDocument, filtersRef, setGens]);
   const confirmCanvasGeneration = useCallback((links: readonly CanvasGenerationLink[]): boolean => {
     const sceneIds = new Set(links.map(link => link.scene_id));
     return links.length > 0 && [...sceneIds].every(sceneId => ownsScene(canvasSceneTarget(sceneId))
       && canvasMarksPersisted(sceneId, links.filter(link => link.scene_id === sceneId)));
   }, []);
-  return { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration };
+  const refreshCanvasGeneration = useCallback(async (link: CanvasGenerationLink): Promise<boolean> => {
+    const target = canvasTarget(link.scene_id);
+    const createdAt = Date.now();
+    const receipt = canvasDocument.commit(target, { type: "reserveGeneration", links: [link], createdAt, refreshOnly: true });
+    if (!receipt.queued || !await receipt.confirmed) return false;
+    return [false, true].every(persisted => canvasDocument.snapshot(target, persisted)?.cards
+      .find(card => card.id === link.card_id && card.kind === "generation")?.pendingGenerationAttempts
+      ?.some(a => a.attemptId === link.attempt_id && a.generationId === link.generation_id && a.createdAt === createdAt));
+  }, [canvasDocument]);
+  return { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, refreshCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration };
 }

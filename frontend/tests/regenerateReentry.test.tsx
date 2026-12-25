@@ -260,7 +260,7 @@ it("regenerate_unknown_reject_reload_same_key", async () => {
 it("첫 409는 확인하고 같은 키의 미표식 409에서만 새 요청 비용을 알리고 키를 해제한다", async () => {
   const { run, flash, reject, canvas } = mountActions();
   const g = generation("conflict");
-  const conflict = async () => { throw new HttpError(409, "conflict"); };
+  const conflict = async () => { throw new HttpError(409, "409: KT 결과를 먼저 저장하세요."); };
   mocks.prepareRegenerate.mockReturnValue(conflict)
     .mockReturnValueOnce(conflict).mockReturnValueOnce(conflict)
     .mockReturnValueOnce(async () => generation("next"));
@@ -268,14 +268,31 @@ it("첫 409는 확인하고 같은 키의 미표식 409에서만 새 요청 비�
   expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("같은 요청으로 확인"));
   await run(g);
   expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("크레딧이 또 나갑니다"));
+  expect(flash).toHaveBeenLastCalledWith(expect.stringMatching(/나갑니다\. KT 결과를 먼저 저장하세요\.$/));
   expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.generationPending)!)).toEqual({});
   await run(g);
   const keys = mocks.prepareRegenerate.mock.calls.map(call => call[4]);
   expect(keys[1]).toBe(keys[0]);
   expect(keys[2]).not.toBe(keys[0]);
   await canvas(g);
-  expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("캔버스의 결과 자리"));
+  expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("결과 창에서 원본을 다시 누르세요."));
   expect(reject).not.toHaveBeenCalled();
+});
+
+it("재확인 409 안내 전에 계정이 바뀌면 원래 계정에서 같은 키로 다시 확인한다", async () => {
+  const { run, flash } = mountActions();
+  const g = generation("conflict-account");
+  mocks.prepareRegenerate.mockReturnValueOnce(async () => { throw new Error("offline"); })
+    .mockReturnValueOnce(async () => { setAccountScope("other"); throw new HttpError(409, "conflict"); })
+    .mockReturnValueOnce(async () => generation("found"));
+  await run(g);
+  flash.mockClear();
+  await run(g);
+  expect(flash).not.toHaveBeenCalled();
+  setAccountScope(null);
+  await run(g);
+  expect(new Set(mocks.prepareRegenerate.mock.calls.map(call => call[4])).size).toBe(1);
+  expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("앞서 보낸 요청으로 확인"));
 });
 
 it.each([403, 404, 422, 503, 409])("재확인 거절 %i의 이유와 앞선 접수 불명을 함께 알린다", async status => {
@@ -360,5 +377,5 @@ it("blocked_regenerate_releases_canvas_work", async () => {
   expect(send).not.toHaveBeenCalled();
   await canvas(g);
   expect(reject).toHaveBeenCalledTimes(3);
-  expect(flash).toHaveBeenLastCalledWith("접수됐는지 확인하지 못했습니다 — 캔버스의 결과 자리를 먼저 확인해 주세요");
+  expect(flash).toHaveBeenLastCalledWith("접수됐는지 확인하지 못했습니다 — 잠시 뒤 자동으로 확인합니다. 바로 확인하려면 결과 창에서 원본을 다시 누르세요.");
 });
