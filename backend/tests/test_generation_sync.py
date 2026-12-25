@@ -8,11 +8,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from app import db, repo
+from app import config, db, repo
 from app.repo import asset_registry
 from app.repo import manage
 from app.repo.generation_sync import NO_REVIVE_ERROR
 from app.routers import ingest
+from app.services import media_cache
 
 
 class GenerationSyncTests(unittest.TestCase):
@@ -147,6 +148,90 @@ class GenerationSyncTests(unittest.TestCase):
         self.assertEqual(refs["original"], ("ref", old, "image", 1))
         self.assertNotEqual(refs["fresh"][0], "ref")
         self.assertEqual(refs["fresh"][1:], (new, "video", 2))
+
+    def _trash_imported_original(self):
+        acc = self.authenticated_account()
+        original = self.parsed("original", creator_uid="user_other")
+        url = "https://cdn.example/old.png"
+        original["references"] = [
+            {"id": "ref", "type": "image", "file_path": url, "role": role, "position": pos,
+             "content_sha": "a" * 64, "content_bytes": 7}
+            for role, pos in (("@Image1", 2), ("@Image2", 5))
+        ]
+        repo.upsert_synced_generation(original, "me")
+        with db.get_connection() as conn:
+            gid = conn.execute("SELECT id FROM generation WHERE job_id='original'").fetchone()[0]
+        repo.publish(gid, "me")
+        child = repo.import_generation(gid, "me", creator_uid=acc["creator_uid"])
+        self.assertEqual([r[0] for r in self._reference_rows(child)], ["ref", "ref"])
+        self.assertEqual(repo.unpublish(gid), 1)
+        self.assertTrue(repo.delete_generation(gid))
+        return acc, gid, child, url
+
+    @staticmethod
+    def _reference_rows(gid):
+        with db.get_connection() as conn:
+            return [tuple(r) for r in conn.execute(
+                "SELECT r.id,r.file_path,r.type,gr.role,gr.position FROM gen_reference gr "
+                "JOIN reference r ON r.id=gr.reference_id WHERE gr.generation_id=? ORDER BY gr.position",
+                (gid,))]
+
+    @patch.object(config, "AUTH_ENABLED", True)
+    def test_restore_isolates_changed_imported_reference(self):
+        acc, gid, child, old = self._trash_imported_original()
+        new = "https://cdn.example/new.mp4"
+        job = {"id": "fresh", "status": "completed", "params": {"medias": [
+            {"role": "@Video1", "data": {"id": "ref", "url": new}}
+        ]}}
+        out = ingest._ingest_core(acc, [job], None, {"email": acc["email"]})
+        self.assertEqual((out.inserted, out.errors), (1, 0))
+        before = self._reference_rows(child)
+        self.assertEqual(before[0][:3], ("ref", new, "video"))
+        self.assertTrue(repo.restore_from_trash(gid, account_uid="user_other"))
+        restored = self._reference_rows(gid)
+        self.assertEqual([r[1:] for r in restored],
+                         [(old, "image", "@Image1", 2), (old, "image", "@Image2", 5)])
+        self.assertNotEqual(restored[0][0], "ref")
+        self.assertEqual(restored[0][0], restored[1][0])
+        self.assertEqual(self._reference_rows(child), before)
+
+    @patch.object(config, "AUTH_ENABLED", True)
+    def test_restore_reuses_unchanged_imported_reference(self):
+        _, gid, child, _ = self._trash_imported_original()
+        self.assertTrue(repo.restore_from_trash(gid, account_uid="user_other"))
+        self.assertEqual(self._reference_rows(gid), self._reference_rows(child))
+        with db.get_connection() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM reference").fetchone()[0], 1)
+
+    @patch.object(config, "AUTH_ENABLED", True)
+    def test_restore_rejects_unrelated_cache_with_stale_source_url(self):
+        _, gid, child, old = self._trash_imported_original()
+        local = media_cache.local_rel_for(old)
+        repo.update_reference_cache("ref", local, local, old)
+        other = media_cache.local_rel_for("https://cdn.example/other.png")
+        repo.update_reference_cache("ref", other, other, "https://cdn.example/other.png")
+        self.assertTrue(repo.restore_from_trash(gid, account_uid="user_other"))
+        self.assertEqual(self._reference_rows(gid)[0][1:3], (old, "image"))
+        self.assertEqual(self._reference_rows(child)[0][:3], ("ref", other, "image"))
+
+    @patch.object(config, "AUTH_ENABLED", True)
+    def test_restore_keeps_preserved_imported_reference(self):
+        _, gid, child, old = self._trash_imported_original()
+        local = media_cache.local_rel_for(old)
+        repo.update_reference_cache("ref", local, local, old)
+        self.assertTrue(repo.restore_from_trash(gid, account_uid="user_other"))
+        self.assertEqual(self._reference_rows(gid), self._reference_rows(child))
+        self.assertEqual(self._reference_rows(gid)[0][:3], ("ref", local, "image"))
+
+    @patch.object(config, "AUTH_ENABLED", False)
+    def test_local_restore_keeps_changed_imported_reference(self):
+        _, gid, child, _ = self._trash_imported_original()
+        item = self.parsed("fresh")
+        item["references"] = [{"id": "ref", "type": "video", "file_path": "https://cdn.example/new.mp4"}]
+        repo.upsert_synced_generation(item, "me")
+        self.assertTrue(repo.restore_from_trash(gid, account_uid="user_other"))
+        self.assertEqual(self._reference_rows(gid), self._reference_rows(child))
+        self.assertEqual(self._reference_rows(gid)[0][:3], ("ref", "https://cdn.example/new.mp4", "video"))
 
     def test_authenticated_ingest_reuses_first_reference_id_for_team_roles(self):
         acc = self.authenticated_account()
