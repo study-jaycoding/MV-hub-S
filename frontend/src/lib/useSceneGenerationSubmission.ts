@@ -79,6 +79,7 @@ interface Options {
   flushScenePending: (sceneId: string) => void;
   prepareCanvasGenerationBatch: CanvasLinks["prepareCanvasGenerationBatch"];
   confirmCanvasGeneration: CanvasLinks["confirmCanvasGeneration"];
+  refreshCanvasGeneration: CanvasLinks["refreshCanvasGeneration"];
   settleCanvasGeneration: CanvasLinks["settleCanvasGeneration"];
   discardCanvasGeneration: CanvasLinks["discardCanvasGeneration"];
   onRegenerate: ReturnType<typeof useGenerationCardActions>["onRegenerate"];
@@ -92,7 +93,7 @@ interface Options {
 export function useSceneGenerationSubmission({
   activeScene, workspaceContext, sceneWorkspaceBlock, generationProjectId, batchCount,
   armedFolder, armedAutoTags, flushScenePending, prepareCanvasGenerationBatch, confirmCanvasGeneration,
-  settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash, reportPromptError,
+  refreshCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash, reportPromptError,
   mergeFacetTags, reload, bumpBoard,
 }: Options) {
   const uiContext = useRef({ sceneId: activeScene?.id });
@@ -134,7 +135,7 @@ export function useSceneGenerationSubmission({
       const state = previous && canvasGenerationState(previous);
       if (previous && state !== "pending") unknownRegens.current.delete(key);
       if (state === "attached") {
-        flash(t("앞서 보낸 재생성 요청이 이미 이 카드에 연결됐습니다."));
+        flash(t("앞서 보낸 재생성 요청이 이미 이 카드에 연결됐습니다. 한 장 더 만들려면 다시 누르세요."));
         return;
       }
       const rechecking = state === "pending";
@@ -153,7 +154,10 @@ export function useSceneGenerationSubmission({
         body,
         rechecking,
         onUnknown: () => unknownRegens.current.set(key, link),
-        destination: { confirm: () => confirmCanvasGeneration([link]), apply: generation => settleCanvasGeneration(link, generation) },
+        destination: {
+          confirm: () => rechecking ? refreshCanvasGeneration(link) : confirmCanvasGeneration([link]),
+          apply: generation => settleCanvasGeneration(link, generation),
+        },
       });
       if (generation) unknownRegens.current.delete(key);
     } finally {

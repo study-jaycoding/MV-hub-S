@@ -1039,7 +1039,7 @@ export default function App() {
       }),
     [setFacets],
   );
-  const { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration } =
+  const { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, refreshCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration } =
     useCanvasGenerationLinks({ authReady, scenes: allScenes, canvasDocument, filtersRef, setGens });
   useCanvasComfyRuns({ authReady, authKey: libraryAuthKey, canvasDocument });
   const selectedGenerations = useMemo(() => generationsByIds(gens, selected), [gens, selected]);
@@ -2158,7 +2158,7 @@ export default function App() {
   const { onSceneRegenerate, generateCards, generateCardRuns } = useSceneGenerationSubmission({
     activeScene, workspaceContext, sceneWorkspaceBlock, generationProjectId: generationScope.project_id,
     batchCount, armedFolder, armedAutoTags, flushScenePending, prepareCanvasGenerationBatch, confirmCanvasGeneration,
-    settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash,
+    refreshCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash,
     reportPromptError: (message) => spotlightPromptRef.current?.reportError(message),
     mergeFacetTags, reload, bumpBoard,
   });

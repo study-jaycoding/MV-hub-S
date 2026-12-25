@@ -217,5 +217,14 @@ export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, fi
     return links.length > 0 && [...sceneIds].every(sceneId => ownsScene(canvasSceneTarget(sceneId))
       && canvasMarksPersisted(sceneId, links.filter(link => link.scene_id === sceneId)));
   }, []);
-  return { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration };
+  const refreshCanvasGeneration = useCallback(async (link: CanvasGenerationLink): Promise<boolean> => {
+    const target = canvasTarget(link.scene_id);
+    const createdAt = Date.now();
+    const receipt = canvasDocument.commit(target, { type: "reserveGeneration", links: [link], createdAt, refreshOnly: true });
+    if (!receipt.queued || !await receipt.confirmed) return false;
+    return [false, true].every(persisted => canvasDocument.snapshot(target, persisted)?.cards
+      .find(card => card.id === link.card_id && card.kind === "generation")?.pendingGenerationAttempts
+      ?.some(a => a.attemptId === link.attempt_id && a.generationId === link.generation_id && a.createdAt === createdAt));
+  }, [canvasDocument]);
+  return { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, refreshCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration };
 }

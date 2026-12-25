@@ -285,6 +285,35 @@ describe("App: 프롬프트 숨김 상태에서 씬의 부분 성공과 카드�
     expect(links.slice(2)).toEqual(links.slice(0, 2));
   }, 20_000);
 
+  it("재확인 도중 최초 예약의 2분 경계를 넘어 응답을 또 잃어도 같은 자리로 확인한다", async () => {
+    const retry = deferred<void>();
+    const send = vi.fn().mockRejectedValueOnce(new TypeError("lost"))
+      .mockImplementationOnce(async () => { await retry.promise; throw new TypeError("lost again"); });
+    const prepare = vi.fn((_id, _body, _ws, link) => send.mockResolvedValue({ ...regenTarget, id: link.generation_id }));
+    Object.assign(boundary.api, { prepareRegenerate: prepare });
+    const { default: App } = await import("../src/App");
+    act(() => view.root.render(<App />)); await settle();
+    await regenerate();
+    const made = () => scene.cards.find(c => c.id === "made")!;
+    const first = prepare.mock.calls[0][3];
+    const start = made().pendingGenerationAttempts![0].createdAt;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start + 119_000);
+    try {
+      click(button(view.container, "시험 씬 재생성"));
+      await settle();
+      expect(send).toHaveBeenCalledTimes(2);
+      clock.mockReturnValue(start + 120_001);
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await settle();
+      expect.soft(made().pendingGenerationAttempts?.[0]?.createdAt).toBe(start + 119_000);
+    } finally {
+      await act(async () => { retry.resolve(); await Promise.all(regenRuns); });
+      clock.mockRestore();
+    }
+    await regenerate();
+    expect(prepare.mock.calls.map(call => call[3])).toEqual([first, first, first]);
+  }, 20_000);
+
   it.each(["accepted", "attached", "gone"])("unknown_regen_reuses_link_until_reconciled (%s)", async outcome => {
     const { HttpError } = await import("../src/lib/http");
     const send = vi.fn().mockRejectedValueOnce(new TypeError("lost"))
@@ -299,13 +328,13 @@ describe("App: 프롬프트 숨김 상태에서 씬의 부분 성공과 카드�
     const made = () => scene.cards.find(c => c.id === "made")!;
     await regenerate();
     const first = prepare.mock.calls[0][3];
-    expect.soft(view.container.textContent).toContain("다시 누르면 같은 요청으로 확인");
+    expect.soft(view.container.textContent).toContain("잠시 뒤 자동으로 확인합니다.");
     sceneConfirmFails = true;
     await regenerate();
     expect(send).toHaveBeenCalledTimes(1);
     sceneConfirmFails = false;
     await regenerate();
-    expect(view.container.textContent).toContain("다시 누르면 같은 요청으로 확인합니다. 서버에서 이어 갈 수 없음");
+    expect.soft(view.container.textContent).toContain("결과 창에서 원본을 다시 누르세요. 서버에서 이어 갈 수 없음");
     expect(prepare.mock.calls.at(-1)![3]).toEqual(first);
     expect(made().pendingGenerationAttempts?.map(a => a.attemptId)).toEqual([first.attempt_id]);
     if (outcome !== "accepted") {
@@ -319,7 +348,7 @@ describe("App: 프롬프트 숨김 상태에서 씬의 부분 성공과 카드�
     }
     await regenerate();
     expect(send).toHaveBeenCalledTimes(outcome === "attached" ? 2 : 3);
-    if (outcome === "attached") expect(view.container.textContent).toContain("앞서 보낸 재생성 요청이 이미 이 카드에 연결됐습니다.");
+    if (outcome === "attached") expect(view.container.textContent).toContain("앞서 보낸 재생성 요청이 이미 이 카드에 연결됐습니다. 한 장 더 만들려면 다시 누르세요.");
     if (outcome === "accepted") expect(prepare.mock.calls.at(-1)![3]).toEqual(first);
     if (outcome !== "gone") await regenerate();
     expect(prepare.mock.calls.at(-1)![3].attempt_id).not.toBe(first.attempt_id);

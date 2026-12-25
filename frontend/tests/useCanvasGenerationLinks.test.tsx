@@ -101,6 +101,22 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, "locks");
 });
 
+it("재확인은 해당 자리 시각만 갱신하고 없어진 자리나 다른 결과를 다시 예약하지 않는다", async () => {
+  const mine = link(), other = link("other"), now = Date.now();
+  const prepared = prepareCanvasGenerationLinks([card()], [other, mine], now - 119_000).cards;
+  io.scenes = io.persisted = [scene(prepared)];
+  await show();
+  const refreshing = links.refreshCanvasGeneration(mine);
+  io.persisted = io.scenes;
+  expect(await refreshing).toBe(true);
+  expect(currentCard()).toEqual({ ...prepared[0], pendingGenerationAttempts: [
+    prepared[0].pendingGenerationAttempts![0], { ...prepared[0].pendingGenerationAttempts![1], createdAt: now },
+  ] });
+  expect(await links.refreshCanvasGeneration({ ...mine, generation_id: other.generation_id })).toBe(false);
+  expect(await links.refreshCanvasGeneration(link("gone"))).toBe(false);
+  expect(patch).toHaveBeenCalledOnce();
+});
+
 it("team_excludes_local_queue_settle_recovery", async () => {
   const mine = link(), queued = link("queued", "card-b");
   io.scenes = [scene(prepareCanvasGenerationLinks([card(), card("card-b")], [mine, queued]).cards)];

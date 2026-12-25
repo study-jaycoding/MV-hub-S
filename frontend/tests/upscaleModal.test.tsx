@@ -428,8 +428,12 @@ describe("upscale window", () => {
     expect(events.pop()).toEqual({ genId: "v1", mode: "video", sceneId: "s1", cardId: "c9" });
     await act(async () => root.render(<BoardSelectionActionBar selected={[video]} projects={[]} onShare={noop} onDownload={noop}
       onCompare={noop} onAssign={noop} onDelete={noop} upscaleTarget={() => undefined} />));
-    await act(async () => upscaleButton()!.click());
+    const flash = vi.fn();
+    window.addEventListener("ch:flash", flash);
+    try { await act(async () => upscaleButton()!.click()); }
+    finally { window.removeEventListener("ch:flash", flash); }
     expect(events).toEqual([]); // 지정한 카드가 사라졌으면 일반 업스케일로 보내지 않는다
     window.removeEventListener("ch:upscale", listen);
+    expect(flash).toHaveBeenCalledWith(expect.objectContaining({ detail: "원본 카드를 찾지 못했습니다" }));
   });
 });

@@ -275,7 +275,7 @@ it("첫 409는 확인하고 같은 키의 미표식 409에서만 새 요청 비�
   expect(keys[1]).toBe(keys[0]);
   expect(keys[2]).not.toBe(keys[0]);
   await canvas(g);
-  expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("다시 누르면 같은 요청으로 확인"));
+  expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("결과 창에서 원본을 다시 누르세요."));
   expect(reject).not.toHaveBeenCalled();
 });
 
@@ -377,5 +377,5 @@ it("blocked_regenerate_releases_canvas_work", async () => {
   expect(send).not.toHaveBeenCalled();
   await canvas(g);
   expect(reject).toHaveBeenCalledTimes(3);
-  expect(flash).toHaveBeenLastCalledWith("재생성 요청이 접수됐는지 확인하지 못했습니다 — 다시 누르면 같은 요청으로 확인합니다.");
+  expect(flash).toHaveBeenLastCalledWith("접수됐는지 확인하지 못했습니다 — 잠시 뒤 자동으로 확인합니다. 바로 확인하려면 결과 창에서 원본을 다시 누르세요.");
 });
