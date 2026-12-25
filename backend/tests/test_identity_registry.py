@@ -113,6 +113,16 @@ class IdentityRegistryTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row[0], "user_A")
 
+    def test_get_my_uid_keeps_synced_only_card_mine(self):
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO generation(id, job_id, worker_id, prompt, origin, creator_uid) "
+                "VALUES('uuid','job','me','p','synced','user_self')"
+            )
+        identity._MY_UID_CACHE[0] = None
+        self.assertEqual(identity.get_my_uid(), "user_self")
+        self.assertTrue(repo.get_generation("uuid")["is_mine"])
+
     def test_get_my_uid_uses_latest_local_generation_deterministically(self):
         with db.get_connection() as conn:
             conn.execute(
