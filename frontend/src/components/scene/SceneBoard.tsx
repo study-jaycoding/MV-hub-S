@@ -4135,6 +4135,10 @@ export function SceneBoard({
     ? { typeFilter: "all" as const, colorFilter: NO_FILTER, tagFilter: NO_FILTER, sharedOnly: false, reviewFilter, resolveKeys, commentOnly: false, finalOnly: false, hideFailed: false, folderSel: null }
     : { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, resolveKeys, commentOnly, finalOnly, hideFailed, folderSel },
   [spotOn, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, resolveKeys, commentOnly, finalOnly, hideFailed, folderSel]);
+  const historyFilters = useMemo(() => {
+    const { hideFailed: _, ...filters } = nodeFilters;
+    return { disabledIds, ...filters };
+  }, [disabledIds, nodeFilters]);
   const cullFocusedCard = document.activeElement?.closest<HTMLElement>(".scene-card[data-id]");
   const cullFocusedId = cullFocusedCard && scrollRef.current?.contains(cullFocusedCard) ? cullFocusedCard.dataset.id : undefined;
   const cullFitId = fitCardIdRef.current;
@@ -4774,9 +4778,7 @@ export function SceneBoard({
         runningScope={comfyRunningScope(getAccountNamespace(), scene.id)} loadingWorkflow={false} laneDelta={laneDelta}
         getNodePreview={() => () => {}} lastViewed={genViews.lastCardId === card.id}
         graph={{ cards, cardsById, edges, refParents, genData, missingIds }}
-        hist={{ disabledIds, typeFilter: nodeFilters.typeFilter, colorFilter: nodeFilters.colorFilter, tagFilter: nodeFilters.tagFilter,
-          sharedOnly: nodeFilters.sharedOnly, reviewFilter, resolveKeys: nodeFilters.resolveKeys, commentOnly: nodeFilters.commentOnly, finalOnly: nodeFilters.finalOnly,
-          folderSel: nodeFilters.folderSel, sConfirm: null, onSClick: () => {}, onSConfirmYes: () => {}, onSConfirmNo: () => {} }}
+        hist={{ ...historyFilters, sConfirm: null, onSClick: () => {}, onSConfirmYes: () => {}, onSConfirmNo: () => {} }}
         tagEdit={{ cardId: null, nodeGenId: null, enabled: false, hasAutoTags: false, autoTagOptions: [],
           applyCardTags: () => {}, applyCardAutoTags: () => {}, close: () => {} }}
         actions={{ applyComfyApi: async () => false, pickComfyFile: () => {}, enterComfy: () => {}, setComfyModalId: () => {},
@@ -5686,16 +5688,7 @@ export function SceneBoard({
                   lastViewed={genViews.lastCardId === card.id}
                   graph={{ cards, cardsById, edges, refParents, genData, missingIds }}
                   hist={{
-                    disabledIds,
-                    typeFilter: nodeFilters.typeFilter,
-                    colorFilter: nodeFilters.colorFilter,
-                    tagFilter: nodeFilters.tagFilter,
-                    sharedOnly: nodeFilters.sharedOnly,
-                    reviewFilter,
-                    resolveKeys: nodeFilters.resolveKeys,
-                    commentOnly: nodeFilters.commentOnly,
-                    finalOnly: nodeFilters.finalOnly,
-                    folderSel: nodeFilters.folderSel,
+                    ...historyFilters,
                     sConfirm,
                     canFinalize,
                     onSClick: onNodeSClick,
@@ -5790,17 +5783,8 @@ export function SceneBoard({
                   getNodePreview={getNodePreview}
                   lastViewed={genViews.lastCardId === card.id}
                   hist={{
-                    disabledIds,
-                    typeFilter: nodeFilters.typeFilter,
-                    colorFilter: nodeFilters.colorFilter,
-                    tagFilter: nodeFilters.tagFilter,
-                    sharedOnly: nodeFilters.sharedOnly,
-                    reviewFilter,
-                    resolveKeys: nodeFilters.resolveKeys,
-                    commentOnly: nodeFilters.commentOnly,
-                    finalOnly: nodeFilters.finalOnly,
+                    ...historyFilters,
                     hideFailed: nodeFilters.hideFailed,
-                    folderSel: nodeFilters.folderSel,
                     sConfirm,
                     canFinalize,
                     onSClick: onNodeSClick,
@@ -6398,7 +6382,7 @@ export function SceneBoard({
                   fill={fill}
                   getNodePreview={getNodePreview}
                   lastViewed={genViews.lastCardId === card.id}
-                  hist={{ disabledIds, ...nodeFilters, onInfo }}
+                  hist={{ ...historyFilters, hideFailed: nodeFilters.hideFailed, onInfo }}
                 />
               ) : !boardHasReadBody(card.kind) ? (
                 <div style={{ position: "absolute", inset: 0 }} onDoubleClick={(event) => {
