@@ -1356,6 +1356,14 @@ def test_account_cycle_does_not_cache_transient_cli_failure() -> None:
         assert "email" not in agent._ACCT_CYCLE  # 실패는 미캐시
         assert agent._cycle_account_email("cli") == "me@x.com"  # 재시도로 복구
         assert agent._ACCT_CYCLE["email"] == "me@x.com"
+        assert "email_failed" not in agent._ACCT_CYCLE
+
+        agent._begin_account_cycle()
+        with patch.object(agent, "_cli_account_email", return_value=None):
+            assert agent._cycle_account_email("cli") is None
+        agent._cycle_collect_account_status("cli")
+        assert agent._ACCT_CYCLE["email"] == "me@x.com"
+        assert "email_failed" not in agent._ACCT_CYCLE
 
     # collect 실패(acct 비-dict)도 캐시하지 않는다.
     with patch.object(agent, "_collect_account_status", return_value=(None, {"scope": "unknown"})):
@@ -2402,7 +2410,7 @@ def test_agent_submission_stage_adapters_match_server_contract():
     assert urlsplit(recovery_call.args[1]).path == (
         "/api/gen-requests/request-1/recovery-required"
     )
-    assert begin_call.kwargs == {"token": "token-1", "timeout": 15, "hf_email": ""}
+    assert begin_call.kwargs == {"token": "token-1", "timeout": 15, "hf_email": "", "response_headers": {}}
     assert release_call.kwargs == {"token": "token-1"}
     assert recovery_call.kwargs == {"token": "token-1", "timeout": 15}
 

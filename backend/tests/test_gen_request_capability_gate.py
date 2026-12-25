@@ -21,6 +21,37 @@ from app.services.agent_signals import AgentSignals
 _MISSING_REFERENCES = object()
 
 
+def test_hf_telemetry_task_does_not_inherit_claim_pin(monkeypatch):
+    from app.routers import _telemetry
+
+    router = gen_requests_router
+    active = router.active_account
+    email = "worker@example.com"
+    monkeypatch.setattr(router, "AUTH_ENABLED", False)
+    monkeypatch.setattr(active.config, "AUTH_ENABLED", False)
+    monkeypatch.setattr(active, "capture_account_pin", lambda: (email, "worker"))
+    monkeypatch.setattr(active, "_read_pointer", lambda: None)
+    monkeypatch.setattr(router, "_require_account", lambda _: {"email": email})
+    monkeypatch.setattr(router, "update_in_progress", lambda: False)
+    monkeypatch.setattr(router, "_require_generation_deployment_open", AsyncMock())
+    monkeypatch.setattr(router, "claim_gen_requests", AsyncMock(return_value=[{"id": "rid"}]))
+    monkeypatch.setattr(_telemetry, "MANAGE_ENABLED", True)
+    monkeypatch.setattr(_telemetry, "_scheduler_loop", None)
+    monkeypatch.setattr(_telemetry, "_drain_task", None)
+    monkeypatch.setattr(_telemetry, "_drain_version", 0)
+    monkeypatch.setattr(_telemetry, "_DEBOUNCE_SECONDS", 0)
+    observed = []
+    monkeypatch.setattr(_telemetry, "drain_telemetry", lambda: observed.append(active.account_key()))
+
+    async def run():
+        request = Request({"type": "http", "headers": [(b"x-mvhub-hf-email", email.encode())]})
+        assert await router.pending_gen_requests(request, capability="submission-stage", agent_id="agent")
+        await _telemetry._drain_task
+
+    asyncio.run(run())
+    assert observed == [None]
+
+
 class TestGenRequestCapabilityGate:
     @pytest.mark.parametrize("model", ["seed_audio", "elevenlabs_v4", "elevenlabs_v4_turbo", "qwen_audio_tts"])
     @pytest.mark.parametrize("marked", [False, True])
@@ -157,6 +188,7 @@ class TestGenRequestCapabilityGate:
             with pytest.raises(HTTPException) as error:
                 await router.begin_gen_request_submission(rid, bad, **options)
             assert error.value.status_code == 409
+            assert (error.value.headers or {}).get("X-MVHub-HF-Check") == reason
             assert repo.get_gen_request(rid)["status"] == repo.get_generation(gid)["status"] == "pending"
             assert ingest.agent_status(bad)["hf_hold"] == reason
             assert len(await router.pending_gen_requests(good, response=response, **options)) == 1
@@ -200,6 +232,7 @@ class TestGenRequestCapabilityGate:
         with pytest.raises(HTTPException) as error:
             asyncio.run(router.begin_gen_request_submission(rid, request, **options))
         assert error.value.status_code == 409
+        assert (error.value.headers or {}).get("X-MVHub-HF-Check") == "unknown"
         assert repo.get_gen_request(rid)["status"] == "pending"
 
     def test_legacy_agent_cannot_claim_and_request_stays_pending(self):
@@ -620,6 +653,7 @@ class TestGenRequestCapabilityGate:
                 )
 
         assert exc.value.status_code == 409
+        assert "X-MVHub-HF-Check" not in (exc.value.headers or {})
         assert "업데이트" in str(exc.value.detail)
         assert repo.get_gen_request(rid)["status"] == "pending"
         assert repo.get_generation(gen_id)["status"] == "pending"

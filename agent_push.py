@@ -1265,6 +1265,8 @@ def _http(method: str, url: str, token: str | None = None, body: dict | None = N
                 response_headers["hf_check"] = r.headers.get("X-MVHub-HF-Check")
             return r.status, json.loads(r.read().decode() or "null")
     except urllib.error.HTTPError as e:
+        if response_headers is not None:
+            response_headers["hf_check"] = (e.headers or {}).get("X-MVHub-HF-Check")
         detail = e.read().decode("utf-8", "replace")
         return e.code, detail
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
@@ -1316,7 +1318,7 @@ def _claim_pending(server: str, token: str, limit: int, agent_id: str, account: 
     elif status == 200:
         # 구 허브가 이미 선점해 준 경우에도 업로드·생성 없이 반환한다.
         if check or rows:
-            account.stop.set()
+            account.hold(check if check in ("mismatch", "unknown") else "legacy")
         for row in rows if isinstance(rows, list) else []:
             if row.get("claim_phase") == "claimed":
                 _release_claim(server, token, row["id"], agent_id)
@@ -1370,14 +1372,17 @@ def _begin_submission(
         "begin-submission",
         {"agent_id": agent_id, "capability": "media-v2,audio-models-v1,video-voice-v1,kling-45-v2"},
     )
+    account = getattr(_submission_context, "account", None)
     for attempt in range(3):
-        account = getattr(_submission_context, "account", None)
+        headers = {}
         kwargs = {"token": token, "timeout": 15, "hf_email": (account.email if account else None) or ""}
         if submission_fingerprint is not None:
             kwargs["body"] = submission_fingerprint
-        status, body = _http("POST", url, **kwargs)
+        status, body = _http("POST", url, response_headers=headers, **kwargs)
         if status == 200:
             return not isinstance(body, dict) or body.get("applied", True) is not False
+        if status == 409 and account and headers.get("hf_check") in ("mismatch", "unknown"):
+            account.hold(headers["hf_check"])
         if 400 <= status < 500:
             return False
         if attempt < 2:
@@ -3735,21 +3740,28 @@ class _SubmissionAccount:
     def __init__(self, email: str | None):
         self.email = email
         self.stamp = _ACCT_CYCLE.get("credentials")
+        self.watch_credentials = self.stamp is not None
         self.lock = Lock()
         self.stop = Event()
+        self.returned = Event()
+        self.hold_reason: str | None = None
         self.confirmed = False
+
+    def hold(self, reason: str) -> None:
+        self.hold_reason = reason
+        self.stop.set()
 
     def check(self, cli: str) -> None:
         with self.lock:
             if self.stop.is_set():
                 raise _AccountChanged
-            if not self.stamp:
+            if not self.watch_credentials:
                 return
             current = _credentials_stamp()
-            if current and current != self.stamp:
+            if current != self.stamp:
                 email = _read_account_email(cli)
                 if not email or email.lower() != (self.email or "").lower():
-                    self.stop.set()
+                    self.hold("mismatch" if email else "unknown")
                     _invalidate_account_cycle()
                     raise _AccountChanged
                 self.stamp = current
@@ -4096,9 +4108,11 @@ def _submit_one_attempt(
         if r.get("claim_phase") == "claimed" and not _begin_submission(
             server, token, rid, agent_id, submission_fingerprint
         ):
-            account.stop.set()
+            # 개별 거절은 이번 사이클의 재선점만 막고 이미 가져온 다른 요청은 계속 제출한다.
+            account.returned.set()
             _release_claim(server, token, rid, agent_id)
-            print("  ✗ 서버 제출 허가를 확인하지 못해 생성하지 않았습니다")
+            if not account.stop.is_set():
+                print("  ✗ 서버 제출 허가를 확인하지 못해 생성하지 않았습니다")
             return None
         # ★과금 공간을 **이 호출에** 박는다(전역 선택에 기대지 않는다). 위에서 검증한 그 id 를 그대로
         #  쓴다 — 여기서 다시 조회하면 그 사이 허브가 바꾼 전역을 따라가 막으려던 경합이 되살아난다.
@@ -4570,12 +4584,18 @@ def _poll_active_jobs(
 
 
 _hf_retry_at = 0.0
+_hf_hold_reason: str | None = None
+_HF_HOLD_MESSAGES = {
+    "mismatch": "힉스필드 계정이 허브 로그인과 달라 생성 요청을 보류합니다. 계정을 맞추면 이어집니다.",
+    "unknown": "힉스필드 계정을 확인하지 못해 생성 요청을 보류합니다. 확인되면 이어집니다.",
+    "legacy": "허브가 계정을 확인하지 못하는 옛 판입니다. 허브를 다시 시작하세요",
+}
 
 
 def execute_pending(server: str, token: str, cli: str) -> int:
     """제출 워커와 원격 진행 작업 추적을 분리해 대기 요청을 처리한다.
     실행은 유료(내 크레딧). 반환: 이번에 claim한 요청 수."""
-    global _hf_retry_at
+    global _hf_retry_at, _hf_hold_reason
     submitting: dict = {}
     account_email = None if _ACCT_CYCLE.get("email_failed") else _cycle_account_email(cli)
     account = _SubmissionAccount(account_email)
@@ -4616,7 +4636,9 @@ def execute_pending(server: str, token: str, cli: str) -> int:
                     next_poll_at = time.monotonic() + _JOB_POLL_INTERVAL_SECONDS
 
                 claimed: list = []
-                claim_limit = 0 if account.stop.is_set() else _claim_capacity(len(submitting), len(active))
+                claim_limit = 0
+                if not account.stop.is_set() and not account.returned.is_set():
+                    claim_limit = _claim_capacity(len(submitting), len(active))
                 now = time.monotonic()
                 if claim_limit > 0 and now >= next_claim_at:
                     _, pending = _claim_pending(server, token, claim_limit, agent_id, account)
@@ -4672,8 +4694,12 @@ def execute_pending(server: str, token: str, cli: str) -> int:
         # 대기 중 일시 통신 오류·업데이트 차단은 계정 확인 성공이 아니다.
         if account.stop.is_set() or (_hf_retry_at and not account.confirmed):
             _hf_retry_at = time.monotonic() + _DIRECT_CHECK_INTERVAL_SECONDS
+            if account.hold_reason and account.hold_reason != _hf_hold_reason:
+                _hf_hold_reason = account.hold_reason
+                print(f"[대기] {_HF_HOLD_MESSAGES[_hf_hold_reason]}")
         else:
             _hf_retry_at = 0.0
+            _hf_hold_reason = None
         _cleanup(ref_temps_all)  # 공유 임시파일은 추적 종료 뒤 한 번에 삭제
     return total
 
@@ -4844,13 +4870,14 @@ def _read_account_email(cli: str) -> str | None:
 
 
 def _cycle_account_email(cli: str) -> str | None:
-    # 추적·복구는 실패 뒤에도 재조회한다. 이번 사이클의 제출에만 실패를 기억한다.
+    # 추적·복구는 실패 뒤에도 재조회한다. 다시 확인되기 전까지 제출에는 미확인으로 보낸다.
     cached = _ACCT_CYCLE.get("email")
     if cached:
         return cached
     stamp = _credentials_stamp()
     email = _read_account_email(cli)
     if email:
+        _ACCT_CYCLE.pop("email_failed", None)
         _ACCT_CYCLE["email"] = email
         _ACCT_CYCLE["credentials"] = stamp
     else:
@@ -4869,6 +4896,7 @@ def _cycle_collect_account_status(cli: str):
         _ACCT_CYCLE["acct"] = acct
         _ACCT_CYCLE["workspace"] = workspace
         if email := _valid_account_email(acct.get("email")):
+            _ACCT_CYCLE.pop("email_failed", None)
             _ACCT_CYCLE["email"] = email
             _ACCT_CYCLE["credentials"] = stamp
     return _ACCT_CYCLE["acct"], _ACCT_CYCLE["workspace"]

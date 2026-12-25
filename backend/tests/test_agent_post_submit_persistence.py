@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import sqlite3
+import urllib.error
 from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
@@ -171,15 +172,78 @@ def test_hf_standalone_sends_empty_header_on_both_requests(harness):
     assert len(h.creates) == 1
 
 
-def test_hf_old_hub_does_not_authorize_submission(harness):
+@pytest.mark.parametrize("status,reason,held", [
+    (409, None, False), (500, None, False), (409, "other", False),
+    (409, "mismatch", True), (409, "unknown", True),
+])
+def test_hf_begin_refusal_scope(harness, monkeypatch, status, reason, held):
+    h = harness
+    agent = h.agent
+    original = agent._LOCAL_OPENER.open
+    refused = []
+
+    def respond(request, **kwargs):
+        if "/rid-0/begin-submission" in request.full_url:
+            refused.append(request)
+            headers = {"X-MVHub-HF-Check": reason} if reason else {}
+            raise urllib.error.HTTPError(request.full_url, status, "refused", headers, io.BytesIO(b"{}"))
+        return original(request, **kwargs)
+
+    monkeypatch.setattr(agent._LOCAL_OPENER, "open", respond)
+    agent._SUBMIT_WORKERS = 2  # 꽉 찬 묶음도 방금 반환한 건을 즉시 재선점하지 않는다.
+    assert h.execute(2) == 2
+    assert agent._claim_pending.call_count == 1
+    assert len(refused) == (3 if status == 500 else 1)
+    assert h.calls.count("release-claim") == (2 if held else 1)
+    assert len(h.creates) == (0 if held else 1)
+    if not held:
+        assert h.active()[JOB_IDS[0]]["rid"] == "rid-1"
+    assert agent._next_wait_seconds() == (agent._DIRECT_CHECK_INTERVAL_SECONDS if held else None)
+
+
+def test_hf_recheck_when_credentials_reappear(harness, tmp_path):
+    agent = harness.agent
+    path = tmp_path / "credentials.json"
+    path.write_bytes(b"first")
+    agent._cli_account_email.side_effect = [ACCOUNT, ACCOUNT, None]
+    account = agent._SubmissionAccount(agent._cycle_account_email("cli"))
+    path.unlink()
+    account.check("cli")
+    account.check("cli")
+    assert agent._cli_account_email.call_count == 2
+    path.write_bytes(b"second")
+    with pytest.raises(agent._AccountChanged):
+        account.check("cli")
+
+
+def test_hf_logs_only_when_hold_changes(harness, capsys):
+    h = harness
+    h.replies["pending"] = 200, []
+    for reason in ("mismatch", "mismatch", "unknown", "unknown", "ok", "unknown"):
+        h.check[0] = reason
+        h.agent._begin_account_cycle()
+        h.agent.execute_pending(SERVER, TOKEN, "cli")
+        h.clock.now += h.agent._DIRECT_CHECK_INTERVAL_SECONDS
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 3
+    assert lines[0] != lines[1] == lines[2]
+    assert all("@" not in line for line in lines)
+
+
+def test_hf_old_hub_does_not_authorize_submission(harness, capsys):
     h = harness
     h.check[0] = None
     h.replies["pending"] = 200, h.requests[:1]
     h.agent.execute_pending(SERVER, TOKEN, "cli")
     assert not h.creates and h.calls == ["pending", "release-claim"]
+    h.agent._begin_account_cycle()
+    h.agent.execute_pending(SERVER, TOKEN, "cli")
+    output = capsys.readouterr().out
+    assert output.count("허브가 계정을 확인하지 못하는 옛 판입니다. 허브를 다시 시작하세요") == 1
+    assert "@" not in output
 
 
-@pytest.mark.parametrize("stage", ["upload", "begin", "refresh", "missing", "unchanged"])
+@pytest.mark.parametrize("stage", ["upload", "begin", "refresh", "missing", "missing_same", "unchanged"])
 def test_hf_switch_before_upload_or_create_releases_claim(harness, tmp_path, stage):
     h = harness
     agent = h.agent
@@ -197,22 +261,23 @@ def test_hf_switch_before_upload_or_create_releases_claim(harness, tmp_path, sta
         result = original(*args, **kwargs)
         if stage in ("begin", "refresh") and path.stat().st_size == len(b"first"):
             path.write_bytes(b"second")
-        if stage == "missing":
+        if stage in ("missing", "missing_same"):
             path.unlink()
         return result
     agent._begin_submission = begin
-    agent._cli_account_email.side_effect = [ACCOUNT, ACCOUNT if stage == "refresh" else "other@example.invalid"]
+    same = stage in ("refresh", "missing_same")
+    agent._cli_account_email.side_effect = [ACCOUNT, ACCOUNT if same else "other@example.invalid"]
     agent._SUBMIT_WORKERS = 1 if stage == "upload" else 2
     h.execute(2 if stage in ("refresh", "unchanged") else 1)
     agent._cli_json.assert_not_called()
-    if stage in ("upload", "begin"):
+    if stage in ("upload", "begin", "missing"):
         assert not h.creates
         assert h.calls.count("release-claim") == 1
         assert agent._claim_pending.call_count == 1
         assert "recovery-required" not in h.calls
     else:
-        assert len(h.creates) == (1 if stage == "missing" else 2)
-    assert agent._cli_account_email.call_count == (1 if stage in ("missing", "unchanged") else 2)
+        assert len(h.creates) == (1 if stage == "missing_same" else 2)
+    assert agent._cli_account_email.call_count == (1 if stage == "unchanged" else 2)
 
 
 def checkpoint(job_id=JOB_IDS[0], account=ACCOUNT):

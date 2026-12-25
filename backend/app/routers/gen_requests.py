@@ -685,7 +685,11 @@ async def pending_gen_requests(
     내리지 않는다. limit는 에이전트가 지금 제출할 수 있는 요청 수다.
     """
     async with _submission_scope(request) as (acc, reported, epoch):
-        return await _pending_for_account(acc, reported, epoch, limit, capability, agent_id, response)
+        claimed = await _pending_for_account(acc, reported, epoch, limit, capability, agent_id, response)
+    if claimed:
+        # 새 전송 태스크가 요청에만 고정한 DB 계정을 물려받지 않게 한다.
+        schedule_telemetry_drain()
+    return claimed
 
 
 async def _pending_for_account(acc, reported, epoch, limit, capability, agent_id, response):
@@ -725,8 +729,6 @@ async def _pending_for_account(acc, reported, epoch, limit, capability, agent_id
         if response is not None:
             response.headers["X-MVHub-HF-Check"] = "unknown"
         return []
-    if claimed:
-        schedule_telemetry_drain()
     return claimed
 
 
@@ -772,9 +774,10 @@ async def _begin_for_account(acc, reported, epoch, rid, agent_id, body, capabili
         # 집기에서 이미 거르지만(_KLING_45_V2_GATE) 유료 제출 직전에 한 번 더 막는다(배포 1218d 리뷰 B-01)
         if payload.get("model") == "kling_4_5_preview" and "kling-45-v2" not in {item.strip() for item in capability.split(",")}:
             raise HTTPException(409, "이 생성 요청에는 최신 Kling 작업자가 필요합니다")
-    if _hf_check(acc, reported, epoch) in ("mismatch", "unknown"):
+    check = _hf_check(acc, reported, epoch)
+    if check in ("mismatch", "unknown"):
         await release_claim(acc["email"], realtime_scope(acc), rid, agent_id)
-        raise HTTPException(409, "힉스필드 계정 확인 대기 중입니다")
+        raise HTTPException(409, "힉스필드 계정 확인 대기 중입니다", headers={"X-MVHub-HF-Check": check})
     applied = await begin_submission(
         acc["email"],
         realtime_scope(acc),
@@ -798,7 +801,8 @@ async def _begin_for_account(acc, reported, epoch, rid, agent_id, body, capabili
         raise
     if epoch is not None and epoch != active_account.account_epoch():
         await release_claim(acc["email"], realtime_scope(acc), rid, agent_id)
-        raise HTTPException(409, "계정이 전환되어 생성 제출을 시작하지 않습니다")
+        raise HTTPException(409, "계정이 전환되어 생성 제출을 시작하지 않습니다",
+                            headers={"X-MVHub-HF-Check": "unknown"})
     if blocked:
         await release_claim(
             acc["email"],
