@@ -250,6 +250,7 @@ describe("upscale window", () => {
       link,
       ops: {
         accepts: vi.fn(() => true),
+        isRemoved: vi.fn(() => false),
         state: vi.fn((): "pending" | "attached" | "gone" => "pending"),
         prepare: vi.fn(async () => link),
         submit: vi.fn(async () => ({ outcome: { kind: "accepted", operationId: "att-1", generationId: "new" }, generation: { ...gen, id: "new" } })),
@@ -275,7 +276,7 @@ describe("upscale window", () => {
     await view.press();
     expect(ops.prepare).toHaveBeenCalledWith("s1", "c1");
     expect(ops.submit).toHaveBeenCalledWith(link, expect.objectContaining({ model: "bytedance_image_upscale", prompt: "(no text)" }),
-      expect.objectContaining({ scope: "personal" }), expect.objectContaining({ isCurrent: expect.any(Function) }));
+      expect.objectContaining({ scope: "personal" }), expect.objectContaining({ isCurrent: expect.any(Function) }), false);
     expect(mocks.create).not.toHaveBeenCalled(); // 일반 생성으로 보내지 않는다
     expect(view.onQueued).toHaveBeenCalledWith(expect.objectContaining({ id: "new" }));
     expect(view.onClose).toHaveBeenCalled();
@@ -334,17 +335,59 @@ describe("upscale window", () => {
     expect(ops.submit.mock.calls.map((call) => call[0])).toEqual([link, link, link]);
   });
 
-  it("from a canvas card: a slot that never reached the server (gone) is replaced by a fresh one", async () => {
-    const first = fakeCanvas();
-    first.ops.submit.mockResolvedValueOnce(unknown);
-    await (await openCanvas(first.ops)).press();
-    first.ops.state.mockReturnValue("gone"); // 서버에 안 닿아 복구가 2분 뒤 걷었다
-    const fresh = { attempt_id: "att-fresh", generation_id: "gen-fresh", scene_id: "s1", card_id: "c1" };
-    first.ops.prepare.mockResolvedValueOnce(fresh);
+  it("자동 정리된 업스케일은 창을 다시 열어도 같은 자리와 본문으로 재예약한다", async () => {
+    const { link, ops } = fakeCanvas();
+    ops.submit.mockResolvedValueOnce(unknown);
+    await (await openCanvas(ops)).press();
+    ops.state.mockReturnValue("gone");
+    ops.prepare.mockResolvedValueOnce(fakeCanvas().link);
     await remount();
-    await (await openCanvas(first.ops)).press();
-    expect(first.ops.prepare).toHaveBeenCalledTimes(2);
-    expect(first.ops.submit.mock.calls[1][0]).toEqual(fresh);
+    await (await openCanvas(ops)).press();
+    expect(ops.prepare).toHaveBeenCalledTimes(1);
+    expect(ops.submit.mock.calls[1].slice(0, 3)).toEqual([link, ...ops.submit.mock.calls[0].slice(1, 3)]);
+    expect(ops.submit.mock.calls[1][4]).toBe(true);
+    expect(ops.discard).not.toHaveBeenCalled();
+  });
+
+  it("직접 지운 업스케일 결과는 복원하거나 다시 보내지 않는다", async () => {
+    const { ops } = fakeCanvas();
+    ops.submit.mockResolvedValueOnce(unknown);
+    const view = await openCanvas(ops);
+    await view.press();
+    ops.state.mockReturnValue("gone");
+    ops.isRemoved.mockReturnValue(true);
+    await view.press();
+    expect(ops.prepare).toHaveBeenCalledOnce();
+    expect(ops.submit).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("크레딧이 또 나갑니다");
+  });
+
+  it("재예약 409는 저장 충돌·시작 전 거절·계정 변경 때 키를 보존하고 비용 안내 후에만 놓는다", async () => {
+    const { HttpError } = await import("../src/lib/http");
+    const { link, ops } = fakeCanvas(), fresh = fakeCanvas().link;
+    const conflict = { outcome: { kind: "acceptance_unknown" }, error: new HttpError(409, "409: 기존 공간 불일치") } as never;
+    ops.submit.mockResolvedValueOnce(unknown)
+      .mockResolvedValueOnce({ outcome: { kind: "prepare_failed", reasonCode: "destination_confirmation_failed" },
+        error: new HttpError(409, "저장 충돌") } as never)
+      .mockResolvedValueOnce({ outcome: { kind: "rejected" }, error: new HttpError(409, "시작 전", "", undefined, true) } as never)
+      .mockImplementationOnce(async () => { ctx.current = false; return conflict; })
+      .mockResolvedValueOnce(conflict);
+    const view = await openCanvas(ops);
+    await view.press();
+    ops.state.mockReturnValue("gone");
+    ops.prepare.mockResolvedValueOnce(fresh);
+    await view.press();
+    await view.press();
+    await view.press();
+    ctx.current = true;
+    expect(ops.discard).not.toHaveBeenCalled();
+    await remount();
+    const reopened = await openCanvas(ops);
+    await reopened.press();
+    expect(container.textContent).toContain("다시 누르면 새로 만들어 크레딧이 또 나갑니다. 기존 공간 불일치");
+    expect(ops.discard).toHaveBeenCalledWith(link);
+    await reopened.press();
+    expect(ops.submit.mock.calls.map(call => call[0])).toEqual([link, link, link, link, link, fresh]);
   });
 
   it("from a canvas card: if the account or server changes while the slot is saved, nothing is sent", async () => {

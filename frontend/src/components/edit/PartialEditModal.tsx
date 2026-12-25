@@ -33,7 +33,7 @@ import { submitCanvasResult, type EditCanvasOps } from "../../lib/canvasResultSu
 import { drawItem, type RegionAction, type RegionItem, type DrawItem } from "./drawing/strokes";
 import { api, type GenerationCreateBody } from "../../api";
 import { runSubmission } from "../../features/generation/api";
-import { forgetRequestKey, isReusedKeyConflict, libraryRequestKey, pendingRequestKey } from "../../lib/pendingGenerationRequest";
+import { forgetRequestKey, isReusedKeyConflict, libraryRequestKey, pendingRequestKey, reusedKeyNotice } from "../../lib/pendingGenerationRequest";
 import { saveKtResult } from "../../lib/ktResult";
 import { fetchBlob } from "../../lib/download";
 import { flashMsg } from "../../lib/flash";
@@ -1091,7 +1091,7 @@ export function PartialEditModal({
     let created: Generation;
     let rechecked = false;
     if (canvasTarget && canvas) {
-      const result = await submitCanvasResult(canvasTarget, canvas, body, workspace, editLabel);
+      const result = await submitCanvasResult(canvasTarget, canvas, body, workspace, editLabel, () => mountedRef.current && stillOpen());
       setUncertain(result.kind === "unknown" ? { body } : null);
       if (result.kind !== "accepted") {
         if (result.kind === "attached") {
@@ -1099,7 +1099,8 @@ export function PartialEditModal({
           flashMsg("앞서 보낸 수정 결과가 캔버스 노드에 붙었습니다.");
         }
         if (result.kind === "failed" && isOperationContextCurrent(operation)) discardNew();
-        if (result.kind === "failed" || result.kind === "unknown") setError(requestError(result.message));
+        if (result.kind === "conflict") setError(result.message);
+        else if (result.kind === "failed" || result.kind === "unknown") setError(requestError(result.message));
         setSubmitting(false);
         return;
       }
@@ -1113,7 +1114,7 @@ export function PartialEditModal({
       });
       if (!result.generation) {
         const error = result.error;
-        const conflict = isReusedKeyConflict(reused, error);
+        const conflict = isReusedKeyConflict(reused, result);
         const unknown = reused || result.outcome.kind === "acceptance_unknown";
         if (!unknown) {
           forgetRequestKey(key, id);
@@ -1123,10 +1124,8 @@ export function PartialEditModal({
           setSubmitting(false);
           if (!stillOpen()) return;
           if (conflict) {
-            const reason = errorDetail(error);
             setUncertain(null);
-            setError(t("앞서 보낸 같은 요청을 서버가 이미 받았습니다 — 라이브러리에서 결과를 먼저 확인하세요. 다시 누르면 새로 만들어 크레딧이 또 나갑니다.")
-              + (reason ? " " + reason : ""));
+            setError(reusedKeyNotice(error));
             forgetRequestKey(key, id);
           } else if (unknown) {
             setUncertain({ body, id });

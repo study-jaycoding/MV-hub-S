@@ -1039,7 +1039,8 @@ export default function App() {
       }),
     [setFacets],
   );
-  const { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, refreshCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration } =
+  const { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, refreshCanvasGeneration,
+    isCanvasGenerationRemoved, settleCanvasGeneration, discardCanvasGeneration } =
     useCanvasGenerationLinks({ authReady, scenes: allScenes, canvasDocument, filtersRef, setGens });
   useCanvasComfyRuns({ authReady, authKey: libraryAuthKey, canvasDocument });
   const selectedGenerations = useMemo(() => generationsByIds(gens, selected), [gens, selected]);
@@ -2158,7 +2159,7 @@ export default function App() {
   const { onSceneRegenerate, generateCards, generateCardRuns } = useSceneGenerationSubmission({
     activeScene, workspaceContext, sceneWorkspaceBlock, generationProjectId: generationScope.project_id,
     batchCount, armedFolder, armedAutoTags, flushScenePending, prepareCanvasGenerationBatch, confirmCanvasGeneration,
-    refreshCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash,
+    refreshCanvasGeneration, isCanvasGenerationRemoved, settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash,
     reportPromptError: (message) => spotlightPromptRef.current?.reportError(message),
     mergeFacetTags, reload, bumpBoard,
   });
@@ -3051,15 +3052,17 @@ export default function App() {
       return (await prepareCanvasGenerationBatch(sceneId, [cardId]))[0] ?? null;
     },
     state: canvasGenerationState,
-    submit: async (link, body, ws, scope) => {
+    isRemoved: isCanvasGenerationRemoved,
+    submit: async (link, body, ws, scope, restoreMissing) => {
       let pageBlocked = false;
       const result = await runSubmission(prepareCreateSubmission(body, ws, link, { ...scope, isCurrent: () => {
         if (scope.isCurrent && !scope.isCurrent()) return false;
         if ((isSceneTrashed(listScenes(null), link.scene_id) || relationProblem(listScenes(null), link.scene_id))) { pageBlocked = true; return false; }
         return true;
       } }), {
-        confirm: () => resultCanvas.accepts(link.scene_id, link.card_id) && confirmCanvasGeneration([link]),
-        apply: (generation) => settleCanvasGeneration(link, generation),
+        confirm: () => resultCanvas.accepts(link.scene_id, link.card_id)
+          && (restoreMissing ? refreshCanvasGeneration(link, true) : confirmCanvasGeneration([link])),
+        apply: (generation) => isCanvasGenerationRemoved(link) ? discardCanvasGeneration(link) : settleCanvasGeneration(link, generation),
       });
       return pageBlocked && result.error ? { ...result, error: new Error(t(PAGE_RELATION_MESSAGE)) } : result;
     },

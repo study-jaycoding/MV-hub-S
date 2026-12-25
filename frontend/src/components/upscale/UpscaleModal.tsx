@@ -143,8 +143,8 @@ export function UpscaleModal({ gen, mode, workspace, canvasTarget = null, canvas
     const body = upscaleRequestBody(gen, asset.file_path, mode, spec.id, params);
     const { accountNamespace, serverOrigin } = openingContext.current;
     if (canvasTarget && canvas) {
-      const result = await submitCanvasResult(canvasTarget, canvas, body, workspace, "업스케일");
-      if (result.kind === "failed" || result.kind === "unknown") {
+      const result = await submitCanvasResult(canvasTarget, canvas, body, workspace, "업스케일", () => !!modalRef.current?.isConnected);
+      if (result.kind === "failed" || result.kind === "unknown" || result.kind === "conflict") {
         setSubmitting(false);
         setError(result.message);
         return;

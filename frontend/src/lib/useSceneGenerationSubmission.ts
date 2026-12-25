@@ -10,7 +10,7 @@ import { t } from "./i18n";
 import type { Generation, ModelParam, WorkspaceContext } from "../types";
 import { listScenes, sceneCardFor, type Scene, type SceneModelCfg } from "./scenes";
 import { canvasGenerationState, type CanvasGenerationLink, type CanvasGenerationTarget } from "./canvasGenerationRecovery";
-import { libraryRequestKey } from "./pendingGenerationRequest";
+import { libraryRequestKey, reusedKeyNotice } from "./pendingGenerationRequest";
 import { resolvePortEdges, type SceneGenerationRun } from "./sceneEdges";
 import { buildSceneGenerationJobInput, sceneAssignmentParams, type SceneGenerationJobInput } from "./sceneGenerationInputs";
 import { acquireSceneGeneration, executeSceneGenerationBatch } from "./sceneGenerationSubmission";
@@ -80,6 +80,7 @@ interface Options {
   prepareCanvasGenerationBatch: CanvasLinks["prepareCanvasGenerationBatch"];
   confirmCanvasGeneration: CanvasLinks["confirmCanvasGeneration"];
   refreshCanvasGeneration: CanvasLinks["refreshCanvasGeneration"];
+  isCanvasGenerationRemoved: CanvasLinks["isCanvasGenerationRemoved"];
   settleCanvasGeneration: CanvasLinks["settleCanvasGeneration"];
   discardCanvasGeneration: CanvasLinks["discardCanvasGeneration"];
   onRegenerate: ReturnType<typeof useGenerationCardActions>["onRegenerate"];
@@ -93,7 +94,7 @@ interface Options {
 export function useSceneGenerationSubmission({
   activeScene, workspaceContext, sceneWorkspaceBlock, generationProjectId, batchCount,
   armedFolder, armedAutoTags, flushScenePending, prepareCanvasGenerationBatch, confirmCanvasGeneration,
-  refreshCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash, reportPromptError,
+  refreshCanvasGeneration, isCanvasGenerationRemoved, settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash, reportPromptError,
   mergeFacetTags, reload, bumpBoard,
 }: Options) {
   const uiContext = useRef({ sceneId: activeScene?.id });
@@ -133,15 +134,20 @@ export function useSceneGenerationSubmission({
         libraryRequestKey(capturedScope.operation!, workspaceContext, "regenerate", g.id, body)]);
       const previous = unknownRegens.current.get(key);
       const state = previous && canvasGenerationState(previous);
-      if (previous && state !== "pending") unknownRegens.current.delete(key);
-      if (state === "attached") {
-        flash(t("앞서 보낸 재생성 요청이 이미 이 카드에 연결됐습니다. 한 장 더 만들려면 다시 누르세요."));
-        return;
-      }
-      const rechecking = state === "pending";
-      const link = rechecking ? previous : (await prepareCanvasGenerationBatch(activeScene.id, [card.id]))[0];
+      const finishPrevious = (link: CanvasGenerationLink, error?: unknown) => {
+        if (canvasGenerationState(link) === "attached") {
+          flash(t("앞서 보낸 재생성 요청이 이미 이 카드에 연결됐습니다. 한 장 더 만들려면 다시 누르세요."));
+        } else {
+          flash(reusedKeyNotice(error));
+          discardCanvasGeneration(link);
+        }
+        unknownRegens.current.delete(key);
+      };
+      if (previous && (state === "attached" || isCanvasGenerationRemoved(previous))) return finishPrevious(previous);
+      const rechecking = !!previous;
+      const link = previous ?? (await prepareCanvasGenerationBatch(activeScene.id, [card.id]))[0];
       const discard = () => {
-        // 재확인 실패는 앞선 요청이 접수되지 않았다는 증거가 아니다.
+        // 이번 전송만 취소·거절돼도 앞선 요청이 늦게 도착할 수 있어 재예약한 자리와 키는 남긴다.
         if (!rechecking && link && capturedScope.isCurrent!()) discardCanvasGeneration(link);
       };
       if (!operationScope.isCurrent!()) { discard(); return; }
@@ -154,9 +160,11 @@ export function useSceneGenerationSubmission({
         body,
         rechecking,
         onUnknown: () => unknownRegens.current.set(key, link),
+        onRestoreConflict: state === "gone" ? error => finishPrevious(link, error) : undefined,
         destination: {
-          confirm: () => rechecking ? refreshCanvasGeneration(link) : confirmCanvasGeneration([link]),
-          apply: generation => settleCanvasGeneration(link, generation),
+          confirm: () => rechecking ? refreshCanvasGeneration(link, state === "gone") : confirmCanvasGeneration([link]),
+          apply: generation => rechecking && isCanvasGenerationRemoved(link)
+            ? discardCanvasGeneration(link) : settleCanvasGeneration(link, generation),
         },
       });
       if (generation) unknownRegens.current.delete(key);

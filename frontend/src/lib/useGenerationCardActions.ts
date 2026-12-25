@@ -1,7 +1,7 @@
 import { useScopedConfirm } from "./useScopedConfirm";
 import { captureSubmissionScope } from "../app/operationContext";
 import { prepareRegenerateSubmission, runSubmission } from "../features/generation/api";
-import { forgetRequestKey, isReusedKeyConflict, libraryRequestKey, pendingRequestKey } from "./pendingGenerationRequest";
+import { forgetRequestKey, isReusedKeyConflict, libraryRequestKey, pendingRequestKey, reusedKeyNotice } from "./pendingGenerationRequest";
 import type { SubmissionContext, SubmissionDestination } from "../shared/contracts/generation";
 import { useRef } from "react";
 import { t } from "./i18n";
@@ -68,6 +68,7 @@ export function useGenerationCardActions({
       destination?: SubmissionDestination;
       body?: ReturnType<typeof regenerateBody>;
       onUnknown?: () => void;
+      onRestoreConflict?: (error: unknown) => void;
       rechecking?: boolean;
     },
   ): Promise<Generation | null> => {
@@ -113,16 +114,22 @@ export function useGenerationCardActions({
       const rechecking = request?.reused ?? submission?.rechecking ?? false;
       if (result.outcome.kind === "acceptance_unknown" || rechecking) {
         if (!operationScope.isCurrent!()) return null;
-        const conflict = isReusedKeyConflict(rechecking, result.error);
+        const conflict = isReusedKeyConflict(rechecking, result);
+        if (conflict && submission?.onRestoreConflict) {
+          submission.onRestoreConflict(result.error);
+          return null;
+        }
+        if (conflict && key && request) {
+          flash(reusedKeyNotice(result.error));
+          forgetRequestKey(key, request.id);
+          return null;
+        }
         const reason = result.error && (result.outcome.kind === "rejected" || conflict) ? errorDetail(result.error) : "";
         const message = canvasLink
           ? t("접수됐는지 확인하지 못했습니다 — 잠시 뒤 자동으로 확인합니다. 바로 확인하려면 결과 창에서 원본을 다시 누르세요.")
-          : conflict && request ? t("앞서 보낸 같은 요청을 서버가 이미 받았습니다 — 라이브러리에서 결과를 먼저 확인하세요. 다시 누르면 새로 만들어 크레딧이 또 나갑니다.")
           : request?.reused ? t("앞서 보낸 요청이 접수됐는지 확인하지 못했습니다 — 라이브러리에서 기존 요청을 먼저 확인해 주세요.")
           : t("재생성 요청이 접수됐는지 확인하지 못했습니다 — 다시 누르면 같은 요청으로 확인합니다.");
         flash(message + (reason ? " " + reason : ""));
-        // 새 요청 비용을 알린 라이브러리 키만 해제한다. 캔버스 자리는 복구 결과를 따른다.
-        if (conflict && key && request) forgetRequestKey(key, request.id);
         return null;
       }
       if (key && request) forgetRequestKey(key, request.id);
