@@ -247,11 +247,63 @@ it("regenerate_unknown_reject_reload_same_key", async () => {
   setAccountScope(null); show("other"); await run(g);
   vi.resetModules(); // 탭의 메모리를 버리고 저장소에서만 복원
   const refreshed = mountActions((await import("../src/lib/useGenerationCardActions")).useGenerationCardActions);
-  await refreshed.run(g); await refreshed.run(g);
+  await refreshed.run(g);
+  expect(refreshed.flash).toHaveBeenLastCalledWith("앞서 보낸 요청으로 확인했습니다. 한 장 더 만들려면 다시 누르세요.");
+  await refreshed.run(g);
+  expect(refreshed.flash).toHaveBeenLastCalledWith(expect.stringContaining("큐에 등록"));
   expect(keys()[1]).toBe(keys()[0]);
   expect(keys()[4]).toBe(keys()[0]);
   expect(new Set(keys()).size).toBe(4);
   expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.generationPending)!)).toEqual({});
+});
+
+it("첫 409는 확인하고 같은 키의 미표식 409에서만 새 요청 비용을 알리고 키를 해제한다", async () => {
+  const { run, flash, reject, canvas } = mountActions();
+  const g = generation("conflict");
+  const conflict = async () => { throw new HttpError(409, "conflict"); };
+  mocks.prepareRegenerate.mockReturnValue(conflict)
+    .mockReturnValueOnce(conflict).mockReturnValueOnce(conflict)
+    .mockReturnValueOnce(async () => generation("next"));
+  await run(g);
+  expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("같은 요청으로 확인"));
+  await run(g);
+  expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("크레딧이 또 나갑니다"));
+  expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.generationPending)!)).toEqual({});
+  await run(g);
+  const keys = mocks.prepareRegenerate.mock.calls.map(call => call[4]);
+  expect(keys[1]).toBe(keys[0]);
+  expect(keys[2]).not.toBe(keys[0]);
+  await canvas(g);
+  expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("캔버스의 결과 자리"));
+  expect(reject).not.toHaveBeenCalled();
+});
+
+it.each([403, 404, 422, 503, 409])("재확인 거절 %i의 이유와 앞선 접수 불명을 함께 알린다", async status => {
+  const { run, flash } = mountActions();
+  const g = generation("reason-" + status);
+  mocks.prepareRegenerate.mockReturnValueOnce(async () => { throw new Error("lost"); })
+    .mockReturnValueOnce(async () => { throw new HttpError(status, status + ": 서버의 거절 사유", undefined, undefined, status >= 500 || status === 409); })
+    .mockReturnValueOnce(async () => generation("found"));
+  await run(g); await run(g);
+  expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("기존 요청"));
+  expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("서버의 거절 사유"));
+  expect(flash).not.toHaveBeenLastCalledWith(expect.stringContaining("Error:"));
+  await run(g);
+  expect(new Set(mocks.prepareRegenerate.mock.calls.map(call => call[4])).size).toBe(1);
+});
+
+it("깨진 JSON은 새 키로 복구하고 재사용한 요청의 접수는 새 생성으로 단정하지 않는다", async () => {
+  const { run, flash } = mountActions();
+  localStorage.setItem(STORAGE_KEYS.generationPending, "{");
+  const g = generation("broken-storage");
+  mocks.prepareRegenerate.mockReturnValueOnce(async () => { throw new Error("lost"); })
+    .mockReturnValue(async () => ({ ...generation("found"), status: "pending" }));
+  await run(g);
+  expect(Object.values(JSON.parse(localStorage.getItem(STORAGE_KEYS.generationPending)!))).toEqual([mocks.prepareRegenerate.mock.calls[0][4]]);
+  await run(g);
+  expect(flash).toHaveBeenLastCalledWith("앞서 보낸 요청으로 확인했습니다. 한 장 더 만들려면 다시 누르세요.");
+  await run(g);
+  expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("큐에 등록"));
 });
 
 it("accepted_reload_error_never_discards", async () => {

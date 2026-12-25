@@ -26,6 +26,8 @@ const EN: Record<string, string> = {
   "읽지 못한 참조를 빼거나 이미지를 놓아 빈칸부터 채워 주세요": "Remove unreadable references or drop images to fill the empty slots first.",
   "원본의 수정 기록을 확인하고 있습니다": "Checking the original’s edit history",
   "접수 확인": "Check submission",
+  "앞서 보낸 같은 요청을 서버가 이미 받았습니다 — 라이브러리에서 결과를 먼저 확인하세요. 다시 누르면 새로 만들어 크레딧이 또 나갑니다.": "The server already received this request. Check the library for the result first. Clicking again creates a new result and uses more credits.",
+  "앞서 보낸 요청으로 확인했습니다. 한 장 더 만들려면 다시 누르세요.": "Your original request is confirmed. Click again to generate another result.",
   "앞서 보낸 요청이 접수됐는지 확인하지 못했습니다 — 라이브러리에서 기존 요청을 먼저 확인해 주세요.": "We couldn't confirm the earlier request. Check the library for that request first.",
   "수정 요청이 접수됐는지 확인하지 못했습니다 — 접수 확인을 누르면 같은 요청으로 확인합니다.": "We couldn't confirm your edit request. Select Check submission to check the same request.",
   "재생성 요청이 접수됐는지 확인하지 못했습니다 — 다시 누르면 같은 요청으로 확인합니다.": "We couldn't confirm your regeneration request. Click again to check the same request.",

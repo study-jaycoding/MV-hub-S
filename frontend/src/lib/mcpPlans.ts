@@ -192,7 +192,9 @@ export async function executeMcpPlan(initial: McpPlanRecord, ports: McpExecution
       if (result && result.outcome.kind !== "accepted" && result.outcome.kind !== "accepted_local_pending") {
         const definite = result.outcome.kind === "prepare_failed" || result.outcome.kind === "rejected";
         if (definite) ports.discard(item);
-        record = await ports.state(record, index, definite ? "rejected" : "uncertain", mcpFailureMessage(result.error, definite));
+        const message = result.outcome.kind === "prepare_failed" && result.error == null
+          ? t(PREFLIGHT_MESSAGES.scene) : mcpFailureMessage(result.error, definite);
+        record = await ports.state(record, index, definite ? "rejected" : "uncertain", message);
         ports.changed(record);
         if (!definite) throw new Error("제출 결과를 확인할 수 없습니다. 기존 요청을 확인하세요. 자동 재생성하지 않습니다.");
         continue;
