@@ -91,6 +91,8 @@ export function ProjectManagerPanel({
   const [workspaceOptions, setWorkspaceOptions] = useState<WorkspaceOption[]>([]);
   const workspaceLabels = workspaceCommandLabels(workspaceOptions);
   const [workspaceMembers, setWorkspaceMembers] = useState<Record<string, WorkspaceMemberCandidate[]>>({});
+  const [workspaceMembersFailed, setWorkspaceMembersFailed] = useState<Record<string, boolean>>({});
+  const workspaceReadSeq = useRef<Record<string, number>>({});
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState | null>(null);
   const [creditRowBusy, setCreditRowBusy] = useState(false);
   // 프로젝트 대화상자가 열려 있으면 Esc 는 그것만 닫는다 — 관리자 창까지 닫히면 입력하던 이름이 사라진다.
@@ -117,6 +119,12 @@ export function ProjectManagerPanel({
   const [folderLoading, setFolderLoading] = useState<Record<string, boolean>>({});
   const [activeMembersProjectId, setActiveMembersProjectId] = useState("");
   const [projMembersMap, setProjMembersMap] = useState<Record<string, ProjectMember[]>>({});
+  const [projectMembersFailed, setProjectMembersFailed] = useState<Record<string, boolean>>({});
+  const memberReadSeq = useRef<Record<string, number>>({});
+  const advanceMemberSeq = (pid: string) => {
+    memberReadSeq.current[pid] = (memberReadSeq.current[pid] ?? 0) + 1;
+    return memberReadSeq.current[pid];
+  };
   const [actMsg, setActMsg] = useState("");
   const systemUids = systemMemberUids(members);
   const visibleMembers = visibleAdminMembers(members, systemUids);
@@ -151,9 +159,18 @@ export function ProjectManagerPanel({
       .then((r) => {
         if (!isLatest()) return;
         setProjects(r.projects);
+        const memberSeq = { ...memberReadSeq.current };
         api
           .allProjectMembers()
-          .then((m) => isLatest() && setProjMembersMap(m))
+          .then((m) => {
+            if (!isLatest()) return;
+            const newer = Object.keys(memberReadSeq.current).filter(pid => memberSeq[pid] !== memberReadSeq.current[pid]);
+            setProjMembersMap(prev => {
+              const next = { ...m };
+              for (const pid of newer) if (prev[pid]) next[pid] = prev[pid];
+              return next;
+            });
+          })
           .catch(() => {});
         api
           .projectFolderLinks()
@@ -180,34 +197,43 @@ export function ProjectManagerPanel({
   }, []);
 
   const loadWorkspaceMembers = async (workspaceId: string) => {
-    if (!workspaceId) return [];
-    if (workspaceMembers[workspaceId]) return workspaceMembers[workspaceId];
+    if (!workspaceId || (workspaceMembers[workspaceId] && !workspaceMembersFailed[workspaceId])) return;
+    const seq = (workspaceReadSeq.current[workspaceId] ?? 0) + 1;
+    workspaceReadSeq.current[workspaceId] = seq;
     try {
       const response = await api.workspaceMembers(workspaceId);
+      if (seq !== workspaceReadSeq.current[workspaceId]) return;
       const items = response.members || [];
       setWorkspaceMembers((previous) => ({ ...previous, [workspaceId]: items }));
-      return items;
+      setWorkspaceMembersFailed((prev) => ({ ...prev, [workspaceId]: false }));
     } catch {
-      setWorkspaceMembers((previous) => ({ ...previous, [workspaceId]: [] }));
-      return [];
+      if (seq === workspaceReadSeq.current[workspaceId]) setWorkspaceMembersFailed((prev) => ({ ...prev, [workspaceId]: true }));
     }
   };
 
-  const setPM = (pid: string, list: ProjectMember[]) =>
+  const setPM = (pid: string, list: ProjectMember[]) => {
+    advanceMemberSeq(pid); // 저장 결과보다 먼저 시작한 조회는 성공·실패 모두 무시한다.
     setProjMembersMap((prev) => ({ ...prev, [pid]: list }));
-  const toggleProjectMembers = async (pid: string) => {
+    setProjectMembersFailed((prev) => ({ ...prev, [pid]: false }));
+  };
+  const loadProjectMembers = async (pid: string) => {
+    const seq = advanceMemberSeq(pid);
+    try {
+      const list = await api.projectMembers(pid);
+      if (seq === memberReadSeq.current[pid]) setPM(pid, list);
+    } catch {
+      if (seq === memberReadSeq.current[pid]) setProjectMembersFailed((prev) => ({ ...prev, [pid]: true }));
+    }
+  };
+  const toggleProjectMembers = (pid: string) => {
     if (activeMembersProjectId === pid) {
       setActiveMembersProjectId("");
       return;
     }
     setActiveMembersProjectId(pid);
-    try {
-      const project = projects.find((item) => item.id === pid);
-      if (project?.workspace_id) void loadWorkspaceMembers(project.workspace_id);
-      setPM(pid, await api.projectMembers(pid));
-    } catch {
-      setPM(pid, []);
-    }
+    const project = projects.find((item) => item.id === pid);
+    if (project?.workspace_id) void loadWorkspaceMembers(project.workspace_id);
+    void loadProjectMembers(pid);
   };
   // 프로젝트 멤버를 바꾸는 일(역할·제거·추가)은 한 줄로 선다(lib/saveQueue — 줄은 모듈 값이라 이 패널이 사라졌다 다시 떠도 이어진다).
   //  역할 저장은 역할 목록 전체를 덮어쓰므로, 차례가 왔을 때 서버의 지금 값을 읽어 화면에서 **바꾼 것만** 얹는다 — 화면의 목록이 낡았어도
@@ -222,7 +248,7 @@ export function ProjectManagerPanel({
     if (memberBusy || !inheritedSaveRef.current) return;
     inheritedSaveRef.current = false;
     if (!activeMembersProjectId) return;
-    void api.projectMembers(activeMembersProjectId).then((list) => setPM(activeMembersProjectId, list)).catch(() => {});
+    void loadProjectMembers(activeMembersProjectId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [memberBusy]);
   // 그사이 바뀌어 거절됐으면(409) 목록을 새로 읽는다 — 다음에 누를 때의 기준이 지금 값이 되게
@@ -446,7 +472,7 @@ export function ProjectManagerPanel({
       if (pending.mode !== "rename") return;
       const assetRoot = pending.assetRootPath.trim();
       if (assetRoot !== (pending.project.asset_root_path || "")) {
-        const saved = await api.updateProject(pending.project.id, { asset_root_path: assetRoot || null });
+        const saved = await api.updateProject(pending.project.id, { asset_root_path: assetRoot });
         pending = { ...pending, project: { ...pending.project, asset_root_path: saved.asset_root_path } };
         savedParts.push("Assets 보관 폴더");
       }
@@ -647,6 +673,7 @@ export function ProjectManagerPanel({
                     <td className="proj-col-roles">
                       <span className="proj-rolecount" title="멤버 역할 인원(복수 역할은 각각 셈)">
                         {(() => {
+                          if (projectMembersFailed[p.id] && !projMembersMap[p.id]) return "멤버 조회 실패";
                           const rc = projRoleCounts(p.id);
                           return `PM ${rc.project_manager} · Sup ${rc.supervisor} · Creator ${rc.creator}`;
                         })()}
@@ -731,6 +758,8 @@ export function ProjectManagerPanel({
               key={activeMembersProject.id}
               project={activeMembersProject}
               projectMembers={projMembersMap[activeMembersProject.id]}
+              projectMembersFailed={projectMembersFailed[activeMembersProject.id]}
+              candidatesFailed={!!activeMembersProject.workspace_id && workspaceMembersFailed[activeMembersProject.workspace_id]}
               candidates={activeMemberCandidates}
               systemUids={systemUids}
               onClose={() => setActiveMembersProjectId("")}
@@ -812,6 +841,7 @@ export function ProjectManagerPanel({
                     <strong>워크스페이스 멤버 자동 추가</strong>
                     <span>
                       {(() => {
+                        if (workspaceMembersFailed[projectDialog.workspaceId]) return null;
                         const connected = workspaceMembers[projectDialog.workspaceId]?.length || 0;
                         const reported = workspaceOptions.find(
                           (workspace) => workspace.id === projectDialog.workspaceId,
@@ -834,10 +864,10 @@ export function ProjectManagerPanel({
                           </div>
                         );
                       })}
-                    {workspaceMembers[projectDialog.workspaceId] === undefined && (
-                      <div className="admin-empty">멤버 불러오는 중</div>
+                    {(workspaceMembersFailed[projectDialog.workspaceId] || workspaceMembers[projectDialog.workspaceId] === undefined) && (
+                      <div className="admin-empty">{workspaceMembersFailed[projectDialog.workspaceId] ? "멤버 조회 실패" : "멤버 불러오는 중"}</div>
                     )}
-                    {workspaceMembers[projectDialog.workspaceId]?.length === 0 && (
+                    {!workspaceMembersFailed[projectDialog.workspaceId] && workspaceMembers[projectDialog.workspaceId]?.length === 0 && (
                       <div className="admin-empty">이 워크스페이스에서 확인된 멤버가 없습니다.</div>
                     )}
                   </div>

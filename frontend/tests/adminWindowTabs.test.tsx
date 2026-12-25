@@ -218,6 +218,120 @@ it("전역 역할 — 한 멤버를 저장하는 동안에는 모든 멤버의 �
   expect(chips().some((chip) => chip.disabled)).toBe(false);
 });
 
+it("retries failed member reads without losing previous members", async () => {
+  mocks.projectMembers.mockResolvedValueOnce([{ uid: "u1", name: "Original", roles: ["creator"] }])
+    .mockRejectedValueOnce(new Error("offline")).mockResolvedValue([]);
+  mocks.workspaceMembers.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ members: [] });
+  await mount();
+  await clickTab("프로젝트");
+  const click = async (selector: string) => {
+    await act(async () => { host.querySelector<HTMLButtonElement>(selector)!.click(); });
+    await settle();
+  };
+  const toggle = () => click('.admin-pactions button[title^="멤버 역할"]');
+  const list = () => host.querySelector(".project-member-list")!.textContent;
+  await toggle();
+  await click(".project-member-add-button");
+  expect(host.querySelector(".project-member-candidate-list")!.textContent).toBe("멤버 조회 실패");
+  await pressEscape();
+  await toggle();
+  await toggle();
+  expect(list()).toContain("Original");
+  expect(list()).toContain("멤버 조회 실패");
+  await click(".project-member-add-button");
+  expect(host.querySelector(".project-member-candidate-list")!.textContent).toBe("추가할 멤버가 없습니다.");
+  await pressEscape();
+  await toggle();
+  await toggle();
+  expect(list()).toBe("아직 프로젝트 멤버가 없습니다.");
+  expect(mocks.workspaceMembers).toHaveBeenCalledTimes(2);
+});
+
+it("keeps successful member retries when earlier requests fail late", async () => {
+  let failProject!: () => void, failWorkspace!: () => void;
+  mocks.projectMembers.mockReturnValueOnce(new Promise((_, reject) => { failProject = () => reject(new Error("late")); }))
+    .mockResolvedValue([{ uid: "u1", name: "Original", roles: ["creator"] }]);
+  mocks.workspaceMembers.mockReturnValueOnce(new Promise((_, reject) => { failWorkspace = () => reject(new Error("late")); }))
+    .mockResolvedValue({ members: [] });
+  await mount();
+  await clickTab("프로젝트");
+  const toggle = () => act(async () => { host.querySelector<HTMLButtonElement>('.admin-pactions button[title^="멤버 역할"]')!.click(); });
+  await toggle();
+  await toggle();
+  await toggle();
+  await act(async () => { failProject(); failWorkspace(); });
+  await act(async () => { host.querySelector<HTMLButtonElement>(".project-member-add-button")!.click(); });
+  expect(host.querySelector(".project-member-list")!.textContent).toContain("Original");
+  expect(host.querySelector(".project-member-candidate-list")!.textContent).toBe("추가할 멤버가 없습니다.");
+  expect(host.textContent).not.toContain("멤버 조회 실패");
+});
+
+it.each(["success", "failure", "all"])("ignores a member read started before a role save (%s)", async (result) => {
+  const before = [{ uid: "u1", name: "A", roles: ["creator"] }];
+  let finish!: () => void;
+  const pending = new Promise((resolve, reject) => {
+    finish = () => result === "failure" ? reject(new Error("late")) : resolve(result === "all" ? { p: before } : before);
+  });
+  mocks.allProjectMembers.mockResolvedValue({ p: before });
+  mocks.projectMembers.mockResolvedValue(before);
+  if (result === "all") mocks.allProjectMembers.mockReturnValueOnce(pending);
+  else mocks.projectMembers.mockReturnValueOnce(pending);
+  mocks.setProjectRoles.mockResolvedValue([{ ...before[0], roles: ["creator", "supervisor"] }]);
+  await mount();
+  await clickTab("프로젝트");
+  await act(async () => { host.querySelector<HTMLButtonElement>('.admin-pactions button[title^="멤버 역할"]')!.click(); });
+  const chips = () => [...host.querySelectorAll<HTMLButtonElement>(".project-members-panel .role-chip.on")];
+  await act(async () => {
+    [...host.querySelectorAll<HTMLButtonElement>(".project-members-panel .role-chip")].find(b => b.textContent === "Supervisor")!.click();
+  });
+  expect(chips()).toHaveLength(2);
+  await act(async () => { finish(); });
+  expect(chips()).toHaveLength(2);
+  expect(host.textContent).not.toContain("멤버 조회 실패");
+});
+
+it("does not lose a new member to an earlier read", async () => {
+  let finish!: () => void;
+  mocks.projectMembers.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([]); })).mockResolvedValue([]);
+  mocks.workspaceMembers.mockResolvedValue({ members: [{ uid: "u9", name: "New", global_roles: ["member"] }] });
+  mocks.setProjectRoles.mockResolvedValue([{ uid: "u9", name: "New", roles: ["creator"] }]);
+  await mount();
+  await clickTab("프로젝트");
+  for (const selector of ['.admin-pactions button[title^="멤버 역할"]', ".project-member-add-button", ".project-member-candidate", ".project-member-add-confirm"]) {
+    await act(async () => { host.querySelector<HTMLButtonElement>(selector)!.click(); });
+  }
+  await act(async () => { finish(); });
+  expect(host.querySelector(".project-member-list")!.textContent).toContain("New");
+});
+
+it("keeps a pending member read for another project", async () => {
+  mocks.projects.mockResolvedValue({ projects: ["p", "q"].map(id => ({ id, name: id, kind: "team" })) });
+  let finish!: () => void;
+  mocks.projectMembers.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve([{ uid: "u1", name: "A", roles: ["creator"] }]);
+  })).mockResolvedValue([]);
+  await mount();
+  await clickTab("프로젝트");
+  const buttons = host.querySelectorAll<HTMLButtonElement>('.admin-pactions button[title^="멤버 역할"]');
+  await act(async () => { buttons[0].click(); });
+  await act(async () => { buttons[1].click(); });
+  await act(async () => { finish(); });
+  expect(host.querySelector(".proj-rolecount")!.textContent).toContain("Creator 1");
+});
+
+it("shows failed first reads instead of loading or zero members", async () => {
+  mocks.projectMembers.mockRejectedValue(new Error("offline"));
+  mocks.workspaceMembers.mockRejectedValue(new Error("offline"));
+  await mount();
+  await clickTab("프로젝트");
+  await act(async () => { host.querySelector<HTMLButtonElement>('.admin-pactions button[title^="멤버 역할"]')!.click(); });
+  expect(host.querySelector(".project-member-list")!.textContent).toBe("멤버 조회 실패");
+  await pressEscape();
+  await act(async () => { host.querySelector<HTMLButtonElement>(".admin-add")!.click(); });
+  expect(host.querySelector(".project-member-picker-list")!.textContent).toBe("멤버 조회 실패");
+  expect(host.querySelector(".project-member-picker-head")!.textContent).not.toContain("0명");
+});
+
 it("프로젝트 역할 — 저장 중에는 멤버를 바꾸는 단추(역할 칩·✕·+ 추가)가 전부 잠기고, 멤버 칸을 닫았다 열어도 잠겨 있다", async () => {
   const projectMembers = [{ uid: "u1", name: "A", roles: ["creator"] }, { uid: "u2", name: "B", roles: [] }];
   mocks.projectMembers.mockResolvedValue(projectMembers);

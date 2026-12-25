@@ -129,6 +129,19 @@ it("ProjectManagerPanel keeps credit drafts on 409 while reporting earlier plann
   expect(mocks.saveCreditPlan.mock.calls[1][1].revision).toBe(1);
 });
 
+it("clears asset root with empty string and preserves render folder clearing", async () => {
+  mocks.projects.mockResolvedValue({ projects: [{ id: "p", name: "Project", workspace_id: "ws", kind: "team", asset_root_path: "D:\\assets" }] });
+  mocks.projectFolder.mockResolvedValue({ root_path: "D:\\render", selected_path: "" });
+  mocks.setProjectFolder.mockResolvedValue({ root_path: "", selected_path: "" });
+  mocks.setPlanning.mockResolvedValue({ project_id: "p", revision: 4, status: "active" });
+  await openPanel();
+  await type(host.querySelector<HTMLInputElement>('input[placeholder$="assets"]')!, "  ");
+  await type(host.querySelector<HTMLInputElement>('input[placeholder$="Act_01"]')!, "");
+  await click('.project-dialog-actions .admin-confirm-yes');
+  expect(mocks.updateProject).toHaveBeenCalledExactlyOnceWith("p", { asset_root_path: "" });
+  expect(mocks.setProjectFolder).toHaveBeenCalledExactlyOnceWith("p", { root_path: "", selected_path: "" });
+});
+
 // 50회차(Codex 검토): 예산만 고쳐 저장해도 창을 열 때의 이름·워크스페이스를 다시 보내, 그사이 다른 사람이 바꾼 이름을 되돌렸다.
 it("ProjectManagerPanel sends the name and workspace only when they were edited", async () => {
   mocks.setPlanning.mockResolvedValue({ project_id: "p", revision: 4, note: "old planning", status: "active" });
