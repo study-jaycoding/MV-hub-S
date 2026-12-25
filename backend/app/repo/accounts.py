@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import secrets
 from typing import Any, Optional
 
 from .. import rbac
@@ -18,7 +19,7 @@ from .last_admin import last_admin_guard
 
 _PUBLIC = "email, name, status, global_role, creator_uid, created_at, approved_at, password_changed_at, COALESCE(hidden,0) AS hidden"
 # 새 계정의 토큰 표식 — 지운 이메일로 다시 가입해도 옛 토큰이 되살아나지 않게 한다(계정 정리, 2026-11-02).
-# set_password 의 datetime('now') 와 글자 모양이 달라 같은 초에도 겹치지 않는다. 값은 글자로만 비교한다.
+# set_password 의 무작위 표식과 마찬가지로 값은 글자로만 비교한다.
 _NEW_ACCOUNT_STAMP = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 
 
@@ -152,7 +153,11 @@ def authenticate(email: str, password: str) -> Optional[dict[str, Any]]:
         ).fetchone()
         if not row or not auth.verify_password(password, row["password_hash"]):
             return None
-        return _row(conn, email)
+        account = conn.execute(
+            f"SELECT {_PUBLIC} FROM account WHERE email=? AND password_hash=?",
+            (email, row["password_hash"]),
+        ).fetchone()
+        return _shape_row(account, _my_creator_uid(conn)) if account else None
 
 
 def get_account(email: str) -> Optional[dict[str, Any]]:
@@ -185,20 +190,28 @@ def list_accounts(
         return [_shape_row(r, my_uid) for r in rows]
 
 
-def set_password(email: str, new_password: str) -> Optional[dict[str, Any]]:
-    """비밀번호 변경(본인 또는 관리자 초기화). 해시로만 저장. 없는 계정이면 None."""
+def set_password(
+    email: str, new_password: str, *, current_password: Optional[str] = None
+) -> Optional[dict[str, Any]]:
+    """본인은 검증한 해시가 그대로일 때만 변경한다. 관리자 초기화만 현재 비밀번호를 생략한다."""
     email = norm_email(email)
-    if not new_password or len(new_password) < 6:
-        raise ValueError("비밀번호는 6자 이상이어야 합니다")
     with get_connection() as conn:
-        if not conn.execute("SELECT 1 FROM account WHERE email=?", (email,)).fetchone():
-            return None
-        # password_changed_at 갱신 → 이 변경 이전에 발급된 토큰은 전부 무효(탈취/공유 대응).
-        conn.execute(
-            "UPDATE account SET password_hash=?, password_changed_at=datetime('now') WHERE email=?",
-            (auth.hash_password(new_password), email),
+        condition = "email=?"
+        args = [email]
+        if current_password is not None:
+            row = conn.execute("SELECT password_hash FROM account WHERE email=?", (email,)).fetchone()
+            if not row or not auth.verify_password(current_password, row["password_hash"]):
+                return None
+            condition += " AND password_hash=?"
+            args.append(row["password_hash"])
+        if not new_password or len(new_password) < 6:
+            raise ValueError("비밀번호는 6자 이상이어야 합니다")
+        password_hash = auth.hash_password(new_password)
+        changed = conn.execute(
+            f"UPDATE account SET password_hash=?, password_changed_at=? WHERE {condition}",
+            (password_hash, secrets.token_hex(16), *args),
         )
-        return _row(conn, email)
+        return _row(conn, email) if changed.rowcount else None
 
 
 def set_account_hidden(email: str, hidden: bool) -> Optional[dict[str, Any]]:
