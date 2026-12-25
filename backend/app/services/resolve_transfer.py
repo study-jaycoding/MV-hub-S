@@ -323,7 +323,8 @@ def _pending_manifest(
         return None
     if manifest.get("status") not in ("complete", "partial"):
         return None
-    if (manifest.get("resolve_import") or {}).get("status") == "complete":
+    imported = manifest.get("resolve_import") or {}
+    if imported.get("status") == "complete" and imported.get("save_unconfirmed") is not True:
         return None
     try:
         for item in manifest["items"]:

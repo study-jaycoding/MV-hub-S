@@ -362,6 +362,48 @@ class ResolveTransferTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["transfer_id"] for item in found], ["manual-pending"])
         self.assertEqual(found[0]["manifest_path"], pending["manifest_path"])
 
+    async def test_unconfirmed_save_pending_until_hub_or_menu_confirms(self):
+        from app.resources.resolve import MVHub_Importer as importer
+        from app.services.resolve_bridge import import_manifest_to_current_project
+        from tests.test_resolve_bridge import FakeMediaPool, FakeProject, FakeProjectManager, FakeResolve
+
+        manifest = await self._transfer([self._generation(1, "ep001")], "save-check")
+        manager = FakeProjectManager(FakeProject(FakeMediaPool()))
+        resolve = FakeResolve(manager)
+        request = Request({"type": "http", "client": ("127.0.0.1", 12345)})
+        retry = resolve_integration.ResolveRetryIn(project_id="p1", transfer_id="save-check")
+        with (
+            mock.patch.object(resolve_transfer.project_folders, "render_root_state", return_value={"render_path": str(self.render)}),
+            mock.patch.object(resolve_integration, "run_resolve_import_isolated",
+                              side_effect=lambda m: import_manifest_to_current_project(m, resolve=resolve)),
+        ):
+            self.assertEqual(import_manifest_to_current_project(manifest, resolve=resolve)["imported"], 1)
+            for method in ("hub", "menu"):
+                with self.subTest(method=method):
+                    await resolve_transfer.save_manifest(manifest)
+                    manager.save_result = False
+                    await resolve_integration.retry_resolve_transfer(retry, request)
+                    saved = (await resolve_transfer.load_manifest("p1", "save-check"))["resolve_import"]
+                    self.assertEqual(saved["status"], "complete")
+                    self.assertIs(saved["save_unconfirmed"], True)
+                    pending = resolve_transfer.list_pending_manifests(["p1"])
+                    self.assertEqual([m["transfer_id"] for m in pending], ["save-check"])
+                    manager.save_result = True
+                    if method == "hub":
+                        await resolve_integration.retry_resolve_transfer(retry, request)
+                    else:
+                        with mock.patch.object(importer, "_http_json", side_effect=[
+                            ({"items": pending}, "hub"), ({}, "hub"), ({}, "hub"),
+                        ]) as post:
+                            importer.import_pending(resolve)
+                        self.assertEqual(post.call_args.args[:2], ("POST", "/api/resolve/transfers/manual-result"))
+                        body = resolve_integration.ResolveManualResultIn(**post.call_args.args[2])
+                        await resolve_integration.record_manual_resolve_result(body, request)
+                    confirmed = (await resolve_transfer.load_manifest("p1", "save-check"))["resolve_import"]
+                    self.assertEqual((confirmed["status"], confirmed["skipped"]), ("complete", 1))
+                    self.assertNotIn("save_unconfirmed", confirmed)
+                    self.assertEqual(resolve_transfer.list_pending_manifests(["p1"]), [])
+
     async def test_completed_newest_manifest_does_not_hide_older_pending_limit(self):
         pending = await self._transfer(
             [self._generation(1, "ep001/c0010")], "older-pending"
