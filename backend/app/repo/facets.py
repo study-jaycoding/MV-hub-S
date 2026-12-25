@@ -7,10 +7,13 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from ..db import get_connection
+from ._visibility import team_generation_visibility_clause
 from .identity import get_my_uid
 
 
-def get_facets(account_uid: Optional[str] = None) -> dict[str, Any]:
+def get_facets(
+    account_uid: Optional[str] = None, *, team_member_projects: Optional[list[str]] = None
+) -> dict[str, Any]:
     """필터 사이드바 facet — 컬러/일반태그/자동태그. account_uid 가 있으면 '내 생성물에 쓰인 것'만
     돌려준다(개인 설정 — 다른 사람의 컬러/태그가 사이드바에 새지 않게). 없으면(AUTH off/단독) 전체."""
     gen_filter = " AND g.creator_uid = ?" if account_uid else ""
@@ -63,9 +66,13 @@ def get_facets(account_uid: Optional[str] = None) -> dict[str, Any]:
         #  식별자(이름 미설정 계정은 name 칸에 이메일 그대로)까지 facets 한 번으로 새어 나갔다.
         #  가시 범위 = 내 생성물 ∪ 공유(share)된 생성물 — 카드로 이미 보이는 정보만 노출.
         #  account_uid 없음(AUTH off/단독)은 로컬 단일 사용자라 전체 생성자 허용(기존 동작).
-        if account_uid:
-            visible = "(g.creator_uid = ? OR EXISTS(SELECT 1 FROM share s WHERE s.generation_id = g.id))"
-            worker_args: list[Any] = [account_uid]
+        if account_uid or team_member_projects is not None:
+            clause, params = team_generation_visibility_clause(team_member_projects, account_uid)
+            shared = "EXISTS(SELECT 1 FROM share s WHERE s.generation_id = g.id)"
+            if clause:
+                shared = f"({shared} AND {clause})"
+            visible = f"(g.creator_uid = ? OR {shared})"
+            worker_args: list[Any] = [account_uid, *params]
         else:
             visible = "1=1"
             worker_args = []

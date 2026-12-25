@@ -101,6 +101,43 @@ class GetFacetsTests(unittest.TestCase):
         ids = {w["id"] for w in f["workers"]}
         self.assertIn("u_other", ids)
 
+    def test_facets_workers_follow_project_membership(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from app.routers import library
+
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO project(id,name,kind) VALUES('p1','Other','team')")
+            conn.execute("UPDATE generation SET project_id='p1' WHERE id='g_other'")
+            conn.execute("INSERT INTO share(id,generation_id,shared_by,visibility) "
+                         "VALUES('s','g_other','u_other','team')")
+        account = {"creator_uid": "u_me", "global_role": "member"}
+        request = SimpleNamespace(state=SimpleNamespace(account=account))
+
+        def workers(**kwargs):
+            return {w["id"] for w in library.facets(request, **kwargs)["workers"]}
+
+        with (patch.object(library, "AUTH_ENABLED", True),
+              patch.object(library._proxy, "proxying", return_value=False) as proxy,
+              patch.object(repo, "my_member_projects", return_value=[]) as projects):
+            for query in ({}, {"tab": "my"}, {"tab": "team"}):
+                self.assertEqual(workers(**query), {"u_me"})
+            projects.return_value = ["p1"]
+            self.assertEqual(workers(tab="team"), {"u_me", "u_other"})
+            projects.return_value = []
+            account["global_role"] = "admin"
+            self.assertEqual(workers(), {"u_me", "u_other"})
+            account["global_role"] = "member"
+            proxy.return_value = True
+            with patch.object(library._proxy, "proxy_get", return_value={"workers": [{"id": "remote"}]}):
+                result = library.facets(request, tab="team")
+                self.assertEqual(result["workers"], [{"id": "remote"}])
+                self.assertEqual(result["tags"], ["cat"])
+                self.assertEqual(result["auto_tags"], ["mytag"])
+        with patch.object(library, "AUTH_ENABLED", False):
+            request.state.account = None
+            self.assertEqual(workers(), {"u_me", "u_other"})
+
     def test_workers_unscoped_lists_all_creators(self):
         # AUTH off/단독(스코프 없음)은 로컬 단일 사용자 — 기존처럼 전체 생성자.
         f = repo.get_facets(None)
