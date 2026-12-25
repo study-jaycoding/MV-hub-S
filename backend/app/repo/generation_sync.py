@@ -368,9 +368,16 @@ def _upsert_synced(
                 ref_id = None if redacted_import and not server else ref.get("id")
                 # 남의 행은 지문·경로도 복사하지 않는다. 한 카드의 여러 역할은 같은 새 ID를 쓴다.
                 if ref_id and author_uids is not None:
-                    if ref_id not in isolated_ids and reference_used_by_other(conn, ref_id, author_uids):
-                        isolated_ids[ref_id] = new_id()
-                    ref_id = isolated_ids.get(ref_id, ref_id)
+                    if ref_id not in isolated_ids:
+                        # 연결이 끊긴 기존 행도 휴지통에서 복원할 카드가 쓸 수 있다.
+                        unlinked = conn.execute(
+                            "SELECT 1 FROM reference r WHERE r.id=? AND NOT EXISTS "
+                            "(SELECT 1 FROM gen_reference gr WHERE gr.reference_id=r.id)",
+                            (ref_id,),
+                        ).fetchone() is not None
+                        isolate = unlinked or reference_used_by_other(conn, ref_id, author_uids)
+                        isolated_ids[ref_id] = new_id() if isolate else ref_id
+                    ref_id = isolated_ids[ref_id]
                 rid = _upsert_reference(
                     conn,
                     ref_id=ref_id,

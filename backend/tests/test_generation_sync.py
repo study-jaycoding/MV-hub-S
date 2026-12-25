@@ -122,6 +122,54 @@ class GenerationSyncTests(unittest.TestCase):
                 self.assertEqual(rows[2]["id"], rows[0]["id"])
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM reference").fetchone()[0], 3)
 
+    def test_authenticated_ingest_preserves_trashed_reference_on_restore(self):
+        from app.repo import trash
+
+        acc = self.authenticated_account()
+        old, new = "https://cdn.example/old.png", "https://cdn.example/new.mp4"
+        original = self.parsed("original", creator_uid="user_other")
+        original["references"] = [{"id": "ref", "type": "image", "file_path": old}]
+        repo.upsert_synced_generation(original, "me")
+        with db.get_connection() as conn:
+            gid = conn.execute("SELECT id FROM generation WHERE job_id='original'").fetchone()[0]
+        self.assertTrue(repo.delete_generation(gid))
+        job = {"id": "fresh", "status": "completed", "params": {"medias": [
+            {"role": role, "data": {"id": "ref", "url": new}} for role in ("@Video1", "@Video2")
+        ]}}
+        out = ingest._ingest_core(acc, [job], None, {"email": acc["email"]})
+        self.assertEqual((out.inserted, out.errors), (1, 0))
+        self.assertTrue(trash.restore_from_trash(gid, account_uid="user_other"))
+        with db.get_connection() as conn:
+            refs = {row["job_id"]: tuple(row)[1:] for row in conn.execute(
+                "SELECT g.job_id,r.id,r.file_path,r.type,COUNT(*) FROM generation g "
+                "JOIN gen_reference gr ON gr.generation_id=g.id JOIN reference r ON r.id=gr.reference_id "
+                "GROUP BY g.job_id,r.id")}
+        self.assertEqual(refs["original"], ("ref", old, "image", 1))
+        self.assertNotEqual(refs["fresh"][0], "ref")
+        self.assertEqual(refs["fresh"][1:], (new, "video", 2))
+
+    def test_authenticated_ingest_reuses_first_reference_id_for_team_roles(self):
+        acc = self.authenticated_account()
+        job = {"id": "team", "status": "completed", "result_url": "https://cdn.example/user_other/out.png",
+               "params": {"medias": [{"role": role, "data": {"id": "new-ref", "url": "https://cdn.example/in.png"}}
+                                     for role in ("@Image1", "@Image2")]}}
+        out = ingest._ingest_core(acc, [job], None, {"email": acc["email"]})
+        self.assertEqual((out.inserted, out.errors), (1, 0))
+        with db.get_connection() as conn:
+            self.assertEqual([tuple(row) for row in conn.execute(
+                "SELECT g.creator_uid,gr.role,gr.reference_id FROM generation g "
+                "JOIN gen_reference gr ON gr.generation_id=g.id ORDER BY gr.position")],
+                [("user_other", "@Image1", "new-ref"), ("user_other", "@Image2", "new-ref")])
+
+    def test_local_sync_keeps_unlinked_reference_id(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO reference(id,type,file_path,source) VALUES('ref','image','old.png','uploaded')")
+        item = self.parsed("local")
+        item["references"] = [{"id": "ref", "type": "video", "file_path": "https://cdn.example/new.mp4"}]
+        self.assertEqual(repo.apply_synced_jobs([item], "me")["inserted"], 1)
+        with db.get_connection() as conn:
+            self.assertEqual([tuple(row) for row in conn.execute("SELECT id,type FROM reference")], [("ref", "video")])
+
     def test_blocked_ingest_preserves_missing_and_outbox(self):
         acc = self.authenticated_account()
         repo.apply_synced_jobs([self.parsed("shared", status="running", creator_uid="user_me"),
