@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // 편집 문서의 저장·되돌리기·다른 창 변경 — docs/EDIT_TAB.md 의 문서 계약을 지키는지.
-import { act, StrictMode } from "react";
+import { act, StrictMode, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clipKey, emptyEditDoc, insertClip, removeClips, setClipDurs, setClipRange, type EditDoc } from "../src/lib/editTimeline";
@@ -281,6 +281,27 @@ it("충돌 — 편집 없이 몇 번을 오가도 다른 창의 저장을 덮지
   expect(gens()).toEqual(["unsaved"]);
   expect(edit.dirty).toBe(true);
   expect(stored()).toEqual(["theirs"]);
+});
+
+it("StrictMode 재열기 렌더 직후 다른 창이 저장하면 덮지 않고 한 번만 알린다", () => {
+  keepUnsavedEditDoc(KEY_A, { doc: insertClip(emptyEditDoc(), clip("unsaved"))!, base: null });
+  let written = false;
+  function Reopen() {
+    edit = useEditDoc(KEY_A, flash);
+    useLayoutEffect(() => {
+      if (written) return;
+      written = true;
+      localStorage.setItem(KEY_A, theirs("theirs"));
+    }, []);
+    return null;
+  }
+  act(() => root.render(<StrictMode><Reopen /></StrictMode>));
+  expect(stored()).toEqual(["theirs"]);
+  expect(gens()).toEqual(["unsaved"]);
+  expect(edit.dirty).toBe(true);
+  expect(edit.conflict).not.toBe(0);
+  expect(flash).toHaveBeenCalledTimes(1);
+  expect(flash.mock.calls[0][0]).toContain("다른 창");
 });
 
 it("충돌 — StrictMode 의 두 번 렌더·두 번 effect 에서도 덮지 않고 한 번만 알린다", () => {
