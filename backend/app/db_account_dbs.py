@@ -53,12 +53,15 @@ def _legacy_owner(legacy: Path) -> Optional[str]:
                 return row[0]
             columns = {r[1] for r in c.execute("PRAGMA table_info(generation)")}
             origin_filter = " AND (origin IS NULL OR origin <> 'synced')" if "origin" in columns else ""
-            row = c.execute(
-                "SELECT creator_uid FROM generation "
+            owners = c.execute(
+                "SELECT DISTINCT creator_uid FROM generation "
                 "WHERE id<>job_id AND job_id IS NOT NULL AND creator_uid IS NOT NULL"
-                + origin_filter + " LIMIT 1"
-            ).fetchone()
-            return row[0] if row and row[0] else None
+                + origin_filter + " LIMIT 2"
+            ).fetchall()
+            if len(owners) > 1:
+                print("[migrate] 레거시 DB의 로컬 생성자가 여러 명이라 계정 DB 이관을 건너뜁니다.")
+                return None
+            return owners[0][0] if owners and owners[0][0] else None
         finally:
             c.close()
     except sqlite3.DatabaseError:

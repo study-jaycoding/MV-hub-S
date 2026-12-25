@@ -102,6 +102,34 @@ def test_legacy_owner_excludes_uuid_synced_rows(tmp_path):
         assert db._legacy_owner(path) == "configured"
 
 
+def test_legacy_owner_ambiguous_preserves_original(isolated_accounts, capsys):
+    legacy = db.DEFAULT_DB_PATH
+    _create_legacy_account_db(legacy)
+    with closing(sqlite3.connect(legacy, isolation_level=None)) as conn:
+        conn.execute("CREATE TABLE app_setting(key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("ALTER TABLE generation ADD COLUMN job_id TEXT")
+        conn.execute("ALTER TABLE generation ADD COLUMN creator_uid TEXT")
+        conn.execute("UPDATE generation SET job_id='j1', creator_uid=?", (UID,))
+        conn.execute("INSERT INTO generation(id, worker_id, prompt, job_id, creator_uid) "
+                     "VALUES('g2','legacy-worker','second','j2',?)", (UID,))
+        assert db._legacy_owner(legacy) == UID
+        conn.execute("INSERT INTO generation(id, worker_id, prompt, job_id, creator_uid) "
+                     "VALUES('g3','legacy-worker','third','j3','second-owner')")
+        assert db._legacy_owner(legacy) is None
+        conn.execute("ALTER TABLE generation ADD COLUMN origin TEXT")
+        conn.execute("UPDATE generation SET origin='' WHERE id='g3'")
+    capsys.readouterr()
+    account = db.ensure_account_db(EMAIL, UID)
+    log = capsys.readouterr().out
+    assert "[migrate]" in log and UID not in log and "second-owner" not in log
+    with closing(sqlite3.connect(account)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM generation").fetchone()[0] == 0
+    with closing(sqlite3.connect(legacy, isolation_level=None)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM generation").fetchone()[0] == 3
+        conn.execute("INSERT INTO app_setting VALUES('my_creator_uid', ?)", (UID,))
+        assert db._legacy_owner(legacy) == UID
+
+
 @pytest.fixture
 def legacy_set(isolated_accounts):
     legacy = db.DEFAULT_DB_PATH
