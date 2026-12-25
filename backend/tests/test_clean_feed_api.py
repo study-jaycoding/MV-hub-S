@@ -653,6 +653,17 @@ def _session(identity, proxying=False):
     return cfs.Session(id="a" * 32, key="k" * 48, origin=ORIGIN, generation=1, identity=identity, proxying=proxying, created=0.0)
 
 
+@pytest.mark.parametrize("standby", [False, True])
+def test_non_ascii_external_secrets_are_rejected(accounts, standby):
+    hub = Hub(FakeWindows(), clock=Clock())
+    if standby:
+        hub.standby = cfs.Standby("release", "token", ORIGIN, (), _identity())
+        assert hub.standby_for("토큰", ORIGIN) is None
+    else:
+        hub.session = _session(_identity())
+        assert hub.live(hub.session.id, "열쇠") is None
+
+
 def test_auth_on_identity_checks_token_like_middleware(monkeypatch):
     monkeypatch.setattr(config, "AUTH_ENABLED", True)
     accounts_db = {"a@example.invalid": {"email": "a@example.invalid", "status": "approved", "password_changed_at": None}}

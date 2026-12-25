@@ -1497,7 +1497,11 @@ def facets(request: Request, tab: str = Query("my", pattern="^(my|team)$")):
             srv["colors"] = my_facets.get("colors", [])
             srv["auto_tags"] = repo.list_auto_tags(_tag_owner(request))
         return srv
-    return repo.get_facets(account_uid=_account_uid(request))
+    uid = _account_uid(request)
+    member_projects = None
+    if AUTH_ENABLED and not rbac.has_global_cap(account_global_roles(request), "read_all"):
+        member_projects = repo.my_member_projects(uid or "\x00")
+    return repo.get_facets(account_uid=uid, team_member_projects=member_projects)
 
 
 # ── 자동 태그(별도 네임스페이스) — 필터 사이드바에서만 관리 ────────────────

@@ -28,12 +28,13 @@ class IngestCoreTests(unittest.TestCase):
 
         with (
             mock.patch.object(ingest, "AUTH_ENABLED", True),
+            mock.patch.object(ingest.repo, "get_account", return_value=acc),
             # 배치 업서트(apply_synced_jobs) 경로 — 받은 잡 수만큼 inserted 로 응답하는 가짜.
             # dedup 이 제대로면 스테이징 1건만 넘어와 inserted=1 이어야 한다.
             mock.patch.object(
                 ingest.repo,
                 "apply_synced_jobs",
-                side_effect=lambda staged, wid: {
+                side_effect=lambda staged, wid, **kwargs: {
                     "inserted": len(staged), "updated": 0, "unchanged": 0, "errors": 0,
                 },
             ) as upsert,
@@ -46,6 +47,37 @@ class IngestCoreTests(unittest.TestCase):
         self.assertEqual(upsert.call_count, 1)
         self.assertEqual(len(upsert.call_args[0][0]), 1)  # 중복 제거 후 1건만 배치로 전달
         record_status.assert_called_once()
+
+    def test_authenticated_ingest_requires_account_and_keeps_unlinked_report_unlinked(self):
+        acc = {"email": "artist@x.test", "creator_uid": "acct:artist@x.test"}
+        with (
+            mock.patch.object(ingest, "AUTH_ENABLED", True),
+            mock.patch.object(ingest.repo, "get_account", side_effect=[None, acc]),
+            mock.patch.object(ingest.repo, "apply_synced_jobs") as save,
+            mock.patch.object(ingest.repo, "record_account_status"),
+        ):
+            with self.assertRaises(ingest.HTTPException) as denied:
+                ingest._ingest_core(acc, [{"id": "job"}], None, {"email": acc["email"]})
+            self.assertEqual(denied.exception.status_code, 401)
+            save.assert_not_called()
+            out = ingest._ingest_core(acc, [], None, {"email": acc["email"]})
+            self.assertIsNone(out.linked_uid)
+
+    def test_local_ingest_keeps_original_arguments(self):
+        from app.repo import manage
+
+        with (
+            mock.patch.object(ingest, "AUTH_ENABLED", False),
+            mock.patch.object(ingest, "MANAGE_ENABLED", True),
+            mock.patch.object(ingest.active_account, "account_key", return_value=None),
+            mock.patch.object(ingest, "graph_notes_owner", return_value="me"),
+            mock.patch.object(ingest.repo, "apply_synced_jobs", return_value={"errors": 1}) as save,
+            mock.patch.object(manage, "mark_ingested_dirty") as dirty,
+        ):
+            out = ingest._ingest_core({"email": "local"}, [{"id": "job"}], None, None)
+        save.assert_called_once_with(mock.ANY, ingest.DEFAULT_WORKER_ID)
+        dirty.assert_called_once_with(["job"], None)
+        self.assertEqual((out.skipped, out.errors), (0, 1))
 
     def test_ingest_schedules_telemetry_without_synchronous_network_drain(self):
         expected = IngestOut(

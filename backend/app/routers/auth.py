@@ -492,11 +492,9 @@ def change_my_password(body: PasswordChangeIn, request: Request):
     acc = getattr(request.state, "account", None)
     if not acc:
         raise HTTPException(status_code=401, detail="로그인이 필요합니다")
-    if not repo.authenticate(acc["email"], body.current):
-        raise HTTPException(status_code=401, detail="현재 비밀번호가 올바르지 않습니다")
     try:
-        if not repo.set_password(acc["email"], body.password):
-            raise HTTPException(status_code=404, detail="없는 계정")
+        if not repo.set_password(acc["email"], body.password, current_password=body.current):
+            raise HTTPException(status_code=401, detail="현재 비밀번호가 올바르지 않습니다")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"ok": True}

@@ -41,7 +41,7 @@ from ..services.db_scrub import SESSION_KEYS as _SESSION_KEYS
 from ..services.db_scrub import strip_transfer_secrets as _strip_session
 from ..services.db_scrub import scrub_slack_connection, scrub_hf_org_usage_connection, scrub_hf_balance_connection, _compact_scrubbed_copy
 from ..services.async_tools import to_thread_non_abandon
-from ..services.request_guards import require_loopback_request
+from ..services.request_guards import require_local_browser_context, require_loopback_request
 from ..services.sqlite_db import HubDbValidationError, hub_db_validation_detail, validate_hub_db, validate_db_compatibility
 from ..services import shared_transport, trash_transfer
 from ..services import upload_limits
@@ -153,6 +153,7 @@ def _require_local_when_open(request: Request) -> None:
     if AUTH_ENABLED:
         return
     require_loopback_request(request, "이 작업은 로컬에서만 가능합니다")
+    require_local_browser_context(request, "이 작업은 로컬에서만 가능합니다")
 
 # 세션·보안 키 목록과 전송 프로파일 정제는 services/db_scrub.py 로 이동(테스트 스냅샷
 # 프로파일과 정책을 한곳에서 관리). 이 모듈의 _SESSION_KEYS/_strip_session 이름은 유지.

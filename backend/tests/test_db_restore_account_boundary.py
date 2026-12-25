@@ -1628,7 +1628,7 @@ def test_full_restore_http_entry_returns_relogin_and_restored_members(full_resto
     state = full_restore
     selected_id = backup_manifest.seal(state.manifest)["backup_set_id"]
     route = "/api/db/server-restore" + (f"/{selected_id}" if versioned else "")
-    with TestClient(app, client=("127.0.0.1", 50321)) as client:
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50321)) as client:
         response = client.post(route)
     assert response.status_code == 200, response.text
     assert response.json()["relogin_required"]

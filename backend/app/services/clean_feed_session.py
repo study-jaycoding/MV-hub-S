@@ -367,7 +367,7 @@ class Hub:
         sess = self.session
         if sess is None or sess.ended or sess.id != session_id:
             return None
-        if key is not None and not secrets.compare_digest(sess.key, key):
+        if key is not None and not secrets.compare_digest(sess.key.encode(), key.encode()):
             return None
         return sess
 
@@ -517,7 +517,7 @@ class Hub:
         st = self.standby
         if st is None or st.state not in ("reserved", "ready", "assigned") or st.sending is not None:
             return None
-        if not token or not secrets.compare_digest(st.token, token) or origin != st.origin:
+        if not token or not secrets.compare_digest(st.token.encode(), token.encode()) or origin != st.origin:
             return None
         if st.identity.epoch != active_account.account_epoch():
             return None

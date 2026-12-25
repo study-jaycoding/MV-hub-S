@@ -78,7 +78,7 @@ def mark_telemetry_tombstone(gen_id: str, snapshot: dict[str, Any]) -> None:
 
 
 def _ingested_local_rows(
-    conn, job_ids: list[str], my_uid: Optional[str]
+    conn, job_ids: list[str], my_uid: Optional[str], *, author_uids: Optional[set[str]] = None
 ) -> list[tuple[str, Optional[str]]]:
     """외부 job id를 현재 살아 있는 로컬 (generation id, job_id)로 해석한다."""
     ids = [job_id for job_id in (job_ids or []) if job_id]
@@ -90,16 +90,23 @@ def _ingested_local_rows(
     if my_uid:
         where += " AND creator_uid = ?"
         args.append(my_uid)
+    if author_uids is not None:
+        if not author_uids:
+            return []
+        where += " AND creator_uid IN (" + ",".join("?" * len(author_uids)) + ")"
+        args.extend(author_uids)
     rows = conn.execute(
         f"SELECT id, job_id FROM generation WHERE {where} AND deleted_at IS NULL", args
     ).fetchall()
     return [(str(row["id"]), row["job_id"]) for row in rows]
 
 
-def _ingested_local_ids(conn, job_ids: list[str], my_uid: Optional[str]) -> list[str]:
+def _ingested_local_ids(
+    conn, job_ids: list[str], my_uid: Optional[str], *, author_uids: Optional[set[str]] = None
+) -> list[str]:
     """외부 job id를 현재 살아 있는 로컬 generation id로 해석한다."""
     return list(
-        dict.fromkeys(gid for gid, _job in _ingested_local_rows(conn, job_ids, my_uid))
+        dict.fromkeys(gid for gid, _job in _ingested_local_rows(conn, job_ids, my_uid, author_uids=author_uids))
     )
 
 
@@ -108,6 +115,8 @@ def track_ingested_in_connection(
     job_ids: list[str],
     changed_job_ids: list[str] | set[str],
     my_uid: Optional[str],
+    *,
+    author_uids: Optional[set[str]] = None,
 ) -> tuple[int, int]:
     """호출자가 연 트랜잭션 안에서 동기화 결과를 outbox와 원자적으로 맞춘다.
 
@@ -121,7 +130,7 @@ def track_ingested_in_connection(
     all_anchors = [anchor for anchor in (job_ids or []) if anchor]
     changed_anchors = {anchor for anchor in (changed_job_ids or []) if anchor}
     rows = _ingested_local_rows(
-        conn, list(dict.fromkeys([*all_anchors, *changed_anchors])), my_uid
+        conn, list(dict.fromkeys([*all_anchors, *changed_anchors])), my_uid, author_uids=author_uids
     )
     all_anchor_set = set(all_anchors)
     all_local_ids = list(
@@ -161,13 +170,15 @@ def track_ingested_in_connection(
     return dirty_count, backfilled_count
 
 
-def mark_ingested_dirty(job_ids: list[str], my_uid: Optional[str]) -> int:
+def mark_ingested_dirty(
+    job_ids: list[str], my_uid: Optional[str], *, author_uids: Optional[set[str]] = None
+) -> int:
     """적재된 외부 job id를 로컬 generation id로 바꿔 outbox에 표시한다."""
     if not any(job_ids or []):
         return 0
     with get_connection() as conn:
         _ensure_schema(conn)
-        local_ids = _ingested_local_ids(conn, job_ids, my_uid)
+        local_ids = _ingested_local_ids(conn, job_ids, my_uid, author_uids=author_uids)
         for gen_id in local_ids:
             conn.execute(
                 "INSERT INTO telemetry_outbox(local_gen_id, dirty_at, dirty_rev) "

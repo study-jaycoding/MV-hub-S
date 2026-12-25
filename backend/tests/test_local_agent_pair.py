@@ -33,6 +33,26 @@ def _request(host: str = "127.0.0.1") -> Request:
     )
 
 
+@pytest.mark.parametrize("target", ["pair", "service", "balance"])
+def test_non_ascii_external_secrets_are_rejected(monkeypatch, target):
+    from app import config
+
+    request = _request()
+    for module in (config, ingest, local_agent_pair):
+        monkeypatch.setattr(module, "LOCAL_AGENT_PAIR_SECRET", "pair-key")
+    if target == "service":
+        assert local_agent_pair.paired_email(request, "열쇠") is None
+        return
+    with pytest.raises(HTTPException) as exc:
+        if target == "pair":
+            ingest.local_agent_pair_token(ingest.LocalAgentPairIn(secret="열쇠"), request)
+        else:
+            monkeypatch.setattr(config, "AUTH_ENABLED", True)
+            request.scope["headers"] = [(b"x-mvhub-agent-key", b"\xc3\xa9")]
+            ingest._validate_balance_sender(request, {"email": "me@x.test"}, "me@x.test")
+    assert exc.value.status_code == 403
+
+
 def test_pair_is_disabled_without_launcher_secret():
     request = _request()
     with patch.object(ingest, "LOCAL_AGENT_PAIR_SECRET", ""):
