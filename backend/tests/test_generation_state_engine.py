@@ -113,7 +113,7 @@ class TestGenerationStateEngine:
             assert probe["fingerprint"] == fp
             tokens.append(probe["submission_token"])
             assert tokens[-1] and tokens[-1] == json.loads(stored)["submission_token"]
-            repo.record_recovery_probe_result(rid, email, "no_match", 0)
+            repo.record_recovery_probe_result(rid, email, "no_match", 0, submission_token=tokens[-1])
             assert repo.prepare_recovery_requeue(rid, email)["status"] == "requeued"
         assert tokens[0] != tokens[1]
 
@@ -450,7 +450,7 @@ class TestGenerationStateEngine:
         assert probes[0]["submission_started_at"]
 
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "multiple", 2
+            rid, "worker@example.com", "multiple", 2, submission_token=probes[0]["submission_token"]
         ) == {"outcome": "multiple", "candidate_count": 2, "job_id": None}
         blocked = repo.prepare_recovery_requeue(rid, "worker@example.com")
         assert blocked["status"] == "candidate_found"
@@ -459,7 +459,7 @@ class TestGenerationStateEngine:
 
         # 뒤의 짧은 최신 목록이 비어도 이전 복수 후보 증거를 지우지 않는다.
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "no_match", 0
+            rid, "worker@example.com", "no_match", 0, submission_token=probes[0]["submission_token"]
         ) == {"outcome": "multiple", "candidate_count": 2, "job_id": None}
         assert repo.prepare_recovery_requeue(rid, "worker@example.com")["status"] == (
             "candidate_found"
@@ -478,7 +478,8 @@ class TestGenerationStateEngine:
         )
         repo.mark_request_recovery_required(rid, "worker@example.com")
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "no_match", 0
+            rid, "worker@example.com", "no_match", 0,
+            submission_token=repo.list_recovery_probe_requests("worker@example.com")[0]["submission_token"],
         ) == {"outcome": "no_match", "candidate_count": 0, "job_id": None}
         assert repo.prepare_recovery_requeue(rid, "worker@example.com") == {
             "status": "requeued",
@@ -526,17 +527,18 @@ class TestGenerationStateEngine:
         )
         repo.mark_request_recovery_required(rid, "worker@example.com")
 
+        token = repo.list_recovery_probe_requests("worker@example.com")[0]["submission_token"]
         expected = {
             "outcome": "unique",
             "candidate_count": 1,
             "job_id": "job-exact",
         }
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "unique", 1, "job-exact"
+            rid, "worker@example.com", "unique", 1, "job-exact", submission_token=token
         ) == expected
         # 뒤의 no_match가 유일 후보 증거와 정확한 job id를 지우지 못한다.
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "no_match", 0
+            rid, "worker@example.com", "no_match", 0, submission_token=token
         ) == expected
         probes = repo.list_recovery_probe_requests("worker@example.com")
         assert probes[0]["recovery_probe_status"] == "unique"
@@ -569,18 +571,19 @@ class TestGenerationStateEngine:
         )
         repo.mark_request_recovery_required(rid, "worker@example.com")
 
+        token = repo.list_recovery_probe_requests("worker@example.com")[0]["submission_token"]
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "unreachable", 1
+            rid, "worker@example.com", "unreachable", 1, submission_token=token
         ) is None  # 후보 0 일 때만
         unreachable = {"outcome": "unreachable", "candidate_count": 0, "job_id": None}
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "unreachable", 0
+            rid, "worker@example.com", "unreachable", 0, submission_token=token
         ) == unreachable
         assert repo.list_recovery_probe_requests("worker@example.com") == []
 
         # 그전에 받아 둔 목록의 늦은 no_match 는 unreachable 을 덮지 못한다(fresh 재큐 근거 금지).
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "no_match", 0
+            rid, "worker@example.com", "no_match", 0, submission_token=token
         ) == unreachable
         assert repo.prepare_recovery_requeue(rid, "worker@example.com") == {
             "status": "probe_unreachable",
@@ -592,7 +595,7 @@ class TestGenerationStateEngine:
 
         # 후보 증거는 받는다 — 그 뒤로는 기존 unique 규칙(앵커 대기, 재큐 금지)을 따른다.
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "unique", 1, "job-late"
+            rid, "worker@example.com", "unique", 1, "job-late", submission_token=token
         ) == {"outcome": "unique", "candidate_count": 1, "job_id": "job-late"}
         assert repo.prepare_recovery_requeue(rid, "worker@example.com")["status"] == (
             "candidate_found"

@@ -805,6 +805,27 @@ class CanvasGenerationRecoveryTests(unittest.TestCase):
             link["generation_id"],
         )
 
+    def test_single_user_orphan_without_uid(self):
+        email = "local"
+        for known in (True, False):
+            with self.subTest(known=known), mock.patch("app.usecases.gen_requests.agent_signals.signal") as signal:
+                link = self._link(f"single-{known}")
+                gid = link["generation_id"]
+                if not known:
+                    reservation = repo.reserve_canvas_gen_request(email, "", gid, "create", link, {})
+                repo.create_local_generation({"prompt": "single", "model": "model"}, "me",
+                                             creator_uid=None, generation_id=gid,
+                                             workspace={"scope": "personal"} if known else None)
+                self.assertIsNone(repo.get_generation(gid)["creator_uid"])
+                repair_canvas_generation_links(email, None, [link])
+                if known:
+                    signal.assert_called_once_with(email, "gen-request")
+                    self.assertEqual(repo.claim_pending_requests(email, 1, workspace_capable=True)[0]["gen_id"], gid)
+                else:
+                    signal.assert_not_called()
+                    self.assertEqual(repo.get_generation(gid)["status"], "failed")
+                    self.assertEqual(repo.get_gen_request(reservation["id"])["status"], "failed")
+
     def test_placeholder_only_repair_rejects_other_owner(self):
         link = self._link("foreign-orphan")
         repo.create_local_generation(

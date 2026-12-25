@@ -588,7 +588,7 @@ def record_recovery_probe_result(
             conn.execute("ROLLBACK")
             return None
         fingerprint = _probe_fingerprint(current["submission_fingerprint"])
-        if submission_token and fingerprint.get("submission_token") not in (None, submission_token):
+        if fingerprint.get("submission_token") not in (None, submission_token):
             conn.execute("ROLLBACK")
             return {"applied": False, "outcome": "stale", "candidate_count": 0, "job_id": None}
         if current["status"] != "recovery_required" or current["job_id"]:
@@ -1561,8 +1561,7 @@ def repair_orphaned_canvas_generation(
             ).fetchone()
             owned_orphan = bool(
                 generation
-                and creator_uid and creator_uid.strip()
-                and generation["creator_uid"] == creator_uid
+                and (generation["creator_uid"] or None) == (creator_uid or None)
                 and generation["origin"] == "local"
                 and generation["status"] == "pending"
                 and not generation["job_id"]
@@ -1582,7 +1581,7 @@ def repair_orphaned_canvas_generation(
             if existing:
                 exact_reservation = bool(
                     existing["gen_id"] == canvas_link["generation_id"]
-                    and existing["creator_uid"] == creator_uid
+                    and (existing["creator_uid"] or None) == (creator_uid or None)
                     and existing["scene_id"] == canvas_link["scene_id"]
                     and existing["card_id"] == canvas_link["card_id"]
                 )

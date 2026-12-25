@@ -7,15 +7,18 @@ models 의 허용값이나 router 검사가 빠지면 실제 서버가 unreachab
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db, repo
+from app import config, db, repo
 from app.deps import resolve_agent_account
 from app.main import app
 from app.repo import trash
@@ -59,6 +62,10 @@ def _recovery_request() -> tuple[str, str]:
     return rid, gen_id
 
 
+def _token(rid):
+    return json.loads(repo.get_gen_request(rid)["submission_fingerprint"]).get("submission_token")
+
+
 def test_unreachable_goes_through_the_http_entry_and_blocks_requeue(client):
     rid, gen_id = _recovery_request()
     url = f"/api/gen-requests/{rid}/recovery-probe"
@@ -68,13 +75,12 @@ def test_unreachable_goes_through_the_http_entry_and_blocks_requeue(client):
     assert client.post(url, json={"outcome": "unreachable", "candidate_count": 1}).status_code == 400
     assert client.post(url, json={"outcome": "out_of_window", "candidate_count": 0}).status_code == 422
 
-    res = client.post(url, json={"outcome": "unreachable", "candidate_count": 0})
+    res = client.post(url, json={"outcome": "unreachable", "candidate_count": 0, "submission_token": _token(rid)})
     assert res.status_code == 200
     assert res.json()["applied"] is True and res.json()["outcome"] == "unreachable"
     assert client.get(probes).json()["requests"] == []  # 자동 조사에서 빠진다
 
-    # 옛·새 에이전트가 늦게 보낸 no_match 는 실패가 아니라 200 + 현재 결론 — 반복 실패 기록이 없게
-    late = client.post(url, json={"outcome": "no_match", "candidate_count": 0})
+    late = client.post(url, json={"outcome": "no_match", "candidate_count": 0, "submission_token": _token(rid)})
     assert late.status_code == 200 and late.json()["outcome"] == "unreachable"
 
     blocked = client.post(
@@ -90,14 +96,15 @@ def _probe(client, rid, job_id="found", **extra):
     body = {"outcome": "unique", "candidate_count": 1, "job_id": job_id} if job_id else {
         "outcome": "no_match", "candidate_count": 0,
     }
-    response = client.post(f"/api/gen-requests/{rid}/recovery-probe", json={**body, **extra})
+    response = client.post(f"/api/gen-requests/{rid}/recovery-probe",
+                           json={**body, "submission_token": _token(rid), **extra})
     assert response.status_code == 200
     return response.json()
 
 
 def _anchor(client, rid, job_id="found", **extra):
     return client.post(f"/api/gen-requests/{rid}/anchor", params={"job_id": job_id},
-                       json={"from_probe": True, **extra})
+                       json={"from_probe": True, "submission_token": _token(rid), **extra})
 
 
 @pytest.mark.parametrize("owner", ["local", "legacy", "received", "deleted", "trash", "moving"])
@@ -128,7 +135,7 @@ def test_probe_rejects_owned_trashed_and_received_job(client, owner, monkeypatch
             conn.execute("BEGIN IMMEDIATE")
             assert trash.tombstoned_among(conn, ["found"]) == {"found"}
         with pytest.raises(sqlite3.IntegrityError, match="transfer_writer_or_pending_guard"):
-            repo.record_recovery_probe_result(rid, email, "unique", 1, "found")
+            repo.record_recovery_probe_result(rid, email, "unique", 1, "found", submission_token=_token(rid))
         assert not repo.get_generation(gid)["job_id"]
         db.init_db()
     assert _probe(client, rid) == {"ok": True, "applied": True, "outcome": "unreachable",
@@ -209,6 +216,100 @@ def test_stale_probe_and_anchor_cannot_cross_submission(client):
     assert stale.status_code == 200 and stale.json()["outcome"] == "stale" and not stale.json()["applied"]
     assert not repo.get_generation(gid)["job_id"]
     assert _anchor(client, rid, submission_token=current).json()["applied"]
+
+
+@pytest.mark.parametrize("action", ["report", "anchor"])
+def test_missing_token_is_stale_for_new_submission(client, action):
+    rid, gid = _recovery_request()
+    if action == "anchor":
+        assert _probe(client, rid)["outcome"] == "unique"
+        url, body = "anchor?job_id=found", {"from_probe": True}
+    else:
+        url, body = "recovery-probe", {"outcome": "no_match", "candidate_count": 0}
+    before = repo.get_gen_request(rid)
+    response = client.post(f"/api/gen-requests/{rid}/{url}", json=body)
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "applied": False, "outcome": "stale",
+                               "candidate_count": 0, "job_id": None}
+    assert repo.get_gen_request(rid) == before
+    assert not repo.get_generation(gid)["job_id"]
+
+
+@pytest.mark.parametrize("learned,auth,expected", [
+    ("user_X", False, "unique"), ("user_Y", False, "unreachable"), ("user_X", True, "unreachable"),
+])
+def test_probe_missing_creator_uses_only_local_learned_uid(client, monkeypatch, learned, auth, expected):
+    rid, gid = _recovery_request()
+    email = resolve_agent_account(None)["email"]
+    synced = repo.create_local_generation({"prompt": "same"}, "me", creator_uid="user_X")
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET creator_uid=NULL WHERE id=?", (gid,))
+        conn.execute("UPDATE generation SET origin='synced', job_id='found' WHERE id=?", (synced,))
+    repo.set_setting("my_creator_uid", learned)
+    monkeypatch.setattr(config, "AUTH_ENABLED", auth)
+    token = _token(rid)
+    result = repo.record_recovery_probe_result(rid, email, "unique", 1, "found", submission_token=token)
+    assert result["outcome"] == expected
+    assert repo.apply_local_anchor(gid, rid, "found", from_probe=True, submission_token=token) is (expected == "unique")
+    assert (repo.get_generation(synced) is None) == (expected == "unique")
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("trash", "deferred"), ("purged", "deferred"), ("canceled", "deferred"),
+    ("anchored", "unique"), ("expired", "unique"), ("no_start", "unique"),
+])
+def test_deleted_submission_competes_without_job_in_window(client, case, expected):
+    other, other_gid = _recovery_request()
+    rid, _ = _recovery_request()
+    if case == "anchored":
+        assert repo.apply_local_anchor(other_gid, other, "different")
+    assert repo.move_to_trash(other_gid)
+    assert repo.get_generation(other_gid) is None
+    if case == "purged":
+        assert trash.purge_trashed_item(other_gid)
+        assert repo.get_gen_request(other)["status"] == "canceled"
+    elif case != "trash":
+        with db.get_connection() as conn:
+            conn.execute("UPDATE gen_request SET status='canceled', terminal_at=datetime('now') WHERE id=?", (other,))
+            if case == "expired":
+                conn.execute("UPDATE gen_request SET submission_started_at=datetime('now','-2 hours'), "
+                             "terminal_at=datetime('now','-1 hour') WHERE id=?", (other,))
+            if case == "no_start":
+                conn.execute("UPDATE gen_request SET submission_started_at=NULL WHERE id=?", (other,))
+    assert _probe(client, rid)["outcome"] == expected
+
+
+def test_simultaneous_probe_anchors_assign_job_once(client):
+    requests = [_recovery_request(), _recovery_request()]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE gen_request SET submission_fingerprint=json_set(submission_fingerprint,"
+                     "'$.prompt_sha256',?) WHERE id=?", ("b" * 64, requests[1][0]))
+    for rid, _ in requests:
+        assert _probe(client, rid)["outcome"] == "unique"
+    barrier = threading.Barrier(2, timeout=10)
+
+    def anchor(pair):
+        rid, gid = pair
+        token = _token(rid)
+        barrier.wait()
+        return repo.apply_local_anchor(gid, rid, "found", from_probe=True, submission_token=token)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        applied = list(pool.map(anchor, requests))
+    assert sorted(applied) == [False, True]
+    for (rid, gid), won in zip(requests, applied):
+        assert repo.get_generation(gid)["job_id"] == ("found" if won else None)
+        if not won:
+            assert repo.get_gen_request(rid)["recovery_probe_status"] == "unreachable"
+
+
+def test_competitor_after_unique_rejects_first_anchor(client):
+    rid, gid = _recovery_request()
+    assert _probe(client, rid)["outcome"] == "unique"
+    _recovery_request()
+    assert _anchor(client, rid).status_code == 409
+    assert repo.get_gen_request(rid)["recovery_probe_status"] == "unreachable"
+    assert not repo.get_generation(gid)["job_id"]
 
 
 def test_no_revive_outbox_is_settled(client):

@@ -654,25 +654,37 @@ def _probe_key(fingerprint):
 
 
 def _probe_candidate_outcome(conn, current, fingerprint, job_id):
+    from .. import config
     from . import trash
 
+    creator_uid = current["creator_uid"]
+    if not creator_uid and not config.AUTH_ENABLED:
+        # 공유 서버의 학습 UID는 요청자와 다른 계정의 것일 수 있다.
+        learned = conn.execute("SELECT value FROM app_setting WHERE key='my_creator_uid'").fetchone()
+        creator_uid = learned["value"] if learned else None
     if trash.tombstoned_among(conn, [job_id]) or conn.execute(
         "SELECT 1 FROM generation WHERE job_id=? AND id<>? AND ("
         "COALESCE(origin,'local')<>'synced' OR deleted_at IS NOT NULL OR "
         "(NULLIF(creator_uid,'') IS NOT NULL AND creator_uid IS NOT ?)) LIMIT 1",
-        (job_id, current["gen_id"], current["creator_uid"]),
+        (job_id, current["gen_id"], creator_uid),
     ).fetchone():
         return "unreachable"
     if not fingerprint:
         return "unique"
     # 작업자가 양쪽 제출 구간을 각각 앞뒤 2분씩 넓혀 대조한다.
-    phases = ("recovery_required", *_AMBIGUOUS_ACTIVE_PHASES)
+    phases = ("recovery_required", "canceled", *_AMBIGUOUS_ACTIVE_PHASES)
     others = conn.execute(
-        "SELECT r.submission_fingerprint FROM gen_request r JOIN generation g ON g.id=r.gen_id "
+        "SELECT r.submission_fingerprint FROM gen_request r LEFT JOIN generation g ON g.id=r.gen_id "
+        "LEFT JOIN trash.trashed t ON t.id=r.gen_id "
         "WHERE r.account_email=? AND r.id<>? AND r.submission_fingerprint IS NOT NULL "
-        f"AND r.status IN ({','.join('?' for _ in phases)}) AND (g.job_id IS NULL OR g.job_id='') "
+        f"AND r.status IN ({','.join('?' for _ in phases)}) "
+        "AND NULLIF(g.job_id,'') IS NULL AND NULLIF(t.job_id,'') IS NULL "
+        "AND (r.status<>'canceled' OR NULLIF(r.submission_started_at,'') IS NOT NULL) "
         "AND (r.submission_started_at IS NULL OR r.submission_started_at<=datetime(?,'+4 minutes')) "
-        "AND (? IS NULL OR r.status<>'recovery_required' OR r.updated_at>=datetime(?,'-4 minutes'))",
+        # 취소 후에도 캔버스 연결로 updated_at이 바뀔 수 있다.
+        "AND (? IS NULL OR r.status NOT IN ('recovery_required','canceled') OR "
+        "CASE WHEN r.status='canceled' THEN COALESCE(r.terminal_at,r.updated_at) ELSE r.updated_at END "
+        ">=datetime(?,'-4 minutes'))",
         (current["account_email"], current["id"], *phases, current["updated_at"],
          current["submission_started_at"], current["submission_started_at"]),
     )
@@ -713,7 +725,7 @@ def apply_local_anchor(
             return False
         if from_probe:
             fingerprint = _probe_fingerprint(current["submission_fingerprint"])
-            if submission_token and fingerprint.get("submission_token") not in (None, submission_token):
+            if fingerprint.get("submission_token") not in (None, submission_token):
                 conn.execute("ROLLBACK")
                 return None
         if current["status"] in ("done", "canceled") or (
