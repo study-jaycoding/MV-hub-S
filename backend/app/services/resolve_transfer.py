@@ -24,7 +24,7 @@ from ..config import MEDIA_DIR
 from .. import repo
 from . import export_names, media_cache, project_folders
 from .atomic_io import atomic_write_text
-from .path_safety import safe_join, path_comparison_key
+from .path_safety import safe_join, path_comparison_key, unc_for_drive
 from .resolve_transfer_gate import transfer_lease
 from .resolve_bridge import _folder_identity, _folder_name
 
@@ -228,33 +228,84 @@ def _read_manifest(path: Path) -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise ResolveTransferError("다시 가져올 전송 기록을 찾을 수 없습니다") from exc
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ResolveTransferError(f"전송 기록을 읽을 수 없습니다: {exc}") from exc
     if not isinstance(data, dict):
         raise ResolveTransferError("전송 기록 형식이 올바르지 않습니다")
     return data
 
 
-async def load_manifest(project_id: str, transfer_id: str) -> dict[str, Any]:
-    """프로젝트의 ``@davinci`` 아래에서 재가져오기용 manifest를 안전하게 읽는다."""
-    _source_root, manifest_root = await asyncio.to_thread(
-        resolve_transfer_roots, project_id
-    )
-    path = _manifest_path(manifest_root, transfer_id)
-    manifest = await asyncio.to_thread(_read_manifest, path)
-    if manifest.get("format") != MANIFEST_FORMAT:
-        raise ResolveTransferError("MV Hub Resolve 전송 기록이 아닙니다")
-    if str(manifest.get("project_id") or "") != project_id:
-        raise ResolveTransferError("전송 기록의 프로젝트가 일치하지 않습니다")
-    recorded_path = Path(str(manifest.get("manifest_path") or ""))
+def _transfer_path_key(path: Path) -> Path:
+    """해석된 경로를 비교할 때만 확장 접두와 같은 공유의 드라이브 표기를 통일한다."""
+    key = path_comparison_key(path)
+    if not key.is_absolute() or ".." in key.parts:
+        raise ValueError("unsafe path")
+    return Path(unc_for_drive(str(key)) or key)
+
+
+def _validated_manifest(
+    project_id: str, transfer_id: str, path: Path, manifest_root: Path, source_root: Path,
+    *, for_result: bool = False,
+) -> dict[str, Any]:
+    def recorded_key(value: Any) -> Path:
+        recorded = Path(str(value or ""))
+        if not recorded.is_absolute():
+            raise ValueError("relative path")
+        return _transfer_path_key(recorded.resolve())
+
     try:
-        recorded_path = recorded_path.resolve()
-    except OSError as exc:
-        raise ResolveTransferError("전송 기록 경로를 확인할 수 없습니다") from exc
-    if recorded_path != path.resolve():
-        raise ResolveTransferError("전송 기록 경로가 현재 프로젝트 밖을 가리킵니다")
-    manifest.update(await asyncio.to_thread(project_name_fields, project_id, str(manifest.get("project_name") or "")))
-    return manifest
+        root_key = _transfer_path_key(manifest_root)
+        path_key = _transfer_path_key(path.resolve())
+        expected = root_key / ".mvhub" / "transfers" / f"{transfer_id}.json"
+        if not _TRANSFER_ID_RE.fullmatch(transfer_id) or path_key != expected:
+            raise ValueError("manifest path")
+        manifest = _read_manifest(path)
+        if manifest.get("format") != MANIFEST_FORMAT:
+            raise ResolveTransferError("MV Hub Resolve 전송 기록이 아닙니다")
+        if manifest.get("project_id") != project_id:
+            raise ResolveTransferError("전송 기록의 프로젝트가 일치하지 않습니다")
+        if (
+            manifest.get("transfer_id") != transfer_id
+            or recorded_key(manifest.get("manifest_path")) != path_key
+            or recorded_key(manifest.get("manifest_root")) != root_key
+        ):
+            raise ValueError("manifest location")
+        manifest.update(manifest_path=str(path), manifest_root=str(manifest_root))
+        if for_result:
+            return manifest
+
+        source_key = _transfer_path_key(source_root)
+        if recorded_key(manifest.get("source_root")) != source_key:
+            raise ValueError("source root")
+        if not isinstance(manifest.get("items"), list):
+            raise ValueError("items")
+        for item in manifest["items"]:
+            if not isinstance(item, dict):
+                raise ValueError("item")
+            if item.get("status") in ("downloaded", "skipped"):
+                if source_key not in recorded_key(item.get("local_path")).parents:
+                    raise ValueError("media path")
+        manifest["source_root"] = str(source_root)
+        # v2 직접 반입은 별도 시도 기록을 만들지 않는다.
+        if isinstance(manifest.get("queue"), dict):
+            manifest["queue"].pop("last_attempt_id", None)
+        return manifest
+    except ResolveTransferError:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ResolveTransferError("전송 기록의 경로를 확인할 수 없습니다. 원본을 다시 보내세요.") from exc
+
+
+async def load_manifest(project_id: str, transfer_id: str, *, for_result: bool = False) -> dict[str, Any]:
+    """수동 결과는 원본이 이동·삭제된 뒤에도 기록할 수 있다."""
+    def load() -> dict[str, Any]:
+        source_root, manifest_root = resolve_transfer_roots(project_id)
+        path = _manifest_path(manifest_root, transfer_id)
+        manifest = _validated_manifest(project_id, transfer_id, path, manifest_root, source_root, for_result=for_result)
+        manifest.update(project_name_fields(project_id, str(manifest.get("project_name") or "")))
+        return manifest
+
+    return await asyncio.to_thread(load)
 
 
 def _pending_manifest(
@@ -267,43 +318,20 @@ def _pending_manifest(
     ★manifest_root·source_root 는 호출자가 resolve 를 마친 경로여야 한다(R5 transfer-3 —
     manifest 마다 같은 root 를 재-resolve 하지 않는다)."""
     try:
-        manifest = _read_manifest(path)
-        recorded_path = Path(str(manifest.get("manifest_path") or "")).resolve()
-        recorded_root = Path(str(manifest.get("manifest_root") or "")).resolve()
-        recorded_source = Path(str(manifest.get("source_root") or "")).resolve()
-    except (ResolveTransferError, OSError):
+        manifest = _validated_manifest(project_id, path.stem, path, manifest_root, source_root)
+    except ResolveTransferError:
         return None
-    if manifest.get("format") != MANIFEST_FORMAT:
-        return None
-    if str(manifest.get("project_id") or "") != project_id:
-        return None
-    if (
-        recorded_path != path.resolve()
-        or recorded_root != manifest_root
-        or recorded_source != source_root
-    ):
-        return None
-    if manifest.get("status") not in {"complete", "partial"}:
-        return None
-    ready = False
-    for item in manifest.get("items") or []:
-        if not isinstance(item, dict) or item.get("status") not in {
-            "downloaded",
-            "skipped",
-        }:
-            continue
-        try:
-            local_path = Path(str(item.get("local_path") or "")).resolve()
-            local_path.relative_to(source_root)
-        except (OSError, ValueError):
-            return None
-        if local_path.is_file():
-            ready = True
-    if not ready:
+    if manifest.get("status") not in ("complete", "partial"):
         return None
     if (manifest.get("resolve_import") or {}).get("status") == "complete":
         return None
-    return manifest
+    try:
+        for item in manifest["items"]:
+            if item.get("status") in ("downloaded", "skipped") and Path(item["local_path"]).is_file():
+                return manifest
+    except OSError:
+        return None
+    return None
 
 
 def list_pending_manifests(
@@ -703,6 +731,7 @@ async def transfer_generations(
     generations: list[dict[str, Any]],
     *,
     transfer_id: str | None = None,
+    resolve_target: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """생성물 원본을 폴더 구조대로 복사하고 Resolve용 manifest를 반환한다.
 
@@ -742,6 +771,9 @@ async def transfer_generations(
         "error_count": 0,
         "items": [],
     }
+
+    if resolve_target and any(resolve_target.get(key, "").strip() for key in ("project_id", "project_name")):
+        manifest["resolve_target"] = dict(resolve_target)
 
     work: list[tuple[dict[str, Any], dict[str, Any], str, str, export_names.Ident]] = []
     for gen in generations:
