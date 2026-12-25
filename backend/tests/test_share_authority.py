@@ -133,6 +133,72 @@ class ShareAuthorityTests(unittest.TestCase):
         self.assertEqual(counts["blocked"], 1)
         self.assertEqual(counts["blocked_ids"], ["job-1"])
 
+    def test_authenticated_share_and_reshare_isolate_same_file_id(self):
+        url = "https://cdn.example/same.png"
+        for uid in ("user_owner", "user_attacker"):
+            item = {"generation": {"id": uid, "creator_uid": uid, "created_at": "2026-07-31"},
+                    "asset": {"type": "image", "file_path": f"https://cdn.example/{uid}.png"},
+                    "references": [{"id": "hf-file", "file_path": url, "type": "image", "source": uid}]}
+            for expected in ("inserted", "unchanged"):
+                result = repo.import_bundle_item(item, "me", shared_by=uid, author_uids={uid})
+                self.assertEqual(result, expected)
+        with db.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT g.creator_uid,r.id,r.source,r.file_path FROM generation g "
+                "JOIN gen_reference gr ON gr.generation_id=g.id JOIN reference r ON r.id=gr.reference_id"
+            ).fetchall()
+            self.assertEqual({r["creator_uid"]: r["source"] for r in rows},
+                             {"user_owner": "user_owner", "user_attacker": "user_attacker"})
+            self.assertEqual(len({r["id"] for r in rows}), 2)
+            self.assertEqual({r["file_path"] for r in rows}, {url})
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM reference").fetchone()[0], 2)
+
+    def test_reshare_backfills_only_the_publishers_reference(self):
+        url = "https://cdn.example/same.png"
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO generation(id,job_id,worker_id,creator_uid,prompt,status,created_at) "
+                         "VALUES('mine','my-job','me','user_attacker','p','done','2026-07-31')")
+            conn.execute("INSERT INTO reference(id,type,file_path,source) VALUES('shared','image',?,'ref')", (url,))
+            conn.execute("INSERT INTO gen_reference(generation_id,reference_id,role) VALUES "
+                         "('local-owner','shared','@Image1'),('mine','shared','@Image1'),('mine','shared','@Image2')")
+        item = {"generation": {"id": "my-job", "creator_uid": "user_attacker"},
+                "asset": {"type": "image", "file_path": "https://cdn.example/result.png"},
+                "references": [{"id": "shared", "type": "image", "file_path": url}]}
+        for _ in range(2):
+            result = repo.import_bundle_item(item, "me", shared_by="user_attacker", author_uids={"user_attacker"})
+            self.assertIn(result, ("updated", "unchanged"))
+        with db.get_connection() as conn:
+            self.assertIsNone(conn.execute("SELECT share_url FROM reference WHERE id='shared'").fetchone()[0])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM reference").fetchone()[0], 2)
+            self.assertEqual([r[0] for r in conn.execute(
+                "SELECT share_url FROM reference JOIN gen_reference ON reference_id=id WHERE generation_id='mine'")],
+                [url, url])
+
+    def test_authenticated_reshare_redacts_only_own_legacy_link(self):
+        from unittest.mock import patch
+
+        item = {"generation": {"id": "my-job", "creator_uid": "user_attacker", "created_at": "2026-07-31"},
+                "asset": {"type": "image", "file_path": "https://cdn.example/result.png"},
+                "references": [{"id": "shared", "type": "image", "file_path": "asset:private"}]}
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO reference(id,type,file_path,source) VALUES('shared','image','old','ref')")
+            conn.execute("INSERT INTO gen_reference(generation_id,reference_id,role) VALUES('local-owner','shared','@Image1')")
+        # AUTH off는 기존처럼 같은 ID를 재사용한다.
+        self.assertEqual(repo.import_bundle_item(item, "me"), "inserted")
+        with db.get_connection() as conn:
+            self.assertEqual(conn.execute("SELECT file_path FROM reference").fetchone()[0], "asset:private")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM reference").fetchone()[0], 1)
+        item["generation"]["params"] = {"comfy_workflow": {}}
+        with patch("app.services.comfy_public_params.shared_server_metadata", return_value=True):
+            for _ in range(2):
+                result = repo.import_bundle_item(item, "me", shared_by="user_attacker", author_uids={"user_attacker"})
+                self.assertIn(result, ("updated", "unchanged"))
+        with db.get_connection() as conn:
+            self.assertEqual(dict(conn.execute(
+                "SELECT g.creator_uid,r.file_path FROM generation g JOIN gen_reference gr ON gr.generation_id=g.id "
+                "JOIN reference r ON r.id=gr.reference_id")), {"user_owner": "asset:private", "user_attacker": ""})
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM reference").fetchone()[0], 2)
+
     def test_bundle_exports_and_imports_reference_digest(self):
         source_id = repo.create_local_generation(
             {

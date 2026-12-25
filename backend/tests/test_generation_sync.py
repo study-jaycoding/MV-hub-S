@@ -93,6 +93,35 @@ class GenerationSyncTests(unittest.TestCase):
             self.assertEqual({r[0] for r in conn.execute(
                 "SELECT job_id FROM generation JOIN telemetry_outbox ON local_gen_id=id")}, {"mine", "empty"})
 
+    def test_authenticated_ingest_isolates_foreign_reference_and_updates_own(self):
+        acc = self.authenticated_account()
+        old, new = "https://cdn.example/old.png", "https://cdn.example/new.mp4"
+        for rid, uid in (("other", "user_other"), ("mine", "user_me")):
+            item = self.parsed(rid, creator_uid=uid)
+            item["references"] = [{"id": rid, "file_path": old, "type": "image",
+                                   "content_sha": "a" * 64, "content_bytes": 7}]
+            repo.upsert_synced_generation(item, "me")
+        with db.get_connection() as conn:
+            before = dict(conn.execute("SELECT * FROM reference WHERE id='other'").fetchone())
+        job = {"id": "fresh", "status": "completed", "params": {"medias": [
+            {"role": role, "data": {"id": rid, "url": new}}
+            for role, rid in (("@Video1", "other"), ("@Video2", "mine"), ("@Video3", "other"))
+        ]}}
+        for attempt in range(2):
+            out = ingest._ingest_core(acc, [job], None, {"email": acc["email"]})
+            self.assertEqual((out.inserted, out.skipped, out.errors), (1 - attempt, 0, 0))
+            with db.get_connection() as conn:
+                self.assertEqual(dict(conn.execute("SELECT * FROM reference WHERE id='other'").fetchone()), before)
+                rows = conn.execute(
+                    "SELECT r.id,r.file_path,r.type,r.content_sha FROM generation g "
+                    "JOIN gen_reference gr ON gr.generation_id=g.id JOIN reference r ON r.id=gr.reference_id "
+                    "WHERE g.job_id='fresh' ORDER BY gr.position").fetchall()
+                self.assertNotEqual(rows[0]["id"], "other")
+                self.assertEqual(tuple(rows[0])[1:], (new, "video", None))
+                self.assertEqual(tuple(rows[1])[:3], ("mine", new, "video"))
+                self.assertEqual(rows[2]["id"], rows[0]["id"])
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM reference").fetchone()[0], 3)
+
     def test_blocked_ingest_preserves_missing_and_outbox(self):
         acc = self.authenticated_account()
         repo.apply_synced_jobs([self.parsed("shared", status="running", creator_uid="user_me"),

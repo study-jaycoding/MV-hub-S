@@ -13,6 +13,7 @@ from ..generation_result import stored_error
 from ..workspace_context import normalize_workspace_context, workspace_columns
 from ._common import _cached_or_remote, new_id
 from . import asset_registry
+from .asset_sync import own_reference, reference_used_by_other
 from .generation_references import _link_reference, _upsert_reference
 
 
@@ -360,13 +361,19 @@ def _upsert_synced(
             "SELECT 1 FROM gen_reference WHERE generation_id=? LIMIT 1", (target_id,)
         ).fetchone()
         if not has_refs:
+            isolated_ids = {}
             for position, ref in enumerate(parsed.get("references", [])):
                 is_img = ref["type"] == "image"
                 fp, thumb, src = _cached_or_remote(ref["file_path"], is_img)
+                ref_id = None if redacted_import and not server else ref.get("id")
+                # 남의 행은 지문·경로도 복사하지 않는다. 한 카드의 여러 역할은 같은 새 ID를 쓴다.
+                if ref_id and author_uids is not None:
+                    if ref_id not in isolated_ids and reference_used_by_other(conn, ref_id, author_uids):
+                        isolated_ids[ref_id] = new_id()
+                    ref_id = isolated_ids.get(ref_id, ref_id)
                 rid = _upsert_reference(
                     conn,
-                    # A received public reference must not overwrite a shared reference row of a local original.
-                    ref_id=None if redacted_import and not server else ref.get("id"),
+                    ref_id=ref_id,
                     type_=ref["type"],
                     file_path=fp,
                     # 번들이 실어 온 @소스명 보존(없으면 'uploaded') — create_local_generation 과 동일 규칙.
@@ -382,12 +389,15 @@ def _upsert_synced(
 
         if redacted_import and server:
             rows = [dict(row) for row in conn.execute(
-                "SELECT r.* FROM reference r JOIN gen_reference gr ON gr.reference_id=r.id WHERE gr.generation_id=?",
+                "SELECT DISTINCT r.* FROM reference r JOIN gen_reference gr ON gr.reference_id=r.id WHERE gr.generation_id=?",
                 (target_id,))]
             _, safe_rows = public_comfy_copy(merged_params, rows, is_comfy=True)
             for row in safe_rows:
+                rid = row["id"]
+                if has_refs and author_uids is not None:
+                    rid = own_reference(conn, target_id, rid, author_uids)
                 conn.execute("UPDATE reference SET file_path=?, source=?, source_url=?, thumbnail_path=? WHERE id=?",
-                             (row["file_path"], row["source"], row["source_url"], row["thumbnail_path"], row["id"]))
+                             (row["file_path"], row["source"], row["source_url"], row["thumbnail_path"], rid))
 
         # ★공유 전용 share_url 백필 — 로컬 토큰 레퍼런스(asset:캡쳐 등)에도 힉스필드 공개 URL 을 보관해
         # 두면, 팀에 공유했을 때 받는 쪽이 내 PC 파일 없이도 그 소스를 쓸 수 있다. 로컬 동작(file_path/
@@ -401,18 +411,21 @@ def _upsert_synced(
         }
         if synced_urls:
             local_refs = conn.execute(
-                "SELECT gr.reference_id,r.file_path,r.source_url FROM gen_reference gr "
+                "SELECT DISTINCT gr.reference_id,r.file_path,r.source_url FROM gen_reference gr "
                 "JOIN reference r ON r.id=gr.reference_id WHERE gr.generation_id=? "
-                "ORDER BY gr.rowid",
+                "AND r.share_url IS NULL",
                 (target_id,),
             ).fetchall()
             for lr in local_refs:
                 identified = synced_urls.intersection({lr["file_path"], lr["source_url"]})
                 if len(identified) == 1:
                     url = identified.pop()
+                    rid = lr["reference_id"]
+                    if has_refs and author_uids is not None:
+                        rid = own_reference(conn, target_id, rid, author_uids)
                     conn.execute(
                         "UPDATE reference SET share_url=COALESCE(share_url, ?) WHERE id=?",
-                        (url, lr["reference_id"]),
+                        (url, rid),
                     )
 
     return result
