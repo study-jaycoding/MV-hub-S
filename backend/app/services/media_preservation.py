@@ -76,10 +76,9 @@ async def _process_claim(claim: dict[str, Any]) -> dict[str, Any]:
         )
         return {"status": "partial", "error_code": "update_in_progress"}
     except Exception as exc:  # noqa: BLE001
-        outcome = generation_media_cache._outcome_from_error(exc)
-        if outcome is None:
+        result = generation_media_cache.partial_result_from_error(exc)
+        if result is None:
             raise
-        result = outcome.result
         unexpected_error = exc
         log_event(
             _log,

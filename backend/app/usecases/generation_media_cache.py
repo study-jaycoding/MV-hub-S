@@ -178,14 +178,14 @@ async def _cache_generation_media_outcome(
     )
 
 
-def _outcome_from_error(
+def partial_result_from_error(
     error: BaseException,
-) -> _GenerationMediaCacheOutcome | None:
+) -> dict[str, Any] | None:
     """공개 함수가 재전파한 원예외에서 내부 부분 결과를 안전하게 꺼낸다."""
     outcome = getattr(error, _OUTCOME_ERROR_ATTR, None)
     if not isinstance(outcome, _GenerationMediaCacheOutcome):
         return None
-    return outcome if outcome.unexpected_error is error else None
+    return outcome.result if outcome.unexpected_error is error else None
 
 
 async def cache_generation_media(generation: dict) -> dict[str, Any]:
