@@ -635,6 +635,23 @@ def record_recovery_probe_result(
         }
 
 
+def _reset_recovery_request(conn: sqlite3.Connection, rid: str, gen_id: str) -> None:
+    conn.execute(
+        "UPDATE gen_request SET status='pending', error=NULL, provider_status=NULL, "
+        "last_checked_at=NULL, next_check_at=NULL, check_failures=0, lease_owner=NULL, "
+        "lease_expires_at=NULL, terminal_at=NULL, recovery_probe_status=NULL, "
+        "recovery_probe_at=NULL, recovery_probe_matches=0, submission_fingerprint=NULL, "
+        "submission_started_at=NULL, recovery_probe_job_id=NULL, updated_at=datetime('now') "
+        "WHERE id=?",
+        (rid,),
+    )
+    conn.execute(
+        "UPDATE generation SET status='pending', error=NULL "
+        "WHERE id=? AND status IN ('pending','running','failed')",
+        (gen_id,),
+    )
+
+
 def prepare_recovery_requeue(rid: str, account_email: str) -> dict[str, Any]:
     """최신 자동 조사 결론과 재큐를 한 트랜잭션에서 판정해 후보 발견 레이스를 막는다."""
     email = norm_email(account_email)
@@ -676,20 +693,7 @@ def prepare_recovery_requeue(rid: str, account_email: str) -> dict[str, Any]:
         ):
             conn.execute("ROLLBACK")
             return {"status": "probe_required", "gen_id": str(row["gen_id"])}
-        conn.execute(
-            "UPDATE gen_request SET status='pending', error=NULL, provider_status=NULL, "
-            "last_checked_at=NULL, next_check_at=NULL, check_failures=0, lease_owner=NULL, "
-            "lease_expires_at=NULL, terminal_at=NULL, recovery_probe_status=NULL, "
-            "recovery_probe_at=NULL, recovery_probe_matches=0, submission_fingerprint=NULL, "
-            "submission_started_at=NULL, recovery_probe_job_id=NULL, updated_at=datetime('now') "
-            "WHERE id=?",
-            (rid,),
-        )
-        conn.execute(
-            "UPDATE generation SET status='pending', error=NULL "
-            "WHERE id=? AND status IN ('pending','running','failed')",
-            (row["gen_id"],),
-        )
+        _reset_recovery_request(conn, rid, row["gen_id"])
         return {"status": "requeued", "gen_id": str(row["gen_id"])}
 
 
@@ -710,20 +714,7 @@ def requeue_recovery_request(
         if not row:
             conn.execute("ROLLBACK")
             return None
-        conn.execute(
-            "UPDATE gen_request SET status='pending', error=NULL, provider_status=NULL, "
-            "last_checked_at=NULL, next_check_at=NULL, check_failures=0, lease_owner=NULL, "
-            "lease_expires_at=NULL, terminal_at=NULL, recovery_probe_status=NULL, "
-            "recovery_probe_at=NULL, recovery_probe_matches=0, submission_fingerprint=NULL, "
-            "submission_started_at=NULL, recovery_probe_job_id=NULL, updated_at=datetime('now') "
-            "WHERE id=?",
-            (rid,),
-        )
-        conn.execute(
-            "UPDATE generation SET status='pending', error=NULL "
-            "WHERE id=? AND status IN ('pending','running','failed')",
-            (row["gen_id"],),
-        )
+        _reset_recovery_request(conn, rid, row["gen_id"])
         return str(row["gen_id"])
 
 

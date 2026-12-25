@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from app import db, db_migrations, repo
 from app.repo import asset_registry
@@ -422,6 +425,51 @@ class TestGenerationStateEngine:
         assert repo.requeue_recovery_request(rid2, "worker@example.com") == gen_id2
         assert repo.get_gen_request(rid2)["status"] == "pending"
         assert repo.get_generation(gen_id2)["status"] == "pending"
+
+    @pytest.mark.parametrize("requeue", [repo.prepare_recovery_requeue, repo.requeue_recovery_request])
+    def test_requeue_resets_submission_and_card_in_one_transaction(self, requeue):
+        rid, gen_id = self._request()
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE gen_request SET status='recovery_required', error='hold', provider_status='unknown', "
+                "last_checked_at='old', next_check_at='later', check_failures=2, lease_owner='agent', "
+                "lease_expires_at='later', terminal_at='old', submission_fingerprint=?, submission_started_at='old', "
+                "recovery_probe_status='no_match', recovery_probe_at=datetime('now'), "
+                "recovery_probe_matches=?, recovery_probe_job_id='old-job' WHERE id=?",
+                (json.dumps({"submission_token": "old"}), 0 if requeue is repo.prepare_recovery_requeue else 2, rid),
+            )
+            conn.execute("UPDATE generation SET status='failed', error='hold' WHERE id=?", (gen_id,))
+            # 두 번째 쓰기에서 실패시켜 요청 초기화까지 함께 취소되는지 확인한다.
+            conn.execute("""
+                CREATE TRIGGER reject_card BEFORE UPDATE OF status ON generation
+                WHEN NEW.status='pending' AND EXISTS (
+                    SELECT 1 FROM gen_request WHERE gen_id=NEW.id AND status='pending'
+                )
+                BEGIN SELECT RAISE(ABORT, 'card update failed'); END
+            """)
+        before = repo.get_gen_request(rid)
+        with pytest.raises(sqlite3.IntegrityError, match="card update failed"):
+            requeue(rid, "worker@example.com")
+        assert repo.get_gen_request(rid) == before
+
+        with db.get_connection() as conn:
+            conn.execute("DROP TRIGGER reject_card")
+        result = requeue(rid, "worker@example.com")
+        if requeue is repo.prepare_recovery_requeue:
+            assert result == {"status": "requeued", "gen_id": gen_id}
+        else:
+            assert result == gen_id
+        row = repo.get_gen_request(rid)
+        assert row["status"] == "pending"
+        assert row["check_failures"] == row["recovery_probe_matches"] == 0
+        for field in (
+            "error", "provider_status", "last_checked_at", "next_check_at", "lease_owner",
+            "lease_expires_at", "terminal_at", "submission_fingerprint", "submission_started_at",
+            "recovery_probe_status", "recovery_probe_at", "recovery_probe_job_id",
+        ):
+            assert row[field] is None, field
+        card = repo.get_generation(gen_id)
+        assert card["status"] == "pending" and card["error"] is None
 
     def test_recovery_probe_ledger_holds_multiple_candidates_and_allows_fresh_no_match(self):
         rid, _ = self._request()
