@@ -343,6 +343,7 @@ export function useGenerationCardActions({
     onImport,
     onRecoveryRequeue,
     onRegenerate,
+    isRegenerating: (id: string) => regenInFlightRef.current.has(id) || importInFlightRef.current.has(id),
     onSetSource,
     onUnfinalize,
     onUnpublish,

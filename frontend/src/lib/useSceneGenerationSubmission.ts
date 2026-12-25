@@ -447,5 +447,6 @@ export function useSceneGenerationSubmission({
       release();
     }
   };
-  return { onSceneRegenerate, generateCards, generateCardRuns };
+  const isSceneRegenerating = (id: string) => sceneRegenInFlightRef.current.has(id);
+  return { onSceneRegenerate, isSceneRegenerating, generateCards, generateCardRuns };
 }

@@ -165,6 +165,7 @@ export function ComfyCard({
     setComfyParam: (cardId: string, key: string, value: string | number | boolean) => void;
     flushPending: () => void;
     runComfy: (cardId: string) => Promise<boolean>;
+    rerunComfy?: (cardId: string) => Promise<void>; // 결과물의 ↻ — 묻고 나서 다시 실행(읽기 전용 카드에는 없다)
     setCardMenu: (cardId: string | null) => void;
     setCardBatch: (cardId: string, n: number) => void;
     onOutPortDown: (e: React.MouseEvent, cardId: string) => void;
@@ -501,7 +502,7 @@ export function ComfyCard({
                         onPreview={getNodePreview(card.id)}
                         onInfo={hist.onInfo || NOOP}
                         onRegenerate={() => {
-                          void actions.runComfy(card.id);
+                          void actions.rerunComfy?.(card.id);
                         }}
                         onTag={tag ? onTag : undefined}
                         onOpenComments={hist.onOpenComments}

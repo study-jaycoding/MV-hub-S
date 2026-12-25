@@ -209,8 +209,15 @@ afterEach(() => {
 });
 
 describe("App: 프롬프트 숨김 상태에서 씬의 부분 성공과 카드별 오류", () => {
-  const regenerate = async () => {
+  // ↻ 는 확인 창으로 묻는다(Jay 2026-12-25). 앞 요청이 나가 있으면 창이 뜨지 않는다.
+  const pressRegenerate = (asks = true) => {
     click(button(view.container, "시험 씬 재생성"));
+    const accept = document.querySelector<HTMLButtonElement>(".host-exit-confirm .accent");
+    expect(!!accept).toBe(asks);
+    if (accept) click(accept);
+  };
+  const regenerate = async () => {
+    pressRegenerate();
     await act(async () => { await Promise.all(regenRuns); });
     await settle();
   };
@@ -299,7 +306,7 @@ describe("App: 프롬프트 숨김 상태에서 씬의 부분 성공과 카드�
     const start = made().pendingGenerationAttempts![0].createdAt;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start + 119_000);
     try {
-      click(button(view.container, "시험 씬 재생성"));
+      pressRegenerate();
       await settle();
       expect(send).toHaveBeenCalledTimes(2);
       clock.mockReturnValue(start + 120_001);
@@ -723,12 +730,12 @@ describe("App: 프롬프트 숨김 상태에서 씬의 부분 성공과 카드�
     await settle();
     const made = () => scene.cards.find((card) => card.id === "made")!;
 
-    click(button(view.container, "시험 씬 재생성"));
+    pressRegenerate();
     await settle();
     expect(prepareRegenerate).toHaveBeenCalledTimes(1);
     expect(made().pendingGenerationAttempts || []).toHaveLength(1);
     const writes = sceneWrites;
-    click(button(view.container, "시험 씬 재생성")); // 응답 전의 둘째 누름
+    pressRegenerate(false); // 응답 전의 둘째 누름 — 묻지도 않는다
     await settle();
     expect(prepareRegenerate).toHaveBeenCalledTimes(1);
     expect(sceneWrites).toBe(writes); // 연결을 만들었다 버리지도 않는다 — 씬에 아무것도 쓰지 않았다
@@ -738,10 +745,30 @@ describe("App: 프롬프트 숨김 상태에서 씬의 부분 성공과 카드�
     await settle();
     expect(made().pendingGenerationAttempts || []).toHaveLength(0);
     expect(made().genIds).toHaveLength(2); // 새 결과가 그 카드에 변형으로 쌓였다
-    click(button(view.container, "시험 씬 재생성")); // 끝난 뒤의 다시 누름 = 새 요청
+    pressRegenerate(); // 끝난 뒤의 다시 누름 = 새 요청
     await settle();
     expect(prepareRegenerate).toHaveBeenCalledTimes(2);
     await act(async () => { await Promise.all(regenRuns); });
+  });
+
+  it.each([{ generator: "comfy" }, { model: "comfy" }])("Comfy 결과의 재생성은 묻지도 보내지도 않고 카드에서 다시 실행하라고 알린다 (%o)", { timeout: 20_000 }, async (mark) => {
+    const prepareRegenerate = vi.fn();
+    (boundary.api as unknown as Record<string, unknown>).prepareRegenerate = prepareRegenerate;
+    const { default: App } = await import("../src/App");
+    act(() => view.root.render(<App />));
+    await settle();
+    const original = { ...regenTarget };
+    try {
+      Object.assign(regenTarget, mark);
+      pressRegenerate(false);
+      await settle();
+    } finally {
+      delete regenTarget.generator;
+      Object.assign(regenTarget, original);
+    }
+    expect(prepareRegenerate).not.toHaveBeenCalled();
+    expect(sceneWrites).toBe(0);
+    expect(view.container.textContent).toContain("Comfy 결과는 캔버스의 Comfy 카드에서 다시 실행해 주세요.");
   });
 
   it("재생성 성공 뒤 카드 저장 거부는 성공 결과와 표식을 보존하고 반영 실패로 안내한다", { timeout: 20_000 }, async () => {
@@ -751,7 +778,7 @@ describe("App: 프롬프트 숨김 상태에서 씬의 부분 성공과 카드�
     const { default: App } = await import("../src/App");
     act(() => view.root.render(<App />));
     await settle();
-    click(button(view.container, "시험 씬 재생성"));
+    pressRegenerate();
     await settle();
     expect(prepareRegenerate).toHaveBeenCalledTimes(1);
     const made = scene.cards.find((card) => card.id === "made")!;

@@ -1,4 +1,5 @@
 import { useScopedConfirm } from "./lib/useScopedConfirm";
+import { useConfirmRegenerate } from "./lib/useConfirmRegenerate";
 import { PageTrashPanel } from "./components/scene/PageTrashPanel";
 import { isSceneTrashed, trashCountsByAncestor } from "./lib/sceneTrash";
 import { useMcpScreenActions } from "./lib/useMcpScreenActions";
@@ -2143,6 +2144,7 @@ export default function App() {
     onImport,
     onRecoveryRequeue,
     onRegenerate,
+    isRegenerating,
     onSetSource,
     onUnfinalize,
     onUnpublish,
@@ -2156,13 +2158,24 @@ export default function App() {
     reload,
     workspace: workspaceContext,
   });
-  const { onSceneRegenerate, generateCards, generateCardRuns } = useSceneGenerationSubmission({
+  const { onSceneRegenerate, isSceneRegenerating, generateCards, generateCardRuns } = useSceneGenerationSubmission({
     activeScene, workspaceContext, sceneWorkspaceBlock, generationProjectId: generationScope.project_id,
     batchCount, armedFolder, armedAutoTags, flushScenePending, prepareCanvasGenerationBatch, confirmCanvasGeneration,
     refreshCanvasGeneration, isCanvasGenerationRemoved, settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash,
     reportPromptError: (message) => spotlightPromptRef.current?.reportError(message),
     mergeFacetTags, reload, bumpBoard,
   });
+  // 카드의 ↻ 는 아래 셋만 받는다 — 묻고 나서 보낸다. 묻는 동안 공간이 바뀌면(캔버스는 페이지도) 옛 답으로 보내지 않는다.
+  const confirmRegenerate = useConfirmRegenerate(workspaceContext.scope, workspaceContext.id);
+  const confirmSceneRegenerate = useConfirmRegenerate(workspaceContext.scope, workspaceContext.id, activeScene?.id);
+  // Comfy 결과는 힉스필드 모델이 없어 여기서 다시 만들 수 없다 — Comfy 카드와 그 묶음 창의 ↻ 는 SceneBoard 가 카드를 다시 실행한다.
+  //  공유로 받은 것은 generator 가 비고 model 만 남는다.
+  const regenerateBlocked = (generation: Generation) => generation.generator === "comfy" || generation.model === "comfy"
+    ? t("Comfy 결과는 캔버스의 Comfy 카드에서 다시 실행해 주세요.")
+    : isRegenerating(generation.id) || isSceneRegenerating(generation.id) ? t("재생성 처리 중입니다 — 완료 후 다시 누르세요.") : null;
+  const askRegenerate = confirmRegenerate((generation: Generation) => onRegenerate(generation), regenerateBlocked);
+  const askSceneRegenerate = confirmSceneRegenerate(onSceneRegenerate, regenerateBlocked);
+  const askImport = confirmRegenerate(onImport, regenerateBlocked);
   const draftRequests = useDraftRequests(gens);
   // onCanvas = 캔버스 선택바에서 눌렀다 — 결과를 그 카드에 쌓는다. 워크스페이스(라이브러리)에서 누르면 보이지 않는 캔버스에 잇지 않는다(10-22).
   const draftContextKey = JSON.stringify([libraryAuthKey, workspaceContext.scope, workspaceContext.id]);
@@ -2943,14 +2956,14 @@ export default function App() {
           onBulkRemoveAutoTags={onBulkRemoveAutoTags}
           onWorkspaceCommand={onWorkspaceCommand}
           onOpenComments={openCardComment}
-          onRegenerate={onRegenerate}
+          onRegenerate={askRegenerate}
           onPublish={onPublish}
           onUnpublish={onUnpublish}
           onFinalize={onFinalize}
           onUnfinalize={onUnfinalize}
           onReview={onReview}
           canFinalize={canFinalize}
-          onImport={onImport}
+          onImport={askImport}
           onRestore={onRestore}
           dimDeleted={!filters.deleted_only}
       onInfo={handleInfo}
@@ -3383,7 +3396,7 @@ export default function App() {
                 onInfo={setInfo}
                 onOpenFolder={openCanvasFolder}
                 onItemMenu={openCanvasGenMenu}
-                onRegenerate={onSceneRegenerate}
+                onRegenerate={askSceneRegenerate}
                 onPublish={onPublish}
                 onUnpublish={onUnpublish}
                 onFinalize={onFinalize}
@@ -3482,7 +3495,7 @@ export default function App() {
               arrangeSignal={boardArrange}
               onPreview={openPreview}
               onInfo={setInfo}
-              onRegenerate={onRegenerate}
+              onRegenerate={askRegenerate}
               onPublish={onPublish}
               onUnpublish={onUnpublish}
               onFinalize={onFinalize}
@@ -3781,7 +3794,8 @@ export default function App() {
         // 크게 보기 Ctrl 카드 단추(시안 ⑩) — 격자 카드와 같은 동작. 정보는 라이브러리 선택(여러 장이면 비교)을 보지 않는다
         previewCardActions={{
           canFinalize, onReview, onPublish, onUnpublish, onFinalize, onUnfinalize, onSetTags, onSetAutoTags,
-          autoTagOptions: facets.auto_tags, onRegenerate, onSceneRegenerate, onImport, onInfo: setInfo, onOpenComments: openCardComment,
+          autoTagOptions: facets.auto_tags, onRegenerate: askRegenerate, onSceneRegenerate: askSceneRegenerate, onImport: askImport,
+          onInfo: setInfo, onOpenComments: openCardComment,
           onOpenFolder: openFolderWindow, myCreatorUid: account?.creator_uid ?? null,
         }}
       />

@@ -38,6 +38,7 @@ import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../lib/comfyWorkfl
 import { useSceneCardRecovery } from "../../lib/useSceneCardRecovery";
 import { SceneRecoveryPanel } from "./SceneRecoveryPanel";
 import { useSceneCardLibraryActions } from "../../lib/useSceneCardLibraryActions";
+import { useConfirmRegenerate } from "../../lib/useConfirmRegenerate";
 import { saveSceneComfyToLibrary, takeComfyInside } from "../../lib/sceneComfyLibrary";
 import { captureOperationContext, isOperationContextCurrent } from "../../app/operationContext";
 // Canvas 씬 보드 — 계보 탭과 동일한 조작감:
@@ -2740,6 +2741,14 @@ export function SceneBoard({
     onComfyRunningChange,
     // 워크플로를 읽는 중인 카드의 실행은 입구(훅)에서 막는다 — 카드의 실행 단추 말고도 본문 결과물의 재생성·연결된 렌더가 실행을 부른다(28회차 ③).
     isWorkflowLoading: (cardId) => comfyBusyRef.current.has(comfyLoadKey(sceneIdRef.current, cardId)),
+  });
+  const rerunComfy = useConfirmRegenerate(scene.id, workspaceContext?.scope, workspaceContext?.id)(runComfy, (cardId: string) => {
+    const card = cardsRef.current.find((c) => c.id === cardId);
+    const runtimeRunning = comfyCardRuntime(scene, cardId)?.status === "running" ? true : scene.comfyCardRuns?.[cardId] ? false : undefined;
+    // 이 창이 돌리는 중인 것을 먼저 본다 — 접수 기록이 생기기 전에는 지난 실행의 '끝남'이 comfyCardRunning 을 가린다
+    return runningComfyIds.has(cardId)
+      || card && comfyCardRunning(projectComfyCard(card, scene), comfyRunningScope(getAccountNamespace(), scene.id), runtimeRunning, false)
+      ? t("재생성 처리 중입니다 — 완료 후 다시 누르세요.") : null;
   });
   // render 노드: 특정 생성카드의 체크 토글(체크된 카드만 Render 대상). unchecked 목록에 넣고 뺀다.
   // 행이 복수 선택돼 있고 클릭한 게 그중 하나면 선택 전부, 아니면 그 행만 — 렌더 체크·리스트 펼침 공용.
@@ -5722,6 +5731,7 @@ export function SceneBoard({
                     setComfyParam,
                     flushPending,
                     runComfy,
+                    rerunComfy,
                     setCardMenu,
                     setCardBatch,
                     onOutPortDown,
@@ -6855,7 +6865,8 @@ export function SceneBoard({
             canFinalize,
             onInfo,
             onOpenComments,
-            onRegenerate,
+            // Comfy 결과의 ↻ = 카드 본문의 ↻ 와 같다(그 카드를 다시 실행)
+            onRegenerate: variantView.card.kind === "comfy" ? () => rerunComfy(variantView.card.id) : onRegenerate,
             onPreview,
             onItemMenu,
             onSetTags: onSetTags ? applyCardTags : undefined,
