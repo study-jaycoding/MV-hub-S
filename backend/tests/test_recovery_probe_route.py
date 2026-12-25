@@ -44,8 +44,8 @@ def client(monkeypatch):
                 os.environ["CONTENT_HUB_DB"] = old
 
 
-def _recovery_request() -> tuple[str, str]:
-    """라우터가 쓰는 바로 그 신원(AUTH off 폴백)으로 지문을 가진 recovery_required 요청을 만든다."""
+def _recovery_request(*, submitting=False, image_sha=None) -> tuple[str, str]:
+    """라우터가 쓰는 바로 그 신원(AUTH off 폴백)으로 지문을 가진 요청을 만든다."""
     account = resolve_agent_account(None)
     email, uid = account["email"], account.get("creator_uid") or repo.get_my_uid()
     gen_id = repo.create_local_generation(
@@ -57,8 +57,12 @@ def _recovery_request() -> tuple[str, str]:
     repo.claim_pending_requests(email, limit=1, lease_owner="agent-1", submission_stage_capable=True)
     fingerprint = {"version": 1, "model": "nano_banana_pro", "prompt_sha256": "e" * 64,
                    "params": {}, "reference_roles": []}
+    if image_sha:
+        fingerprint["reference_roles"] = ["image"]
+        fingerprint["submitted_refs"] = [{"type": "image", "role": "image", "sha256": image_sha}]
     repo.begin_request_submission(rid, email, "agent-1", fingerprint)
-    repo.mark_request_recovery_required(rid, email)
+    if not submitting:
+        repo.mark_request_recovery_required(rid, email)
     return rid, gen_id
 
 
@@ -277,6 +281,29 @@ def test_deleted_submission_competes_without_job_in_window(client, case, expecte
             if case == "no_start":
                 conn.execute("UPDATE gen_request SET submission_started_at=NULL WHERE id=?", (other,))
     assert _probe(client, rid)["outcome"] == expected
+
+
+@pytest.mark.parametrize("age,expected", [("-4 minutes", "deferred"), ("-2 days", "unique")])
+def test_trashed_submitting_competes_until_lease_window_ends(client, age, expected):
+    other, gid = _recovery_request(submitting=True)
+    assert repo.move_to_trash(gid)
+    rid, _ = _recovery_request()
+    start = repo.get_gen_request(rid)["submission_started_at"]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE gen_request SET submission_started_at=datetime(?,?,'-30 minutes'), "
+                     "updated_at=datetime(?,?,'-30 minutes'), lease_expires_at=datetime(?,?) WHERE id=?",
+                     (start, age, start, age, start, age, other))
+    repo.sweep_expired_generation_claims()
+    assert repo.get_gen_request(other)["status"] == "submitting"
+    assert _probe(client, rid)["outcome"] == expected
+
+
+def test_same_role_different_reference_images_still_compete(client):
+    rid, _ = _recovery_request(image_sha="a" * 64)
+    other, _ = _recovery_request(image_sha="b" * 64)
+    assert [json.loads(repo.get_gen_request(key)["submission_fingerprint"])["submitted_refs"][0]["sha256"]
+            for key in (rid, other)] == ["a" * 64, "b" * 64]
+    assert _probe(client, rid)["outcome"] == "deferred"
 
 
 def test_simultaneous_probe_anchors_assign_job_once(client):

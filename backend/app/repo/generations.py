@@ -682,8 +682,11 @@ def _probe_candidate_outcome(conn, current, fingerprint, job_id):
         "AND (r.status<>'canceled' OR NULLIF(r.submission_started_at,'') IS NOT NULL) "
         "AND (r.submission_started_at IS NULL OR r.submission_started_at<=datetime(?,'+4 minutes')) "
         # 취소 후에도 캔버스 연결로 updated_at이 바뀔 수 있다.
-        "AND (? IS NULL OR r.status NOT IN ('recovery_required','canceled') OR "
-        "CASE WHEN r.status='canceled' THEN COALESCE(r.terminal_at,r.updated_at) ELSE r.updated_at END "
+        "AND (? IS NULL OR (g.id IS NOT NULL AND r.status NOT IN ('recovery_required','canceled')) OR "
+        "CASE WHEN r.status='canceled' THEN COALESCE(r.terminal_at,r.updated_at) "
+        "WHEN r.status='recovery_required' THEN r.updated_at "
+        # 본체가 없으면 만료 정리가 건너뛰지만 삭제 뒤에도 제출이 이어질 수 있다.
+        "ELSE COALESCE(r.lease_expires_at,r.updated_at) END "
         ">=datetime(?,'-4 minutes'))",
         (current["account_email"], current["id"], *phases, current["updated_at"],
          current["submission_started_at"], current["submission_started_at"]),
