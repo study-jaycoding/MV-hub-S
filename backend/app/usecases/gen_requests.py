@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from .. import active_account, repo
 from ..config import MANAGE_ENABLED
-from ..generation_result import ACTIVE_STATUSES, normalize_job_result
+from ..generation_result import ACTIVE_STATUSES, NormalizedJobResult, normalize_job_result
 from ..models import AUDIO_MODELS_V1, MEDIA_V2_MODELS, VIDEO_VOICE_MODELS, RegenerateIn
 from ..services import cli_bridge
 from ..services.release_update import local_write
@@ -822,24 +822,43 @@ async def _fulfill_request(
     if not applied:
         return await _sync_io(repo.get_generation, gen_id)
 
+    await _notify_applied_result(
+        {**request_row, "id": request_id}, result, account_uid,
+        provider_fields={},
+        result_url=result.asset_path,
+    )
+    return await _sync_io(repo.get_generation, gen_id)
+
+
+async def _notify_applied_result(
+    request_row: dict,
+    result: NormalizedJobResult,
+    account_uid: str | None,
+    *,
+    provider_fields: dict[str, str],
+    result_url: str | None,
+) -> None:
+    gen_id = request_row["gen_id"]
     log_event(
         _generation_log,
         "generation_finalized",
         level=logging.ERROR if result.status == "failed" else logging.INFO,
         generation_id=gen_id,
-        request_id=request_id,
+        request_id=request_row.get("id"),
         job_id=result.job_id,
         status=result.status,
+        **provider_fields,
         asset_saved=bool(result.asset_path),
     )
     await _sync_io(
         journal_generation_event,
         "generation_finalized",
         gen_id,
-        request_id=request_id,
+        request_id=request_row.get("id"),
         job_id=result.job_id,
         from_phase=request_row.get("status"),
         to_phase=result.status,
+        **provider_fields,
         actor_uid=account_uid,
     )
     await _sync_io(
@@ -853,12 +872,11 @@ async def _fulfill_request(
             "type": "progress",
             "generation_id": gen_id,
             "status": result.status,
-            "result_url": result.asset_path,
+            "result_url": result_url,
             "error": result.error,
         },
         account_uid=account_uid,
     )
-    return await _sync_io(repo.get_generation, gen_id)
 
 
 @_account_scoped("request_row", from_request_row=True)
@@ -1247,43 +1265,10 @@ async def _reconcile_request(
         params=result.params,
     )
     if applied:
-        log_event(
-            _generation_log,
-            "generation_finalized",
-            level=logging.ERROR if result.status == "failed" else logging.INFO,
-            generation_id=gen_id,
-            request_id=request_row.get("id"),
-            job_id=result.job_id,
-            status=result.status,
-            provider_status=raw_provider_status,
-            asset_saved=bool(result.asset_path),
-        )
-        await _sync_io(
-            journal_generation_event,
-            "generation_finalized",
-            gen_id,
-            request_id=request_row.get("id"),
-            job_id=result.job_id,
-            from_phase=request_row.get("status"),
-            to_phase=result.status,
-            provider_status=raw_provider_status,
-            actor_uid=account_uid,
-        )
-        await _sync_io(
-            pm_best_effort,
-            lambda manage: manage.record_completed(gen_id, job_id=result.job_id),
-            operation="record_completed",
-            dirty_gen_id=gen_id,
-        )
-        await manager.broadcast(
-            {
-                "type": "progress",
-                "generation_id": gen_id,
-                "status": result.status,
-                "result_url": result.asset_path if result.status != "failed" else None,
-                "error": result.error,
-            },
-            account_uid=account_uid,
+        await _notify_applied_result(
+            request_row, result, account_uid,
+            provider_fields={"provider_status": raw_provider_status},
+            result_url=result.asset_path if result.status != "failed" else None,
         )
     final = await _sync_io(repo.get_generation, gen_id)
     asset_saved = bool((final or {}).get("assets"))

@@ -2,6 +2,7 @@
 부수효과 순서·분기를 고정한다. 라우터에서 옮긴 흐름이 동작 그대로인지 지킨다."""
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -389,6 +390,103 @@ def test_recovery_requeue_explains_unreachable_without_waking_the_agent():
 
     repo.prepare_recovery_requeue.assert_called_once_with("r1", "a@b.com")
     signals.signal.assert_not_called()
+
+
+@pytest.fixture(params=["fulfill", "reconcile"])
+def completion(request, monkeypatch, generation_journal):
+    from app.repo import manage
+
+    flow = gen_request_usecases
+    calls = MagicMock()
+    calls.attach_mock(generation_journal, "journal")
+    calls.attach_mock(AsyncMock(), "broadcast")
+    calls.attach_mock(AsyncMock(), "evidence")
+    calls.apply.return_value = True
+    calls.read.return_value = {"job_id": "j", "status": "done", "assets": ["asset"]}
+    monkeypatch.setattr(flow.repo, "apply_local_fulfillment", calls.apply)
+    monkeypatch.setattr(flow.repo, "apply_reconcile", calls.apply)
+    monkeypatch.setattr(flow.repo, "get_generation", calls.read)
+    monkeypatch.setattr(flow, "log_event", calls.log)
+    monkeypatch.setattr(flow, "MANAGE_ENABLED", True)
+    monkeypatch.setattr(manage, "record_completed", calls.metric)
+    monkeypatch.setattr(manage, "mark_telemetry_dirty", calls.dirty)
+    monkeypatch.setattr(flow, "_log_pm_failure", calls.pm_failure)
+    monkeypatch.setattr(flow.manager, "broadcast", calls.broadcast)
+    monkeypatch.setattr(flow, "_record_result_evidence", calls.evidence)
+    reconcile = request.param == "reconcile"
+
+    def run(status="done"):
+        row = {"id": "row-id", "gen_id": "g", "status": "tracking", "account_email": "a@example.com"}
+        job = {"status": "COMPLETED" if status == "done" else "REJECTED"}
+        monkeypatch.setattr(flow.cli_bridge, "parse_job", lambda job: {
+            "generation": {"id": "j", "status": status, "error": "denied"},
+            "asset": {"type": "image", "file_path": "/result.png"},
+        })
+        if reconcile:
+            return asyncio.run(reconcile_request(row, job, None, "acct:a"))
+        return asyncio.run(fulfill_request(row, "explicit-id", job, "acct:a"))
+
+    return reconcile, calls, run
+
+
+@pytest.mark.parametrize("status", ["done", "failed"])
+def test_completion_order_and_path_specific_fields(completion, status):
+    reconcile, calls, run = completion
+    run(status)
+    assert _names(calls) == (["read"] if reconcile else []) + [
+        "apply", "log", "journal", "metric", "dirty", "broadcast", "read", "evidence",
+    ]
+    failed = status == "failed"
+    fields = {"request_id": "explicit-id", "job_id": "j"}
+    if reconcile:
+        fields.update(request_id="row-id", provider_status="rejected" if failed else "completed")
+    calls.log.assert_called_once_with(
+        gen_request_usecases._generation_log, "generation_finalized",
+        level=logging.ERROR if failed else logging.INFO, generation_id="g",
+        status=status, asset_saved=True, **fields,
+    )
+    calls.journal.assert_called_once_with(
+        "generation_finalized", "g", from_phase="tracking", to_phase=status, actor_uid="acct:a", **fields,
+    )
+    calls.metric.assert_called_once_with("g", job_id="j")
+    calls.dirty.assert_called_once_with(["g"])
+    calls.broadcast.assert_awaited_once_with({
+        "type": "progress", "generation_id": "g", "status": status,
+        "result_url": None if reconcile and failed else "/result.png",
+        "error": "denied" if failed else None,
+    }, account_uid="acct:a")
+
+
+def test_completion_rejected_by_repo_has_no_final_notifications(completion):
+    reconcile, calls, run = completion
+    calls.apply.return_value = False
+    run()
+    assert _names(calls) == (["read"] if reconcile else []) + ["apply", "read", "evidence"]
+
+
+def test_completion_metric_failure_still_broadcasts(completion):
+    reconcile, calls, run = completion
+    error = RuntimeError("metric unavailable")
+    calls.metric.side_effect = error
+    run()
+    calls.pm_failure.assert_called_once_with("record_completed", error)
+    assert _names(calls) == (["read"] if reconcile else []) + [
+        "apply", "log", "journal", "metric", "pm_failure", "broadcast", "read", "evidence",
+    ]
+
+
+@pytest.mark.parametrize("step, error", [
+    ("log", RuntimeError), ("journal", RuntimeError), ("broadcast", RuntimeError),
+    ("journal", asyncio.CancelledError), ("metric", asyncio.CancelledError),
+    ("broadcast", asyncio.CancelledError),
+])
+def test_completion_propagates_errors_without_later_steps(completion, step, error):
+    reconcile, calls, run = completion
+    getattr(calls, step).side_effect = error
+    with pytest.raises(error):
+        run()
+    order = ["apply", "log", "journal", "metric", "dirty", "broadcast"]
+    assert _names(calls) == (["read"] if reconcile else []) + order[:order.index(step) + 1]
 
 
 def test_fulfill_request_applies_result_once_and_broadcasts():
