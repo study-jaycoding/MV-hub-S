@@ -283,6 +283,31 @@ it.each([false, true])("accepted_one_of_two_with_mirror_pending (confirming=%s)"
   expect(grade.pending?.ops.map(op => op.action)).toEqual(["publish", "publish"]);
 });
 
+it.each(["ko", "en"] as const)("first group timeout reports unsent items separately (%s)", async (lang) => {
+  const { HttpError } = await import("../src/lib/http");
+  const { watchSlowRequests } = await import("../src/lib/shareConfirm");
+  setLang(lang);
+  const flash = vi.fn();
+  const share = useGenerationShareActions({ flash, reload: async () => {}, bumpBoard: noop });
+  const refs = [{ gen_id: "text", intent_id: "i1", seq: 1, scope: "ws" }];
+  vi.mocked(api.publishToShared).mockRejectedValueOnce(new HttpError(502, "slow", "slow", { code: "upstream_timeout", refs }));
+  await share.boardShare(["text", "drawing", "tilted"].map(id => gen({ id, shared: false })));
+  expect(flash).toHaveBeenCalledWith(expect.stringContaining(lang === "ko"
+    ? "1개 확인 중 · 2개는 보내지 않았습니다. 다시 공유해 주세요."
+    : "1 being confirmed · 2 not sent. Please share again."));
+  expect(watchSlowRequests).toHaveBeenCalledWith(refs, flash, expect.any(Function));
+});
+
+it("a slow later group reports filtered items alongside confirmed and pending counts", async () => {
+  const flash = vi.fn();
+  const share = useGenerationShareActions({ flash, reload: async () => {}, bumpBoard: noop });
+  vi.mocked(api.publishToShared).mockResolvedValueOnce({ ok: true, accepted: 1, published: 1, blocked: 1,
+    message: "1개는 보내지 않았습니다.", confirming: [{ gen_id: "b", intent_id: "i", seq: 1 }],
+    remote: { inserted: 1, updated: 0, unchanged: 0, skipped: 0 } });
+  await share.boardShare(["a", "b", "c"].map(id => gen({ id, shared: false })));
+  expect(flash).toHaveBeenCalledWith("1 shared with the team. 1 not sent. · 1 being confirmed");
+});
+
 it("a slow bulk publish counts sent items as being confirmed and the ones the hub did not send as failed/skipped", async () => {
   const { HttpError } = await import("../src/lib/http");
   const { watchSlowRequests } = await import("../src/lib/shareConfirm");

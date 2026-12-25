@@ -290,16 +290,46 @@ class SendTests(_DbCase):
             publish.publish_bundle_to_server(["g3"])
         self.assertEqual(ctx.exception.status_code, 409)
 
+    def test_first_group_timeout_leaves_drawings_unsent(self):
+        self.post("g1", "그림", [_drawing()])
+        self.post("g2", "글만")
+        slow = HTTPException(502, "slow", headers={publish._proxy.UPSTREAM_STATE_HEADER: "timeout"})
+        with mock.patch.object(publish, "_http_json", side_effect=slow), self.assertRaises(HTTPException) as ctx:
+            publish.publish_bundle_to_server(["g1", "g2"])
+        self.assertEqual(ctx.exception.detail["code"], "upstream_timeout")
+        self.assertEqual([ref["gen_id"] for ref in ctx.exception.detail["refs"]], ["g2"])
+
+    def _slow_drawings(self, method, url, **kwargs):
+        if url.endswith("/publish-bundle-v2"):
+            raise HTTPException(502, "slow", headers={publish._proxy.UPSTREAM_STATE_HEADER: "timeout"})
+        return self.remote(method, url, **kwargs)
+
+    def test_folder_counts_unsent_items_in_slow_drawings(self):
+        with db.get_connection() as conn:
+            for gid, job, project in [("g3", "job-g1", "proj"), ("g4", "job-g4", None)]:
+                conn.execute("INSERT INTO generation(id, job_id, worker_id, prompt, creator_uid, status, project_id) "
+                             "VALUES(?,?,'me','p','u1','done',?)", (gid, job, project))
+                conn.execute("INSERT INTO asset(id, generation_id, type, file_path) VALUES(?,?,'image',?)",
+                             (gid + "-a", gid, "local.png"))
+        for gid in ("g1", "g3", "g4"):
+            self.post(gid, "그림", [_drawing()])
+
+        with (
+            mock.patch.object(publish._proxy, "proxying", return_value=True),
+            mock.patch.object(repo, "folder_share_candidates", return_value=["g1", "g2", "g3", "g4"]),
+            mock.patch.object(publish, "_http_json", self._slow_drawings),
+            mock.patch.object(publish.selection_monitor, "share_changed"),
+        ):
+            out = publish._publish_folder_pinned("proj", "ep01", _Request())
+        self.assertEqual([ref["gen_id"] for ref in out["confirming"]], ["g1"])
+        self.assertEqual((out["total"], out["accepted"], out["blocked"], out["unprocessed"]), (4, 1, 2, 0))
+        self.assertIn("2개는 보내지 않았습니다", out["message"])
+
     def test_mixed_publish_timeout_preserves_success_and_refs(self):
         self._with_tilted_g3()
         self.capability["comment_text_rot"] = 1
 
-        def slow_drawings(method, url, **kwargs):
-            if url.endswith("/publish-bundle-v2"):
-                raise HTTPException(502, "slow", headers={publish._proxy.UPSTREAM_STATE_HEADER: "timeout"})
-            return self.remote(method, url, **kwargs)
-
-        with mock.patch.object(publish, "_http_json", slow_drawings):
+        with mock.patch.object(publish, "_http_json", self._slow_drawings):
             out = publish.publish_bundle_to_server(["g1", "g2", "g3"])
         self.assertEqual((out["published"], out.remote_accepted, out.get("blocked", 0)), (1, 1, 0))
         self.assertEqual([ref["gen_id"] for ref in out["confirming"]], ["g1", "g3"])

@@ -1240,7 +1240,11 @@ def publish_bundle_to_server(
                 except HTTPException as exc:
                     detail = exc.detail if isinstance(exc.detail, dict) else {}
                     if detail.get("code") == "upstream_timeout" and detail.get("refs"):
-                        part = PublishBundleResult({"published": 0, "remote": {}, "confirming": detail["refs"]}, {}, 0)
+                        refs = detail["refs"]
+                        part = PublishBundleResult({"published": 0, "remote": {}, "confirming": refs}, {}, 0)
+                        unsent = len(ids) - len(refs)  # 중복 작업·프로젝트 없는 로컬 결과 등은 원장 등록 전에 빠진다.
+                        if unsent > 0:
+                            part.update(blocked=unsent, message=f"{unsent}개는 보내지 않았습니다.")
                     else:
                         part = _drawn_half_refused(ids, exc)
                 result = _merge_publish_results(result, part)
@@ -1680,6 +1684,7 @@ def _publish_folder_pinned(project_id: str, folder_path: str, request: Request) 
             break
         out["attempted"] += len(chunk)
         out["accepted"] += accepted
+        # 일부만 늦으면 원장 참조를 모으고 다음 묶음은 계속 보낸다.
         out["confirming"].extend(r.get("confirming") or [])
         out["published"] += int(r.get("published") or 0)
         out["blocked"] += int(r.get("blocked") or 0)
