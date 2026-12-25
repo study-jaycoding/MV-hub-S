@@ -52,6 +52,19 @@ def test_capture_preserves_an_existing_device_identity(tmp_path, monkeypatch):
     writer.assert_not_called()
 
 
+def test_unreadable_identity_is_not_replaced(tmp_path, monkeypatch):
+    path = tmp_path / "device.json"
+    path.write_text(json.dumps({"device_id": "a" * 32, "device_name": "Synthetic device"}), encoding="utf-8")
+    before = path.read_bytes()
+    monkeypatch.setattr(service, "DEVICE_IDENTITY_PATH", path)
+    with monkeypatch.context() as locked:
+        locked.setattr(type(path), "read_text", Mock(side_effect=PermissionError("synthetic")))
+        with pytest.raises(PermissionError):
+            service.device_identity()
+    assert path.read_bytes() == before
+    assert service.device_identity()["device_id"] == "a" * 32
+
+
 def test_failed_identity_persistence_returns_no_identity(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "DEVICE_IDENTITY_PATH", tmp_path / "device.json")
     monkeypatch.setattr(service, "atomic_write_text", Mock(side_effect=OSError("synthetic")))

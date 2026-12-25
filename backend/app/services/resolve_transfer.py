@@ -18,7 +18,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
-from itertools import compress
+from itertools import compress, repeat
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -29,6 +29,7 @@ from .atomic_io import atomic_write_text
 from .path_safety import safe_join, path_comparison_key, unc_for_drive
 from .resolve_transfer_gate import transfer_lease
 from .resolve_bridge import _folder_identity, _folder_name
+from .worker_backup import device_identity
 
 
 MANIFEST_FORMAT = "mvhub.resolve-transfer"
@@ -333,9 +334,20 @@ def _awaiting_import(manifest: dict[str, Any]) -> bool:
     return datetime.now(timezone.utc) - created < _UNTARGETED_PENDING_AGE
 
 
-def _worth_checking(path: Path) -> bool:
+def _this_device() -> dict[str, str]:
+    """전송 기록에 적을 이 PC. 읽지 못해도 보내기는 막지 않는다 — 그 전송만 메뉴 목록에서 빠진다."""
     try:
-        return _awaiting_import(_read_manifest(path))
+        device = device_identity()
+        json.dumps(device, ensure_ascii=False).encode("utf-8")  # 기록에 적을 수 없는 이름이면 여기서 거른다
+        return device
+    except (OSError, ValueError, RuntimeError):
+        return {}
+
+
+def _worth_checking(path: Path, device_id: str) -> bool:
+    try:
+        manifest = _read_manifest(path)
+        return manifest.get("device_id") == device_id and _awaiting_import(manifest)
     except (ResolveTransferError, ValueError, RuntimeError):  # 망가진 기록 하나가 목록 전체를 막지 않게(너무 긴 수·너무 깊은 겹침)
         return False
 
@@ -367,11 +379,15 @@ def _pending_manifest(
 def list_pending_manifests(
     project_ids: list[str], *, limit: int = 20
 ) -> list[dict[str, Any]]:
-    """Resolve 내부 Importer가 처리할 준비 완료 전송을 최신순으로 반환한다.
+    """Resolve 내부 Importer가 처리할, 이 PC 에서 보낸 준비 완료 전송을 최신순으로 반환한다.
 
     프로젝트 전체를 재귀 검색하지 않고 등록된 ``@davinci/.mvhub/transfers``만
-    확인하므로 NAS 프로젝트에서도 가볍게 동작한다.
+    확인하므로 NAS 프로젝트에서도 가볍게 동작한다. 그 폴더에는 팀 전체의 기록이 쌓이므로
+    다른 PC 의 전송과 보낸 PC 를 모르는 옛 기록은 뺀다(Jay 2026-12-26).
     """
+    device_id = _this_device().get("device_id")
+    if not device_id:
+        return []
     pending: list[dict[str, Any]] = []
     for project_id in dict.fromkeys(pid for pid in project_ids if pid):
         state = project_folders.render_root_state(project_id)
@@ -409,14 +425,14 @@ def list_pending_manifests(
         # 상태를 판정한다. 최종 전역 정렬 뒤에만 limit을 적용한다.
         # 메뉴 스크립트는 5초만 기다린다 — 기록은 함께 읽고, 끝난 전송(대부분)은 경로를 풀지 않고 버린다.
         with ThreadPoolExecutor(max_workers=8) as pool:
-            waiting = list(pool.map(_worth_checking, paths))
+            waiting = list(pool.map(_worth_checking, paths, repeat(device_id)))
         project_pending = 0
         names = None
         for path in compress(paths, waiting):
             manifest = _pending_manifest(
                 project_id, path, manifest_root_resolved, source_root
             )
-            if manifest is not None:
+            if manifest is not None and manifest.get("device_id") == device_id:  # 고른 뒤 다시 읽은 기록이다
                 if names is None:
                     names = project_name_fields(project_id)
                 manifest.update({**names, "project_name": names["project_name"] or str(manifest.get("project_name") or "")})
@@ -790,6 +806,7 @@ async def transfer_generations(
         "format": MANIFEST_FORMAT,
         "version": MANIFEST_VERSION,
         "transfer_id": transfer_id,
+        **await asyncio.to_thread(_this_device),
         "project_id": project_id,
         **await asyncio.to_thread(project_name_fields, project_id, generations[0].get("project_name") or ""),
         "source_root": str(source_root),
