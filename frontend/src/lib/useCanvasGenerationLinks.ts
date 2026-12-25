@@ -5,7 +5,7 @@ import { canvasTarget, type CanvasDocumentPort } from "../features/canvas/api";
 import { getAccountNamespace } from "./accountScope";
 import type { Filters, Generation } from "../types";
 import { mergeLocalGenerations } from "./usePromptCreatedActions";
-import { subscribeSceneSaveState, listPersistedScenes, listScenes, type Scene } from "./scenes";
+import { subscribeSceneSaveState, listPersistedScenes, listScenes, variantIds, type Scene } from "./scenes";
 import {
   createCanvasGenerationLinks,
   type CanvasGenerationLink, type CanvasGenerationTarget,
@@ -23,6 +23,13 @@ interface Args {
 
 export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, filtersRef, setGens }: Args) {
   const generationWork = useRef(new Map<string, () => void>());
+  const isCanvasGenerationRemoved = useCallback((link: CanvasGenerationLink) => {
+    const card = canvasDocument.snapshot(canvasTarget(link.scene_id))?.cards.find(c => c.id === link.card_id);
+    if (!card || variantIds(card).includes(link.generation_id)) return false;
+    // 결과 창에서 지우면 번호만 먼저 빠지거나, 복구가 연결을 확인해 작업을 해제한 뒤 번호가 빠진다.
+    return !generationWork.current.has(link.generation_id)
+      || !!card.pendingGenerationAttempts?.some(a => a.attemptId === link.attempt_id);
+  }, [canvasDocument]);
   const finishGeneration = (id: string) => { const done = generationWork.current.get(id); generationWork.current.delete(id); done?.(); };
   // 생성 표식이 **저장소 확정본**에 실제로 들어 있는가. 확정 Promise 가 true 여도, 그사이 대상 카드가
   // 지워졌거나 뒤 연산이 표식을 덮었을 수 있다 — 필요한 표식의 존재를 직접 본다(Codex).
@@ -178,14 +185,22 @@ export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, fi
           for (const sceneId of queried.keys()) {
             if (!stillOwned(sceneId)) continue;
             const target = { accountNamespace, sceneId };
+            const before = canvasDocument.snapshot(target);
             const receipt = canvasDocument.commit(target, { type: "reconcileGenerations", links: recoveryLinks, now: Date.now() });
             if (!receipt.queued) continue;
             const pending = new Set(canvasDocument.snapshot(target)?.cards.flatMap(card =>
               (card.pendingGenerationAttempts ?? []).map(attempt => attempt.generationId)));
             for (const { scene, card, attempt } of attempts) {
+              if (scene.id !== sceneId || pending.has(attempt.generationId)) continue;
               const linked = resolvedAttempts.get(attempt.attemptId);
-              if (scene.id === sceneId && linked?.scene_id === sceneId && linked.card_id === card.id
-                && linked.generation_id === attempt.generationId && !pending.has(attempt.generationId)) finishGeneration(attempt.generationId);
+              if (linked?.scene_id === sceneId && linked.card_id === card.id && linked.generation_id === attempt.generationId) {
+                finishGeneration(attempt.generationId);
+                continue;
+              }
+              // 결과 창에서 삭제가 성공하면 withoutVariants가 번호만 뺀다. 남은 표식까지 만료돼도 자동 정리로 오인하지 않는다.
+              const previous = before?.cards.find(c => c.id === card.id);
+              if (previous?.pendingGenerationAttempts?.some(a => a.attemptId === attempt.attemptId)
+                && !variantIds(previous).includes(attempt.generationId)) finishGeneration(attempt.generationId);
             }
           }
         } catch {
@@ -217,14 +232,19 @@ export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, fi
     return links.length > 0 && [...sceneIds].every(sceneId => ownsScene(canvasSceneTarget(sceneId))
       && canvasMarksPersisted(sceneId, links.filter(link => link.scene_id === sceneId)));
   }, []);
-  const refreshCanvasGeneration = useCallback(async (link: CanvasGenerationLink): Promise<boolean> => {
+  const refreshCanvasGeneration = useCallback(async (link: CanvasGenerationLink, restoreMissing = false): Promise<boolean> => {
     const target = canvasTarget(link.scene_id);
     const createdAt = Date.now();
-    const receipt = canvasDocument.commit(target, { type: "reserveGeneration", links: [link], createdAt, refreshOnly: true });
+    // 2분 정리는 작업을 해제하지 않는다. 같은 자리만 다시 예약해 기존 작업의 해제 함수를 덮어쓰지 않는다.
+    if (restoreMissing && !generationWork.current.has(link.generation_id)) return false;
+    const receipt = canvasDocument.commit(target, { type: "reserveGeneration", links: [link], createdAt, refreshOnly: !restoreMissing });
     if (!receipt.queued || !await receipt.confirmed) return false;
-    return [false, true].every(persisted => canvasDocument.snapshot(target, persisted)?.cards
-      .find(card => card.id === link.card_id && card.kind === "generation")?.pendingGenerationAttempts
-      ?.some(a => a.attemptId === link.attempt_id && a.generationId === link.generation_id && a.createdAt === createdAt));
+    return [false, true].every(persisted => {
+      const card = canvasDocument.snapshot(target, persisted)?.cards.find(c => c.id === link.card_id && c.kind === "generation");
+      return card && variantIds(card).includes(link.generation_id) && card.pendingGenerationAttempts
+        ?.some(a => a.attemptId === link.attempt_id && a.generationId === link.generation_id && a.createdAt === createdAt);
+    });
   }, [canvasDocument]);
-  return { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, refreshCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration };
+  return { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, refreshCanvasGeneration,
+    isCanvasGenerationRemoved, settleCanvasGeneration, discardCanvasGeneration };
 }

@@ -1,8 +1,9 @@
 import { newGenerationRequestKey } from "../features/generation/api";
-import type { GenerationCreateBody, OperationContext, RegenerateBody } from "../shared/contracts/generation";
+import type { GenerationCreateBody, OperationContext, RegenerateBody, SubmissionResult } from "../shared/contracts/generation";
 import type { WorkspaceContext } from "../types";
 import { sha256Js } from "./editShare";
-import { HttpError } from "./http";
+import { errorDetail, HttpError } from "./http";
+import { t } from "./i18n";
 import { STORAGE_KEYS } from "./storageKeys";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -19,9 +20,15 @@ export function libraryRequestKey(
   return sha256Js(new TextEncoder().encode(JSON.stringify(identity)));
 }
 
-// 첫 409는 예약 충돌일 수도 있다. 같은 키로 확인해도 표식 없는 409일 때만 키를 놓는다.
-export function isReusedKeyConflict(reused: boolean, error: unknown): boolean {
-  return reused && error instanceof HttpError && error.status === 409 && !error.notStarted;
+// 자리 저장 중 충돌과 첫 409는 제외한다. 같은 키를 실제 재전송해 표식 없는 409를 받았을 때만 놓는다.
+export function isReusedKeyConflict(reused: boolean, { outcome, error }: SubmissionResult): boolean {
+  return reused && outcome.kind !== "prepare_failed" && error instanceof HttpError && error.status === 409 && !error.notStarted;
+}
+
+export function reusedKeyNotice(error?: unknown): string {
+  const reason = error ? errorDetail(error) : "";
+  return t("앞서 보낸 같은 요청을 서버가 이미 받았습니다 — 라이브러리에서 결과를 먼저 확인하세요. 다시 누르면 새로 만들어 크레딧이 또 나갑니다.")
+    + (reason ? " " + reason : "");
 }
 
 function savedKeys(storageKey: string): Record<string, string> | null {
