@@ -697,6 +697,8 @@ def _report_route(monkeypatch, status):
 
 def test_route_marks_only_an_unchanged_report_quiet(account_db, monkeypatch):
     status = {"email": "a@x", "workspaces": [WS]}
+    repo.register("a@x", "example")  # 인증된 적재는 DB 에 있는 계정만 받는다
+    repo.set_account_hf_creator("a@x", "user_a")
     assert _report_route(monkeypatch, status) is False  # 처음 — synced
     assert _report_route(monkeypatch, status) is True  # 똑같은 보고 — synced 없음
     assert _report_route(monkeypatch, {"email": "a@x", "workspaces": [{**WS, "credits": 1}]}) is False
