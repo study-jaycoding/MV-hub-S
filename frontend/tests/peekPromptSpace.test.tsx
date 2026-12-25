@@ -74,7 +74,7 @@ it("Draft 생성물 하나를 고르면 창의 선택 막대에 Draft 단추 —
   act(() => { draftButton()!.click(); });
   expect(finish).not.toHaveBeenCalled();
   act(() => document.querySelector<HTMLButtonElement>(".draft-finish-1080p")!.click());
-  expect(finish).toHaveBeenCalledWith(expect.objectContaining({ id: "d" }), "1080p");
+  expect(finish).toHaveBeenCalledWith(expect.objectContaining({ id: "d" }), "1080p", { sceneId: "scene", cardId: "card" }); // 결과는 이 창을 연 카드에 쌓인다
 });
 
 it("Draft 가 아니거나 둘을 고르면 단추가 없고, 처리기를 안 넘기면(예전) 단추가 없다", () => {
