@@ -657,7 +657,7 @@ def _install_db(
             # ★프로세스 캐시 초기화도 게이트 '안'(코덱스 P1) — 해제 후로 미루면 게이트를
             # 기다리던 요청이 교체 전 신원·FTS 캐시를 보고 새 DB 와 어긋난다.
             identity._MY_UID_CACHE[0] = None
-            from ..repo import generations as _gens
+            from ..repo import generations_query as _gens
 
             _gens._FTS_READY = None
             _gens._FTS_READY_PATH = None

@@ -23,7 +23,7 @@ from .generation_rows import (  # 조회 응답 보강·행 페치 — 단방향
 from ._visibility import alert_comment_visibility_clause, team_generation_visibility_clause
 from .asset_locations import project_generation_locations
 
-# FTS5(generation_fts) 존재 여부 — 검색 경로 선택용. DB 경로별로 1회 확인 후 메모이즈.
+# FTS5(generation_fts) 색인이 빠진 행 없이 갖춰졌는지 — 검색 경로 선택용. DB 경로·초기화별로 1회 확인 후 메모이즈.
 # ★경로로 키잉: 계정 전환·DB 이관으로 활성 DB 가 바뀌면 재확인한다(예전엔 전역 bool 로 1회만 확인해,
 #   FTS 있는 DB 로 시작 후 FTS 없는 DB 로 전환하면 없는 테이블에 MATCH 를 던져 검색이 500 났다).
 _FTS_READY: Optional[bool] = None
@@ -31,20 +31,22 @@ _FTS_READY_PATH: Optional[str] = None
 
 
 def _fts_ready() -> bool:
-    """FTS5 검색 인덱스가 준비됐는지(없으면 LIKE 폴백). 활성 DB 경로가 바뀔 때만 재확인."""
+    """활성 경로가 바뀌거나 색인 초기화를 다시 시도한 뒤 한 번만 검사한다."""
     global _FTS_READY, _FTS_READY_PATH
+    from .. import db_migrations
     from ..db import get_db_path
 
-    path = str(get_db_path())
-    if _FTS_READY is None or _FTS_READY_PATH != path:
-        _FTS_READY_PATH = path
-        with get_connection() as conn:
-            _FTS_READY = bool(
-                conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='generation_fts'"
-                ).fetchone()
-            )
-    return _FTS_READY
+    path = get_db_path()
+    key = f"{db_migrations.fts_revision}:{path}"
+    if _FTS_READY is not None and _FTS_READY_PATH == key:
+        return _FTS_READY
+    with get_connection(path) as conn:
+        try:
+            _, ready = db_migrations.fts_index_state(conn)
+        except sqlite3.OperationalError:
+            return False
+        _FTS_READY, _FTS_READY_PATH = ready, key
+    return ready
 
 
 def list_generations(

@@ -185,6 +185,20 @@ def invoke(hub, monkeypatch, route, change=lambda: None):
     return db_transfer.server_restore(hub.request)
 
 
+def test_restore_invalidates_query_fts_cache(hub, monkeypatch):
+    from app.repo import generations_query, identity
+
+    monkeypatch.setenv("CONTENT_HUB_DB", str(hub.paths["fixed"]))
+    monkeypatch.setattr(generations_query, "_FTS_READY", False)
+    monkeypatch.setattr(generations_query, "_FTS_READY_PATH", str(hub.paths["fixed"]))
+    monkeypatch.setattr(identity, "_MY_UID_CACHE", [(str(hub.paths["fixed"]), "old")])
+    assert invoke(hub, monkeypatch, "import")["ok"]
+    assert identity._MY_UID_CACHE[0] is None
+    assert generations_query._FTS_READY is None
+    assert generations_query._FTS_READY_PATH is None
+    assert generations_query._fts_ready()
+
+
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("fixed", (False, True))
 @pytest.mark.parametrize("change", ("email", "uid", "logout"))

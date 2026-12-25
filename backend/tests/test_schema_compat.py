@@ -6,10 +6,10 @@ import sys
 
 import pytest
 
-from app import db, manage_db
+from app import db, db_migrations, manage_db
 from app import schema_compat as compat
 from app.services.schema_backup import backup_before_baseline
-from app.repo import manage_schema, trash
+from app.repo import generations_query, manage_schema, trash
 
 
 @pytest.fixture
@@ -27,6 +27,167 @@ def content(tmp_path):
 
 def connect(path):
     return closing(sqlite3.connect(path, isolation_level=None))
+
+
+@pytest.mark.parametrize("failure", ["CREATE TRIGGER generation_fts_ad", "VALUES('rebuild')", "partial"])
+def test_fts_interruption_retries_on_init(tmp_path, monkeypatch, failure, caplog):
+    path = db.init_db(tmp_path / "interrupted.db")
+    monkeypatch.setenv("CONTENT_HUB_DB", str(path))
+    monkeypatch.setattr(generations_query, "_FTS_READY", None)
+    monkeypatch.setattr(generations_query, "_FTS_READY_PATH", None)
+    with connect(path) as conn:
+        conn.execute("INSERT INTO worker(id, name) VALUES('me','me')")
+        conn.execute("INSERT INTO generation(id, worker_id, prompt) VALUES('g','me','before')")
+    assert generations_query._fts_ready()
+    with connect(path) as conn:
+        if failure == "partial":
+            conn.execute("INSERT INTO generation_fts(generation_fts) VALUES('delete-all')")
+            conn.execute("INSERT INTO generation(id, worker_id, prompt) VALUES('new','me','after')")
+            assert conn.execute("SELECT count(*) FROM generation_fts_docsize").fetchone() == (1,)
+        else:
+            for suffix in ("ai", "ad", "au"):
+                conn.execute(f"DROP TRIGGER generation_fts_{suffix}")
+            conn.execute("DROP TABLE generation_fts")
+    original = sqlite3.connect
+    fail_sql = "VALUES('rebuild')" if failure == "partial" else failure
+
+    class Interrupted(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if fail_sql in sql:
+                raise sqlite3.OperationalError("disk I/O error")
+            return super().execute(sql, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", lambda *a, **kw: original(*a, factory=Interrupted, **kw))
+        assert db.init_db(path) == path
+    assert "disk I/O error" in caplog.text
+    with connect(path) as conn:
+        if failure == "partial":
+            assert not conn.execute("SELECT 1 FROM generation_fts WHERE generation_fts MATCH 'before'").fetchone()
+        else:
+            assert not conn.execute("SELECT name FROM sqlite_master WHERE name GLOB 'generation_fts*'").fetchall()
+    assert not generations_query._fts_ready()
+    assert [row["id"] for row in generations_query.list_generations(search="before")] == ["g"]
+    db.init_db(path)
+    assert generations_query._fts_ready()
+    with connect(path) as conn:
+        assert conn.execute("SELECT prompt FROM generation_fts WHERE generation_fts MATCH 'before'").fetchone()
+
+
+@pytest.mark.parametrize("damage", ["ai", "ad", "au", "empty", "partial"])
+def test_fts_repairs_missing_trigger_or_empty_index(tmp_path, monkeypatch, damage):
+    path = db.init_db(tmp_path / "repair.db")
+    monkeypatch.setenv("CONTENT_HUB_DB", str(path))
+    with connect(path) as conn:
+        conn.execute("INSERT INTO generation(id, worker_id, prompt) VALUES('g','me','before')")
+        if damage in ("ai", "ad", "au"):
+            conn.execute(f"DROP TRIGGER generation_fts_{damage}")
+        else:
+            conn.execute("INSERT INTO generation_fts(generation_fts) VALUES('delete-all')")
+            if damage == "partial":
+                conn.execute("INSERT INTO generation(id, worker_id, prompt) VALUES('new','me','after')")
+
+    assert not generations_query._fts_ready()
+    statements = []
+    original = db._connect
+
+    def traced(path):
+        conn = original(path)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(db, "_connect", traced)
+    for expected in (1, 0):
+        statements.clear()
+        db.init_db(path)
+        assert sum("VALUES('rebuild')" in sql for sql in statements) == expected
+    assert generations_query._fts_ready()
+    statements.clear()
+    assert generations_query._fts_ready()
+    assert not statements
+
+    with connect(path) as conn:
+        def matches(term):
+            return conn.execute("SELECT COUNT(*) FROM generation_fts WHERE generation_fts MATCH ?", (term,)).fetchone()[0]
+
+        assert matches("before") == 1
+        conn.execute("INSERT INTO generation(id, worker_id, prompt) VALUES('g2','me','added')")
+        assert matches("added") == 1
+        conn.execute("UPDATE generation SET prompt='changed', source_name='source' WHERE id='g2'")
+        assert (matches("added"), matches("changed"), matches("source")) == (0, 1, 1)
+        conn.execute("DELETE FROM generation WHERE id='g2'")
+        assert matches("changed") == 0
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_fts_preserves_outer_transaction(fail):
+    with connect(":memory:") as conn:
+        conn.execute("CREATE TABLE generation(prompt, source_name)")
+        conn.execute("BEGIN")
+        conn.execute("INSERT INTO generation VALUES('keep', NULL)")
+        if fail:
+            conn.execute("CREATE TABLE other(id)")
+            conn.execute("CREATE TRIGGER generation_fts_ad AFTER DELETE ON other BEGIN SELECT 1; END")
+            db_migrations._migrate_fts(conn)
+            assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='generation_fts'").fetchone()
+        else:
+            db_migrations._migrate_fts(conn)
+        assert conn.in_transaction
+        assert conn.execute("SELECT prompt FROM generation").fetchone() == ("keep",)
+        conn.rollback()
+        assert not conn.execute("SELECT 1 FROM generation").fetchone()
+
+
+def test_fts_null_fields_have_docsize_and_need_no_second_rebuild():
+    with connect(":memory:") as conn:
+        conn.execute("CREATE TABLE generation(prompt, source_name)")
+        conn.execute("INSERT INTO generation VALUES(NULL,NULL)")
+        db_migrations._migrate_fts(conn)
+        conn.execute("INSERT INTO generation VALUES(NULL,NULL)")
+        assert conn.execute("SELECT id FROM generation_fts_docsize ORDER BY id").fetchall() == [(1,), (2,)]
+        statements = []
+        conn.set_trace_callback(statements.append)
+        db_migrations._migrate_fts(conn)
+        assert not any("VALUES('rebuild')" in sql for sql in statements)
+
+
+def test_fts_non_operational_database_error_propagates():
+    class Corrupt(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if "VALUES('rebuild')" in sql:
+                raise sqlite3.DatabaseError("malformed")
+            return super().execute(sql, *args)
+
+    with closing(sqlite3.connect(":memory:", factory=Corrupt)) as conn:
+        conn.execute("CREATE TABLE generation(prompt, source_name)")
+        with pytest.raises(sqlite3.DatabaseError, match="malformed"):
+            db_migrations._migrate_fts(conn)
+        assert not conn.in_transaction
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='generation_fts'").fetchone()
+
+
+def test_fts_locked_begin_does_not_block_startup(tmp_path):
+    with connect(tmp_path / "locked.db") as writer, connect(tmp_path / "locked.db") as conn:
+        writer.execute("BEGIN IMMEDIATE")
+        conn.execute("PRAGMA busy_timeout=0")
+        db_migrations._migrate_fts(conn)
+        assert not conn.in_transaction
+        assert writer.in_transaction
+
+
+@pytest.mark.parametrize("error", ["no such module: fts5", "no such tokenizer: trigram"])
+def test_fts_unsupported_keeps_like_fallback(error):
+    class Unsupported(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.startswith("CREATE VIRTUAL TABLE"):
+                raise sqlite3.OperationalError(error)
+            return super().execute(sql, *args)
+
+    with closing(sqlite3.connect(":memory:", factory=Unsupported)) as conn:
+        conn.execute("CREATE TABLE generation(prompt, source_name)")
+        db_migrations._migrate_fts(conn)
+        assert not conn.in_transaction
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='generation_fts'").fetchone()
 
 
 def test_generation_status_index_is_added_to_new_and_existing_database(tmp_path):

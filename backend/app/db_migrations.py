@@ -6,6 +6,7 @@ init_db(db.py) 가 _pre_migrate → executescript(schema) → _migrate 순으로
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from pathlib import Path
 
@@ -997,34 +998,71 @@ def _migrate_rbac(conn: sqlite3.Connection, cr_cols: set) -> None:
     )
 
 
+# 같은 경로에서 재시도해도 조회 측이 이전 성공·실패 판정을 재사용하지 않게 한다.
+fts_revision = 0
+
+
+def fts_index_state(conn: sqlite3.Connection) -> tuple[set[str], bool]:
+    """마이그레이션과 검색에서 같은 기준으로 구성 요소와 누락 행을 확인한다."""
+    present = {row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE "
+        "(type='table' AND name='generation_fts' AND sql LIKE 'CREATE VIRTUAL TABLE %') OR "
+        "(type='table' AND name='generation_fts_docsize') OR "
+        "(type='trigger' AND tbl_name='generation' AND name IN "
+        "('generation_fts_ai','generation_fts_ad','generation_fts_au'))"
+    )}
+    if len(present) != 5:  # 가상 표 + docsize + generation 트리거 3개
+        return present, False
+    # 외부 콘텐츠 표의 일반 SELECT는 색인이 빠진 행도 원본에서 읽어 온다.
+    missing = conn.execute(
+        "SELECT EXISTS(SELECT 1 FROM generation g LEFT JOIN generation_fts_docsize d "
+        "ON d.id=g.rowid WHERE d.id IS NULL)"
+    ).fetchone()[0]
+    return present, not missing
+
+
 def _migrate_fts(conn: sqlite3.Connection) -> None:
     """검색 가속용 FTS5(trigram) 인덱스 — prompt LIKE '%...%' 전체 스캔 제거.
 
     trigram 토크나이저는 부분일치(substring)를 그대로 보존하므로 기존 검색 의미가 안 바뀐다
     (3자 이상일 때. 3자 미만은 repo 가 LIKE 로 폴백). external content + 트리거로 generation 과
     자동 동기 — 어느 코드 경로로 INSERT/UPDATE/DELETE 하든 색인이 따라온다.
-    FTS5 미탑재 빌드면 조용히 건너뛰고 검색은 LIKE 로 폴백(기능 동일, 속도만 차이)."""
+    색인 작업의 OperationalError는 경고 후 LIKE로 폴백하고 다음 초기화 때 재시도한다."""
+    global fts_revision
+    nested = conn.in_transaction
+    started = False
     try:
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='generation_fts'"
-        ).fetchone()
-        if not exists:
+        conn.execute("SAVEPOINT migrate_fts" if nested else "BEGIN IMMEDIATE")
+        started = True
+        present, ready = fts_index_state(conn)
+        if "generation_fts" not in present:
             conn.execute(
                 "CREATE VIRTUAL TABLE generation_fts USING fts5("
                 "prompt, source_name, content='generation', content_rowid='rowid', "
                 "tokenize='trigram')"
             )
-            # 트리거 — searchable 필드(prompt/source_name)가 바뀔 때만 재색인(status 등 잦은 갱신엔 무비용).
-            conn.executescript(
+        # executescript 는 호출자의 트랜잭션까지 확정하므로 각 트리거를 따로 실행한다.
+        if "generation_fts_ai" not in present:
+            conn.execute(
                 """
                 CREATE TRIGGER generation_fts_ai AFTER INSERT ON generation BEGIN
                   INSERT INTO generation_fts(rowid, prompt, source_name)
                   VALUES (new.rowid, new.prompt, new.source_name);
                 END;
+                """
+            )
+        if "generation_fts_ad" not in present:
+            conn.execute(
+                """
                 CREATE TRIGGER generation_fts_ad AFTER DELETE ON generation BEGIN
                   INSERT INTO generation_fts(generation_fts, rowid, prompt, source_name)
                   VALUES ('delete', old.rowid, old.prompt, old.source_name);
                 END;
+                """
+            )
+        if "generation_fts_au" not in present:
+            conn.execute(
+                """
                 CREATE TRIGGER generation_fts_au AFTER UPDATE ON generation
                 WHEN new.prompt IS NOT old.prompt OR new.source_name IS NOT old.source_name
                 BEGIN
@@ -1035,10 +1073,21 @@ def _migrate_fts(conn: sqlite3.Connection) -> None:
                 END;
                 """
             )
-            # 기존 행 일괄 색인(외부 콘텐츠에서 재구성, 멱등).
+        if not ready:
             conn.execute("INSERT INTO generation_fts(generation_fts) VALUES('rebuild')")
-    except sqlite3.OperationalError as e:
-        print(f"[migrate] FTS5 사용 불가 — 검색은 LIKE 폴백: {e}")
+        conn.execute("RELEASE migrate_fts" if nested else "COMMIT")
+    except BaseException as exc:
+        if started and conn.in_transaction:
+            if nested:
+                conn.execute("ROLLBACK TO migrate_fts")
+                conn.execute("RELEASE migrate_fts")
+            else:
+                conn.rollback()
+        if not isinstance(exc, sqlite3.OperationalError):
+            raise
+        logging.getLogger(__name__).warning("FTS5 초기화 실패 — 검색은 LIKE로 대체합니다: %s", exc)
+    finally:
+        fts_revision += 1
 
 
 def _migrate_scene_notebook(conn: sqlite3.Connection, *, schema_path: Path | None = None) -> None:
