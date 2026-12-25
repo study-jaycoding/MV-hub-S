@@ -68,6 +68,43 @@ def store(tmp_path, monkeypatch):
         active_account.reset_override(key_token)
 
 
+@pytest.mark.parametrize("phase", ["before_capture", "worker", "auth_on"])
+def test_manual_backup_pins_before_worker_dispatch(store, monkeypatch, phase):
+    from app import deps, main
+    from app.services import backup
+
+    monkeypatch.setattr(main, "AUTH_ENABLED", phase == "auth_on")
+    monkeypatch.setattr(config, "AUTH_ENABLED", phase == "auth_on")
+    admin = Mock()
+    monkeypatch.setattr(deps, "require_admin", admin)
+    store.request.state.account_epoch = active_account.account_epoch()
+    seen = []
+
+    def save(*, reason):
+        active_account.set_active(B, "uid-b")
+        _, directory, key = backup._capture_backup_scope()
+        seen.append((reason, directory, key, active_account.active_uid()))
+        return store.source
+
+    monkeypatch.setattr(backup, "backup_now", save)
+    if phase == "before_capture":
+        active_account.set_active(B, "uid-b")
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(main.trigger_backup(store.request))
+        assert error.value.status_code == 409
+        assert not seen
+    else:
+        if phase == "auth_on":
+            monkeypatch.setattr(active_account, "capture_account_pin", Mock(side_effect=AssertionError))
+        assert asyncio.run(main.trigger_backup(store.request)) == {"ok": True, "file": store.source.name}
+        if phase == "worker":
+            assert seen == [("manual", backup.BACKUP_DIR / active_account.slug(A), A, "uid-a")]
+        else:
+            assert seen == [("manual", backup.BACKUP_DIR, "", "uid-b")]
+    admin.assert_called_once_with(store.request)
+    assert active_account.account_key() == (None if phase == "auth_on" else B)
+
+
 def rows():
     with closing(worker_backup._connect()) as conn:
         return {name: [tuple(row) for row in conn.execute(f"SELECT * FROM {name} ORDER BY 1")] for name in ("worker_backup_outbox", "worker_backup_delivery_state")}

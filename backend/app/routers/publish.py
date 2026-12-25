@@ -113,10 +113,11 @@ _K_ROLES = "shared_server_roles"    # 로그인한 계정 전역역할(JSON) —
 # 일반 계정관리에는 사용하지 않는다. 로그아웃·계정전환 시 함께 해제한다.
 _K_ELEV_EMAIL = "shared_server_elev_email"
 _K_ELEV_NAME = "shared_server_elev_name"
+_ELEVATION_KEYS = (_K_ELEV_TOKEN, _K_ELEV_EXPIRES, _K_ELEV_EMAIL, _K_ELEV_NAME)
 
 
 def _clear_elevation() -> None:
-    for k in (_K_ELEV_TOKEN, _K_ELEV_EXPIRES, _K_ELEV_EMAIL, _K_ELEV_NAME):
+    for k in _ELEVATION_KEYS:
         repo.set_setting(k, None)
 
 
@@ -203,19 +204,22 @@ def _save_shared_session(
     # 갈아끼운다(이력에도 없으면 비운다 → 화면은 주소로 폴백). ★_K_URL 을 덮기 '전에' 읽는다.
     server_label = _server_name_for(url)
     # 주소 이력 — 갈아타기 '전' 주소를 남겨, 나중에 로그인 화면에서 되돌릴 수 있게 한다.
-    # 필수 설정이 아니므로 실패해도 로그인을 막지 않는다(아래 필수 set_setting 들과 대조).
+    # 필수 설정이 아니므로 실패해도 로그인을 막지 않는다.
     try:
         _push_url_history(repo.get_setting(_K_URL), url, _server_name())
     except Exception:  # noqa: BLE001 — 편의 기능 실패가 로그인 자체를 깨지 않게
         pass
-    repo.set_setting(_K_URL, url)
-    repo.set_setting(_K_SERVER_NAME, server_label or None)
-    repo.set_setting(_K_EMAIL, email)
-    repo.set_setting(_K_TOKEN, token)
-    repo.set_setting(_K_NAME, name)
-    repo.set_setting(_K_ROLES, json.dumps(account.get("global_roles") or []))
+    values = {
+        _K_URL: url,
+        _K_SERVER_NAME: server_label or None,
+        _K_EMAIL: email,
+        _K_TOKEN: token,
+        _K_NAME: name,
+        _K_ROLES: json.dumps(account.get("global_roles") or []),
+    }
     if clear_elevation:
-        _clear_elevation()  # 계정 전환 → 이전 사람의 임시 관리자 권한 해제
+        values.update(dict.fromkeys(_ELEVATION_KEYS))  # 이전 사람의 임시 관리자 권한도 함께 해제
+    repo.set_settings_atomic(values)
     try:
         repo.set_provider_name(name)
     except Exception:  # noqa: BLE001 — 표시이름 미러 실패가 로그인 자체를 막지는 않음
@@ -1155,6 +1159,9 @@ def _merge_publish_results(first: "PublishBundleResult", second: "PublishBundleR
         out["message"] = " / ".join(m for m in (first.get("message"), second.get("message")) if m)
     if first.get("mirror_pending") or second.get("mirror_pending"):
         out["mirror_pending"] = True
+    confirming = first.get("confirming", []) + second.get("confirming", [])
+    if confirming:
+        out["confirming"] = confirming
     return PublishBundleResult(out, {**first.intent_refs, **second.intent_refs},
                                int(first.remote_accepted) + int(second.remote_accepted))
 
@@ -1235,7 +1242,15 @@ def publish_bundle_to_server(
                 except db.DatabaseEpochChanged:
                     raise
                 except HTTPException as exc:
-                    part = _drawn_half_refused(ids, exc)
+                    detail = exc.detail if isinstance(exc.detail, dict) else {}
+                    if detail.get("code") == "upstream_timeout" and detail.get("refs"):
+                        refs = detail["refs"]
+                        part = PublishBundleResult({"published": 0, "remote": {}, "confirming": refs}, {}, 0)
+                        unsent = len(ids) - len(refs)  # 중복 작업·프로젝트 없는 로컬 결과 등은 원장 등록 전에 빠진다.
+                        if unsent > 0:
+                            part.update(blocked=unsent, message=f"{unsent}개는 보내지 않았습니다.")
+                    else:
+                        part = _drawn_half_refused(ids, exc)
                 result = _merge_publish_results(result, part)
             return result
 
@@ -1296,7 +1311,7 @@ def publish_bundle_to_server(
         if not targets:
             if operation_kind == "composite_finalize":
                 raise HTTPException(status_code=409, detail=SHARE_PROJECT_REQUIRED)
-            return PublishBundleResult(_blocked_summary({"published": 0, "remote": {}}, len(refused)), {}, False)
+            return PublishBundleResult(_blocked_summary({"published": 0, "remote": {}}, len(refused)), {}, 0)
         from ..services import comment_strokes, share_commands
         drawn_items = sum(1 for item in bundle["generations"] if share_commands.item_has_drawings(item))
         rot_items = sum(1 for item in bundle["generations"]
@@ -1587,7 +1602,7 @@ def publish_to_shared(body: PublishToSharedIn, request: Request):
         r = _publish_saved(request, body.gen_ids)
         if r.remote_accepted:
             selection_monitor.share_changed()
-        return {"ok": True, **r}
+        return {"ok": True, **r, "accepted": int(r.remote_accepted)}
 
 
 # 폴더 우클릭 '팀에 공유'(2026-09-09, 코덱스 설계 검토 반영) — 한 번에 200건씩 순차 발행. 번들 SQL 은 id 수의 2배
@@ -1658,10 +1673,11 @@ def _publish_folder_pinned(project_id: str, folder_path: str, request: Request) 
             slow = e.detail if isinstance(e.detail, dict) and e.detail.get("code") == "upstream_timeout" else None
             if slow:
                 # 이 묶음은 서버가 늦어 결과 불명 — '확인 중'(원장 참조)으로 따로 돌려주고, 보내지 않은 뒤 묶음만 미처리로 센다(Jay 결정 10A)
-                out["confirming"] = slow.get("refs") or []
+                refs = slow.get("refs") or []
+                out["confirming"].extend(refs)
                 out["error"] = slow.get("message")
                 # 확인 중이 아닌 것은 모두 미처리 — 이 묶음에서 허브가 보내지 않고 걸러 낸 것도 빠지지 않게(Codex 10A 리뷰)
-                out["unprocessed"] = len(ids) - offset - len(out["confirming"])
+                out["unprocessed"] = len(ids) - offset - len(refs)
             else:
                 out["error"] = str(e.detail)
                 out["unprocessed"] = len(ids) - offset
@@ -1672,6 +1688,8 @@ def _publish_folder_pinned(project_id: str, folder_path: str, request: Request) 
             break
         out["attempted"] += len(chunk)
         out["accepted"] += accepted
+        # 일부만 늦으면 원장 참조를 모으고 다음 묶음은 계속 보낸다.
+        out["confirming"].extend(r.get("confirming") or [])
         out["published"] += int(r.get("published") or 0)
         out["blocked"] += int(r.get("blocked") or 0)
         if r.get("mirror_pending"):

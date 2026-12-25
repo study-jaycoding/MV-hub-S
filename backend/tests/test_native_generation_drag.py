@@ -1056,6 +1056,22 @@ def test_schema_refuses_paths_and_more_than_100_ids():
         body([])
 
 
+@pytest.mark.parametrize("owner,shared,allowed", [
+    (None, False, True), ("", False, True), (None, True, False),
+    ("", True, False), ("other", False, False),
+])
+def test_drag_without_owners_only_accepts_unattributed_private_rows(env, monkeypatch, owner, shared, allowed):
+    from app import deps
+    monkeypatch.setattr(deps, "account_author_uids", lambda account: set())
+    monkeypatch.setattr(active_account, "active_uid", lambda: None)
+    monkeypatch.setattr(repo, "get_my_uid", lambda: None)
+    generation(env, owner=owner)["shared"] = shared
+    assert run(body(prepare=True))["ready"] is allowed
+    assert run()["dropped"] is allowed
+    assert env[2].call_count == (0 if allowed else 2)
+    assert env[3].called is allowed
+
+
 def test_shared_permission_is_rechecked_with_auth_disabled(env):
     media, _, remote, drag = env
     gen = generation(env, owner="someone-else")

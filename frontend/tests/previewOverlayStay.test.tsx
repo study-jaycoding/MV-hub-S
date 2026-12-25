@@ -111,6 +111,27 @@ const tap = async (el: Element) => {
 };
 
 describe("생성물 Ctrl 카드", () => {
+  it("preview_ctrl_regenerate_current_card", async () => {
+    const acts = { ...actions(), onSceneRegenerate: vi.fn() };
+    const items = ["A", "B"].map(cardId => ({ ...GEN_TARGET, sceneId: "s", cardId }));
+    await render(<MediaPreview target={{ ...items[0], items }} onClose={onClose} cardActions={acts} />);
+    key("ArrowRight");
+    ctrlDown();
+    await settle();
+    await tap(layer()!.querySelector('button[title="재생성"]')!);
+    expect(acts.onSceneRegenerate).toHaveBeenCalledWith(GEN, { sceneId: "s", cardId: "B" });
+    expect(acts.onRegenerate).not.toHaveBeenCalled();
+  });
+
+  it.each([GEN_TARGET, { ...GEN_TARGET, sceneId: "s", cardId: "c", viewOnlyCard: true }])("일반·보기 전용은 기존 재생성", async target => {
+    const acts = { ...actions(), onSceneRegenerate: vi.fn() };
+    await render(<MediaPreview target={target} onClose={onClose} cardActions={acts} />);
+    ctrlDown();
+    await settle();
+    await tap(layer()!.querySelector('button[title="재생성"]')!);
+    expect(acts.onRegenerate).toHaveBeenCalledWith(GEN);
+    expect(acts.onSceneRegenerate).not.toHaveBeenCalled();
+  });
   // 워크스페이스·공유 탭 격자의 카드 — 격자는 고르지 않은 카드에도 selectedCount=1 을 준다(ThumbnailGrid)
   const gridCard = (
     <GenerationCard gen={GEN} tab="my" layout="grid" selectedCount={1} onSetSource={vi.fn()} onSetTags={vi.fn()} onOpenComments={vi.fn()}

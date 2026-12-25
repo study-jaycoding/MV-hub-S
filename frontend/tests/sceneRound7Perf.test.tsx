@@ -21,14 +21,14 @@ import { ModelCard } from "../src/components/scene/cards/ModelCard";
 import { ReferenceCard } from "../src/components/scene/cards/ReferenceCard";
 import { SetCard } from "../src/components/scene/cards/SetCard";
 import { _resetGenerationViewsForTest, recordGenerationView } from "../src/lib/generationViews";
-import type { SceneCard } from "../src/lib/scenes";
+import { sceneCardFor, type SceneCard } from "../src/lib/scenes";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 
 // 커밋마다 '이번에 다시 그려진 컴포넌트'를 이름별로 센다 — React 가 개발 도구에 커밋을 알리는 자리에 건다(격리 실측이 쓰는 방법과 같다).
 //  react-dom 을 읽기 전에 있어야 해서 hoisted 로 둔다.
 const rc = vi.hoisted(() => {
-  type Fiber = { tag: number; flags: number; type: unknown; child: Fiber | null; sibling: Fiber | null };
-  const state = { rendered: {} as Record<string, number>, commits: [] as Record<string, number>[], seen: new WeakSet<object>() };
+  type Fiber = { tag: number; flags: number; type: unknown; child: Fiber | null; sibling: Fiber | null; memoizedProps: Record<string, unknown> };
+  const state = { rendered: {} as Record<string, number>, commits: [] as Record<string, number>[], seen: new WeakSet<object>(), nodes: [] as Fiber["memoizedProps"][] };
   // 이름 끝의 숫자는 뗀다 — `const X = memo(function X() {})` 의 안쪽 함수는 변환기가 X2 로 바꿔 놓는다
   const nameOf = (type: unknown): string => {
     const t = type as { name?: string; displayName?: string; render?: { name?: string } } | null;
@@ -38,12 +38,14 @@ const rc = vi.hoisted(() => {
     supportsFiber: true, renderers: new Map(), inject: () => 1, onCommitFiberUnmount() {}, onPostCommitFiberRoot() {},
     onCommitFiberRoot(_id: number, root: { current: Fiber }) {
       const now = new WeakSet<object>();
+      state.nodes = [];
       const mine: Record<string, number> = {}; // 이 커밋 하나의 몫
       state.commits.push(mine);
       const stack: Fiber[] = [root.current];
       while (stack.length) {
         const fiber = stack.pop()!;
         now.add(fiber);
+        if (nameOf(fiber.type) === "HistoryBoardNode") state.nodes.push(fiber.memoizedProps);
         // 지난 커밋의 나무에 없던 fiber = 이번 커밋이 손댄 자리. 그중 함수가 실제로 돈 것(PerformedWork = 1)만 센다.
         //  tag: 0 함수 컴포넌트 · 11 forwardRef · 15 memo(비교 함수 없는 것). 비교 함수 있는 memo(14)는 안쪽 함수 fiber(0)가 센다.
         if (!state.seen.has(fiber) && (fiber.flags & 1) && (fiber.tag === 0 || fiber.tag === 11 || fiber.tag === 15)) {
@@ -628,6 +630,42 @@ it("비활성 숨기기 — 이미 숨어 있던 카드를 Ctrl+A 로 고른 것
   expect(boardCard("r1")).toBeNull(); // 보이던 나머지는 고른 대로 지워졌다
 });
 
+it("카드 번호를 생략한 생성만 첫 생성 카드를 쓰고, Comfy·KT도 태그 대상으로 허용한다", () => {
+  const cards = (["comfy", "kt", "generation", "reference"] as const)
+    .map(kind => ({ id: kind, kind, genId: "g", x: 0, y: 0 }));
+  expect(sceneCardFor(cards, "g")).toBe(cards[2]);
+  for (const card of cards) {
+    expect(sceneCardFor(cards, "g", card.id)).toBe(card.kind === "generation" ? card : undefined);
+    expect(sceneCardFor(cards, "g", card.id, "tag")).toBe(card.kind === "reference" ? undefined : card);
+    expect(sceneCardFor(cards, "other", card.id, "tag")).toBeUndefined();
+  }
+});
+
+const copies = {
+  cards: ["A", "B"].map((id, i) => ({ id, kind: "generation", x: 220 * i, y: 0, genId: "gen1", genIds: ["gen1"] })),
+  edges: [], groups: [],
+};
+it("copy_selection_A_to_B_same_generation", async () => {
+  const onSelectionGens = vi.fn(), shared = gen("gen1");
+  await mountBoard({ onSelectionGens }, { gen1: shared }, copies);
+  await click(boardCard("A"));
+  await click(boardCard("B"));
+  expect(onSelectionGens.mock.calls).toEqual(["A", "B"].map(cardId => [[shared], { sceneId: "S", cardId }]));
+  await click(boardCard("A"), { ctrlKey: true });
+  expect(onSelectionGens.mock.calls.at(-1)![0]).toEqual([shared, shared]);
+  expect(onSelectionGens.mock.calls.at(-1)![1]).toBeUndefined();
+});
+
+it("copy_B_regenerate_tag", async () => {
+  const onRegenerate = vi.fn(), shared = gen("gen1");
+  await mountBoard({ onRegenerate, onSetTags: vi.fn() }, { gen1: shared }, copies);
+  await tap(inCard("B", 'button[title^="재생성"]')!);
+  expect.soft(onRegenerate).toHaveBeenCalledWith(shared, { sceneId: "S", cardId: "B" });
+  await tap(inCard("B", 'button[title="태그 편집"]')!);
+  expect(inCard("B", ".scene-tagpop")).not.toBeNull();
+  expect(inCard("A", ".scene-tagpop")).toBeNull();
+});
+
 // 15회차(조작 규칙 42): 보드는 고른 결과 카드의 생성물을 App 의 선택바로 올리는데, 다시 올릴지를 id 로만 견줬다 — 고른 채로 공유를 풀거나
 //  등급을 바꿔도 선택바는 옛 객체를 쥐고 있어, [팀 공유]가 "공유할 항목이 없습니다"처럼 옛 상태로 대상을 가렸다.
 it("고른 카드의 자료가 바뀌면 선택바에 올린 생성물도 새것으로 바뀐다 — id 가 같아도. 자료가 그대로면 다시 올리지 않는다", async () => {
@@ -635,7 +673,7 @@ it("고른 카드의 자료가 바뀌면 선택바에 올린 생성물도 새것
   const shared = gen("gen1", { shared: true });
   await mountBoard({ onSelectionGens }, { gen1: shared });
   await click(boardCard("g1"));
-  expect(onSelectionGens).toHaveBeenLastCalledWith([shared]);
+  expect(onSelectionGens).toHaveBeenLastCalledWith([shared], { sceneId: "S", cardId: "g1" });
   const calls = onSelectionGens.mock.calls.length;
   // 다른 카드의 자료만 바뀌었다(자료 묶음은 새 객체, 고른 카드의 자료는 그대로) — App 을 다시 깨우지 않는다.
   //  안 거르면 카드를 끄는 걸음·남의 생성 진행마다 선택바가 다시 그려진다.
@@ -685,14 +723,26 @@ it("태그 편집 — # 로 고른 생성 카드에 편집기가 뜨고, 적용�
   expect(inCard("g1", ".scene-tagpop")).toBeNull();
 });
 
-it("툴바 필터 — 조건에 안 맞는 결과 노드가 흐려지고, 풀면 돌아온다", async () => {
-  await mountBoard();
-  const node = () => inCard("g1", ".linb-node")!;
-  expect(node().classList.contains("dimmed")).toBe(false);
-  await act(async () => { setBoardProps({ typeFilter: "video" }); });
-  expect(node().classList.contains("dimmed")).toBe(true);
-  await act(async () => { setBoardProps({ typeFilter: "all" }); });
-  expect(node().classList.contains("dimmed")).toBe(false);
+it("같은 결과의 생성·Comfy 카드에 종류·태그·공유·Resolve 필터가 함께 적용되고 참조가 유지된다", async () => {
+  const resolveKeys = new Set(['["p","gen1"]']);
+  await mountBoard({}, { gen1: gen("gen1", { project_id: "p", tags: ["T"] }) }, { ...copies, cards: [
+    copies.cards[0], { ...copies.cards[1], kind: "comfy", comfyCfg: { content: "{}", status: "done" } },
+  ] });
+  const check = async (patch: Partial<BoardProps>, selector: string) => {
+    await renderedDuring(() => setBoardProps(patch));
+    expect(host.querySelectorAll(selector)).toHaveLength(2);
+  };
+  await check({}, ".linb-node:not(.dimmed)");
+  await check({ typeFilter: "video" }, ".linb-node.dimmed");
+  await check({ typeFilter: "all", tagFilter: new Set(["T"]) }, ".spot-hit .linb-node:not(.dimmed)");
+  await check({ sharedOnly: true }, ".scene-card.spot-rest");
+  await check({ reviewFilter: "resolve", resolveKeys }, ".scene-card.spot-hit");
+  const before = rc.nodes;
+  expect(await renderedDuring(rerenderBoard)).not.toHaveProperty("GenerationCard");
+  expect(rc.nodes).toHaveLength(2);
+  for (const node of rc.nodes) expect(node.resolveKeys).toBe(resolveKeys);
+  // 기존 Comfy 재실행 함수만 매번 새로 온다.
+  expect(rc.nodes.flatMap((node, i) => Object.keys(node).filter(k => !Object.is(node[k], before[i][k])))).toEqual(["onRegenerate"]);
 });
 
 it("필터 스포트라이트(Jay 12-03 시안 A) — 레드를 켜면 맞는 생성 카드만 떠오르고 나머지 카드·그룹 틀·선은 흐려지며 칩에 개수, 결과 노드는 겹쳐 흐리지 않고, 끄면 원래대로", async () => {

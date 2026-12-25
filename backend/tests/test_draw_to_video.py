@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from pydantic import ValidationError
 
 from app import db, repo
@@ -101,12 +101,13 @@ def test_new_model_is_blocked_even_if_marker_is_missing(media_db):
 
 
 def test_old_agent_direct_begin_cannot_bypass_gate(media_db, monkeypatch):
+    request = Request({"type": "http", "headers": [(b"x-mvhub-hf-email", b"artist@example.com")]})
     rid, _ = queue({**draw(), "media_protocol": "media-v2"})
     monkeypatch.setattr(routes, "_require_account", lambda _: {"email": "ARTIST@example.com"})
     begin = AsyncMock(return_value=True)
     monkeypatch.setattr(routes, "begin_submission", begin)
     with pytest.raises(HTTPException) as error:
-        asyncio.run(routes.begin_gen_request_submission(rid, object(), "old-agent"))
+        asyncio.run(routes.begin_gen_request_submission(rid, request, "old-agent"))
     assert error.value.status_code == 409
     begin.assert_not_awaited()
 
@@ -131,6 +132,9 @@ def load_agent():
     spec = importlib.util.spec_from_file_location("media_contract_agent", path)
     agent = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(agent)
+    # _submit_one 을 직접 부르는 시험이 자격 파일 없음(매번 CLI 확인)에 걸리지 않게 그대로인 파일을 흉내 낸다.
+    agent._credentials_stamp = lambda: ("synthetic", 1, 1)
+    agent._ACCT_CYCLE["credentials"] = agent._credentials_stamp()
     return agent
 
 

@@ -18,11 +18,12 @@ import json
 import logging
 import time
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import ValidationError, model_validator
 
 from .. import active_account, rbac, repo
 from ..config import AUTH_ENABLED, DEFAULT_WORKER_ID
+from ..emailnorm import norm_email
 from ..deps import (
     account_actor_uid,
     account_global_roles,
@@ -36,6 +37,7 @@ from ..deps import (
     require_view_generation,
 )
 from ..models import (
+    AnchorIn,
     CanvasLinkResolveIn,
     CanvasLinkRepairIn,
     CanvasManualClaimIn,
@@ -108,12 +110,12 @@ def _generation_deployment_paused() -> bool:
     return str(value or "").strip().lower() in _TRUE_SETTING_VALUES
 
 
-async def _require_generation_deployment_open() -> None:
+async def _require_generation_deployment_open(*, submission: bool = False) -> None:
     if await asyncio.to_thread(_generation_deployment_paused):
         raise HTTPException(
             status_code=503,
             detail=_GENERATION_DEPLOYMENT_PAUSE_MESSAGE,
-            headers={"Retry-After": "60"},
+            headers={"Retry-After": "60", **(NOT_STARTED if submission else {})},
         )
 
 
@@ -178,8 +180,8 @@ async def _paid_claim_blocked(
     return True
 
 
-# 아무것도 만들거나 줄 세우기 전에 거절한 409 표식 — MCP 계획(routers/mcp_v2)은 이것만 '거절(다시 계획해도 됨)'으로,
-#  표식 없는 409(같은 열쇠의 기존 요청·캔버스 충돌 — 이미 접수됐을 수 있다)는 '불명확'으로 본다(Codex 리뷰 P2 ④). 문구로 가르지 않는다.
+# 이번 전송에서 생성·대기열 등록 전에 거절했다는 표식. 같은 키의 앞선 요청이 접수됐는지는 보장하지 않는다.
+# 표식 없는 409는 기존 요청·캔버스 충돌일 수 있어 접수 여부가 불명확하다.
 NOT_STARTED = {"X-MVHub-Submission": "not-started"}
 
 
@@ -252,7 +254,7 @@ async def create_gen_request(body: SubmissionIn, request: Request):
     if expected_account_differs(request, acc["email"]):
         raise HTTPException(status_code=409, detail="그사이 이 PC 의 계정이 바뀌어 보내지 않았습니다 — 화면을 새로 고친 뒤 다시 눌러 주세요",
                             headers=dict(NOT_STARTED))
-    await _require_generation_deployment_open()
+    await _require_generation_deployment_open(submission=True)
     workspace = await asyncio.to_thread(
         _validated_generation_workspace, body.workspace, acc["email"]
     )
@@ -639,12 +641,40 @@ async def pending_gen_requests_exist(
     }
 
 
+@contextlib.asynccontextmanager
+async def _submission_scope(request: Request):
+    """옛 작업자도 접수 계정과 비교하도록 로컬 DB를 요청 동안 고정한다."""
+    reported = request.headers.get("X-MVHub-HF-Email", "")
+    if AUTH_ENABLED:
+        yield _require_account(request), reported, None
+        return
+    epoch = getattr(request.state, "account_epoch", active_account.account_epoch())
+    pin = await asyncio.to_thread(active_account.capture_account_pin)
+    with active_account.pinned_account_scope(pin):
+        yield _require_account(request), reported, epoch
+
+
+def _hf_check(acc: dict, reported: str, epoch: int | None) -> str:
+    expected = norm_email(acc["email"] if AUTH_ENABLED else active_account.account_key())
+    if epoch is not None and epoch != active_account.account_epoch():
+        result = "unknown"
+    elif not AUTH_ENABLED and not expected:
+        result = "standalone"
+    elif not norm_email(reported):
+        result = "unknown"
+    else:
+        result = "ok" if norm_email(reported) == expected else "mismatch"
+    agent_signals.set_hf_hold(acc["email"], result if result in ("unknown", "mismatch") else None)
+    return result
+
+
 @router.get("/gen-requests/pending", response_model=list[PendingRequestOut])
 async def pending_gen_requests(
     request: Request,
     limit: int = 16,
     capability: str = "",
     agent_id: str | None = None,
+    response: Response = None,
 ):
     """에이전트가 호출 — 자기 계정 대기 요청을 원자적으로 claim하고 레시피를 반환한다.
 
@@ -652,7 +682,15 @@ async def pending_gen_requests(
     placeholder가 running이 된다. 도장 기능이나 agent_id가 없는 에이전트에는 유료 요청을
     내리지 않는다. limit는 에이전트가 지금 제출할 수 있는 요청 수다.
     """
-    acc = _require_account(request)
+    async with _submission_scope(request) as (acc, reported, epoch):
+        claimed = await _pending_for_account(acc, reported, epoch, limit, capability, agent_id, response)
+    if claimed:
+        # 새 전송 태스크가 요청에만 고정한 DB 계정을 물려받지 않게 한다.
+        schedule_telemetry_drain()
+    return claimed
+
+
+async def _pending_for_account(acc, reported, epoch, limit, capability, agent_id, response):
     agent_signals.touch(acc["email"])
     if await asyncio.to_thread(update_in_progress):
         return []
@@ -662,6 +700,11 @@ async def pending_gen_requests(
     # 무시하고 현재 CLI 공간에서 실행·과금되는 사고 방지. 구 서버는 이 파라미터를 무시한다(하위호환).
     caps = {c.strip() for c in capability.split(",") if c.strip()}
     if await _paid_claim_blocked(acc, caps, agent_id, route="pending"):
+        return []
+    check = _hf_check(acc, reported, epoch)
+    if response is not None:
+        response.headers["X-MVHub-HF-Check"] = check
+    if check in ("mismatch", "unknown"):
         return []
     # 위 게이트를 통과한 claim은 항상 staged다. agent_id는 공백을 제거해 lease owner로 고정한다.
     lease_owner = agent_id.strip() if agent_id else None
@@ -678,8 +721,12 @@ async def pending_gen_requests(
         video_voice_v1_capable="video-voice-v1" in caps,
         kling_45_v2_capable="kling-45-v2" in caps,
     )
-    if claimed:
-        schedule_telemetry_drain()
+    if claimed and epoch is not None and epoch != active_account.account_epoch():
+        for item in claimed:
+            await release_claim(acc["email"], realtime_scope(acc), item["id"], lease_owner)
+        if response is not None:
+            response.headers["X-MVHub-HF-Check"] = "unknown"
+        return []
     return claimed
 
 
@@ -707,7 +754,11 @@ async def begin_gen_request_submission(
     capability: str = "",
 ):
     """신 에이전트의 실제 `generate create` 직전 CAS. 성공 전에는 유료 CLI를 호출하면 안 된다."""
-    acc = _require_account(request)
+    async with _submission_scope(request) as (acc, reported, epoch):
+        return await _begin_for_account(acc, reported, epoch, rid, agent_id, body, capability)
+
+
+async def _begin_for_account(acc, reported, epoch, rid, agent_id, body, capability):
     agent_signals.touch(acc["email"])
     row = await asyncio.to_thread(repo.get_gen_request, rid)
     if row and (row.get("account_email") or "").lower() == acc["email"].lower():
@@ -721,6 +772,10 @@ async def begin_gen_request_submission(
         # 집기에서 이미 거르지만(_KLING_45_V2_GATE) 유료 제출 직전에 한 번 더 막는다(배포 1218d 리뷰 B-01)
         if payload.get("model") == "kling_4_5_preview" and "kling-45-v2" not in {item.strip() for item in capability.split(",")}:
             raise HTTPException(409, "이 생성 요청에는 최신 Kling 작업자가 필요합니다")
+    check = _hf_check(acc, reported, epoch)
+    if check in ("mismatch", "unknown"):
+        await release_claim(acc["email"], realtime_scope(acc), rid, agent_id)
+        raise HTTPException(409, "힉스필드 계정 확인 대기 중입니다", headers={"X-MVHub-HF-Check": check})
     applied = await begin_submission(
         acc["email"],
         realtime_scope(acc),
@@ -742,6 +797,10 @@ async def begin_gen_request_submission(
         # 이 await 전 이미 submitting이다. ACK는 아직 주지 않아 CLI는 실행되지 않았다.
         await _release_claim_on_abort(acc, rid, agent_id)
         raise
+    if epoch is not None and epoch != active_account.account_epoch():
+        await release_claim(acc["email"], realtime_scope(acc), rid, agent_id)
+        raise HTTPException(409, "계정이 전환되어 생성 제출을 시작하지 않습니다",
+                            headers={"X-MVHub-HF-Check": "unknown"})
     if blocked:
         await release_claim(
             acc["email"],
@@ -777,6 +836,7 @@ def record_recovery_probe(rid: str, body: RecoveryProbeResultIn, request: Reques
         raise HTTPException(status_code=400, detail="복수 후보 결과의 개수가 올바르지 않습니다")
     recorded = repo.record_recovery_probe_result(
         rid, acc["email"], body.outcome, body.candidate_count, body.job_id,
+        submission_token=body.submission_token,
         kling_45_v2_capable="kling-45-v2" in {item.strip() for item in capability.split(",")},
     )
     if not recorded:
@@ -895,7 +955,9 @@ async def fulfill_gen_request(rid: str, body: FulfillIn, request: Request):
 
 
 @router.post("/gen-requests/{rid}/anchor")
-async def anchor_gen_request(rid: str, request: Request, job_id: str, verifying: bool = True):
+async def anchor_gen_request(
+    rid: str, request: Request, job_id: str, verifying: bool = True, body: AnchorIn | None = None,
+):
     """에이전트가 job_id 를 확보하면 호출 — placeholder는 running, 요청은 tracking/verifying으로 기록.
     ★가짜 실패 방지 — 실제 힉스필드엔 생성됐는데 우리만 '실패'로 뜨던 문제를 앵커로 막는다.
     verifying=False(create-first 정상 흐름): '생성중'으로 표시(제출 직후 앵커). verifying=True(모호한
@@ -907,7 +969,13 @@ async def anchor_gen_request(rid: str, request: Request, job_id: str, verifying:
         raise HTTPException(status_code=404, detail="없는 요청")
     if req["account_email"] != (acc.get("email") or "").lower():
         raise HTTPException(status_code=403, detail="내 요청이 아닙니다")
-    applied = await anchor_request(req, rid, job_id, verifying, realtime_scope(acc))
+    applied = await anchor_request(
+        req, rid, job_id, verifying, realtime_scope(acc),
+        from_probe=body.from_probe if body else False,
+        submission_token=body.submission_token if body else None,
+    )
+    if applied is None:
+        return {"ok": True, "applied": False, "outcome": "stale", "candidate_count": 0, "job_id": None}
     if applied:
         return {"ok": True, "applied": True}
     # ★미적용을 성공처럼 응답하면 에이전트가 크래시-세이프 outbox 에서 앵커를 지워버려

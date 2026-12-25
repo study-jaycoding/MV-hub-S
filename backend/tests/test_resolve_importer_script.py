@@ -286,6 +286,132 @@ class ResolveImporterScriptTests(unittest.TestCase):
         self.assertEqual(calls[-1][2]["status"], "complete")
         self.assertEqual(self.manager.saved, 1)
 
+    def test_save_precedes_post_inside_project_lock(self):
+        events = []
+        second = self._manifest()
+        second["items"][0]["folder_path"] = "other"
+        with (
+            mock.patch.object(self.importer.FileLock, "try_acquire", side_effect=lambda: events.append("lock") or True),
+            mock.patch.object(self.importer.FileLock, "release", side_effect=lambda: events.append("release")),
+            mock.patch.object(self.manager, "SaveProject", side_effect=lambda: events.append("save") or True),
+            mock.patch.object(self.importer, "_post_result", side_effect=lambda *_: events.append("post")),
+        ):
+            self.importer._import_locked(self.resolve, [second, self._manifest()], "hub")
+        self.assertEqual(events, ["lock", "save", "post", "release"] * 2)
+
+    def test_save_false_or_exception_remains_retryable(self):
+        for failure in (False, RuntimeError("save")):
+            manifest = self._manifest()
+            manifest["items"][0]["folder_path"] = str(failure)
+            manifest["items"].append({"status": "skipped", "local_path": str(self.source) + ".gone"})
+            with self.subTest(failure=failure), mock.patch.object(self.manager, "SaveProject", side_effect=[failure]), \
+                    mock.patch.object(self.importer, "_post_result") as post:
+                message = self.importer._import_locked(self.resolve, [self._manifest(), manifest], "hub")
+                post.assert_called_once()
+                self.assertIn("중단", message)
+                result = post.call_args.args[2]
+                self.assertEqual((result["status"], result.get("error_code")), ("failed", "save_failed"))
+                self.assertEqual((result["imported"], result["skipped"], result["error_count"], result["total"]), (0, 0, 2, 2))
+                self.assertIn("새 원본 0개, 기존 0개, 실패 2개", message)
+                self.assertIn("저장", message)
+
+    def test_save_by_name_when_id_unavailable_preserves_bin_warnings_on_failure(self):
+        manifest = self._manifest()
+        self.manager.project.project_id = ""
+        with (
+            mock.patch.object(self.importer, "_select_project_bin", return_value=(None, "New", ["old bin"])),
+            mock.patch.object(self.manager, "SaveProject", return_value=False) as save,
+            mock.patch.object(self.importer, "_post_result") as post,
+        ):
+            self.importer._import_locked(self.resolve, [manifest], "hub")
+        save.assert_called_once()
+        self.assertEqual(post.call_args.args[2]["warnings"], ["old bin"])
+
+    def test_save_failed_retry_with_existing_clips_saves_again(self):
+        manifest = self._manifest()
+        with mock.patch.object(self.importer, "_post_result") as post:
+            self.importer._import_locked(self.resolve, [manifest], "hub")
+            self.importer._import_locked(self.resolve, [manifest], "hub")
+            self.assertEqual(self.manager.saved, 2)
+            manifest["resolve_import"] = {"status": "failed", "error_code": "save_failed"}
+            self.importer._import_locked(self.resolve, [manifest], "hub")
+            self.assertEqual(self.manager.saved, 3)
+            self.assertEqual(post.call_args.args[2]["skipped"], 1)
+            manifest["resolve_import"] = {"status": "complete"}
+            manifest["items"][0]["job_id"] = "new-job"
+            self.importer._import_locked(self.resolve, [manifest], "hub")
+            self.assertEqual(self.manager.saved, 4)
+            self.assertEqual(len(self.pool.import_calls), 1)
+
+    def test_duplicate_transfer_waits_after_failed_save_then_saves_skipped_clip(self):
+        first = self._manifest()
+        second = dict(first, transfer_id="transfer-2")
+        with (
+            mock.patch.object(self.manager, "SaveProject", side_effect=[False, True]) as save,
+            mock.patch.object(self.importer, "_post_result", side_effect=[RuntimeError("offline"), None]) as post,
+        ):
+            message = self.importer._import_locked(self.resolve, [second, first], "hub")
+            self.assertIn("중단", message)
+            self.assertIn("완료 기록 실패", message)
+            post.assert_called_once()
+            self.assertIs(post.call_args.args[1], first)
+            self.assertEqual(post.call_args.args[2]["status"], "failed")
+            self.importer._import_locked(self.resolve, [second], "hub")
+            self.assertEqual(save.call_count, 2)
+            self.assertIs(post.call_args.args[1], second)
+            result = post.call_args.args[2]
+            self.assertEqual((result["status"], result["skipped"]), ("complete", 1))
+            self.assertEqual(len(self.pool.import_calls), 1)
+
+    def test_menu_saves_existing_clip_after_legacy_direct_partial(self):
+        manifest = self._manifest()
+        with mock.patch.object(self.importer, "_post_result") as post:
+            self.importer._import_locked(self.resolve, [manifest], "hub")
+            manifest["resolve_import"] = {"status": "partial", "error_code": "api_unavailable"}
+            with mock.patch.object(self.manager, "SaveProject", return_value=False) as save:
+                self.importer._import_locked(self.resolve, [manifest], "hub")
+            save.assert_called_once()
+            self.assertEqual(post.call_args.args[2]["error_code"], "save_failed")
+            self.assertEqual(len(self.pool.import_calls), 1)
+
+    def test_changed_project_is_not_saved_and_stops_remaining_transfers(self):
+        for uid, name in (("other", "편집 프로젝트"), ("", "다른 이름")):
+            manifest = self._manifest()
+            manifest["items"][0]["folder_path"] = name
+            with self.subTest(uid=uid), mock.patch.object(self.importer, "_post_result") as post, \
+                    mock.patch.object(self.manager, "GetCurrentProject", side_effect=[self.manager.project, FakeProject(self.pool, uid, name)]):
+                self.importer._import_locked(self.resolve, [self._manifest(), manifest], "hub")
+                self.assertEqual(self.manager.saved, 0)
+                post.assert_called_once()
+                self.assertEqual(post.call_args.args[2]["status"], "failed")
+
+    def test_missing_prepared_file_is_partial(self):
+        manifest = self._manifest()
+        missing = self.source.with_name("missing.mp4")
+        manifest["items"].extend([dict(manifest["items"][0], status="skipped", local_path=str(missing)), {"status": "error"}])
+        with mock.patch.object(self.importer, "_post_result") as post:
+            self.importer._import_locked(self.resolve, [manifest], "hub")
+            result = post.call_args.args[2]
+            self.assertEqual((result["status"], result["total"], result["imported"], result["error_count"]), ("partial", 2, 1, 1))
+            self.assertEqual(result["error"], "원본 파일 없음 1개")
+            missing.write_bytes(b"video")
+            self.importer._import_locked(self.resolve, [manifest], "hub")
+            result = post.call_args.args[2]
+            self.assertEqual((result["status"], result["total"], result["imported"], result["skipped"]), ("complete", 2, 1, 1))
+
+    def test_all_missing_is_deferred_and_preflight_counts_missing(self):
+        manifest = self._manifest()
+        manifest["items"].append({"status": "downloaded", "local_path": str(self.source) + ".gone"})
+        with mock.patch.object(self.importer, "_post_result") as post, \
+                mock.patch.object(self.importer, "_check_recovery", side_effect=RuntimeError("stop")):
+            self.importer._import_locked(self.resolve, [manifest], "hub")
+            result = post.call_args.args[2]
+            self.assertEqual((result["total"], result["error_count"]), (2, 2))
+            manifest["items"].pop(0)
+            self.importer._import_locked(self.resolve, [manifest], "hub")
+            post.assert_called_once()
+            self.assertEqual(self.manager.saved, 0)
+
     def test_different_target_project_is_left_pending(self):
         manifest = self._manifest()
         manifest["resolve_target"]["project_id"] = "another-project"

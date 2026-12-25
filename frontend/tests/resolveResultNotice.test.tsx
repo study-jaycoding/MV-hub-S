@@ -139,6 +139,18 @@ it("확인이 필요한 결과는 알림에 더해 남는다 — 정상 결과�
   expect(kept()).toEqual([unknown, "Resolve 가져오기 0개 완료 · 1개 실패"]); // 아래로 쌓인다
 });
 
+it("기존 클립 저장 미확인은 완료와 경고를 함께 남긴다", async () => {
+  const imported = { imported: 0, skipped: 1, save_unconfirmed: true, warnings: ["Resolve 프로젝트 저장 확인 실패"] };
+  const value = transfer({}, imported);
+  await sendClips(value);
+  expect(kept()[0]).toContain("가져오기 완료");
+  expect(kept()[0]).toContain("Resolve 프로젝트 저장 확인 실패");
+  expect(flashed.at(-1)).toBe(kept()[0]);
+  await sendTimeline({ transfer: value, timeline: built() });
+  expect(kept()[1]).toContain("을 만들었습니다");
+  expect(kept()[1]).toContain("Resolve 프로젝트 저장 확인 실패");
+});
+
 it("요청이 실패로 끝난 것도 남는다 — 서버가 거절했다 · 만들어졌는지 모른다 · 전송 실패", async () => {
   await sendTimeline(new HttpError(409, "409: 다른 Resolve 프로젝트가 열려 있습니다", "다른 Resolve 프로젝트가 열려 있습니다"), true);
   await sendTimeline(new TypeError("Failed to fetch"), true);

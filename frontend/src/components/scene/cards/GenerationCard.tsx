@@ -4,6 +4,7 @@ import { SceneNodeIcon } from "../SceneNodeIcon";
 //  전달한다 — 번들 객체 자체는 매 렌더 새로 만들어져도 HBN 이 받는 각 prop 참조는 이전과 동일해 memo 유지.
 import type React from "react";
 import { memo, useCallback } from "react";
+import type { CanvasGenerationTarget } from "../../../lib/canvasGenerationRecovery";
 import type { SceneCard, SceneEdgeRole, ScenePortLane } from "../../../lib/scenes";
 import { cardBatch, variantBadgeText } from "../../../lib/scenes";
 import type { Generation, InfoTarget, PreviewTarget } from "../../../types";
@@ -19,9 +20,6 @@ import type { RefCountItem } from "../../../lib/spotlightPromptConfig";
 import { LastViewedBadge } from "../LastViewedBadge";
 import { TagEditor } from "../../TagEditor";
 import higgsfieldLogo from "../../../assets/higgsfield-logo.svg";
-
-// 안정 참조 no-op — 매 렌더 새 함수를 만들면 HistoryBoardNode(memo)가 항상 리렌더된다(코덱스 P2).
-const NOOP = () => {};
 
 // HistoryBoardNode 전달분 — SceneBoard 의 안정 참조들(필터·핸들러). 새 값 도입 금지(참조 그대로 통과).
 export type HistPass = {
@@ -43,8 +41,8 @@ export type HistPass = {
   onSConfirmYes: HistoryBoardNodeActions["onSConfirmYes"];
   onSConfirmNo: HistoryBoardNodeActions["onSConfirmNo"];
   onInfo?: (t: InfoTarget) => void;
-  onRegenerate?: (gen: Generation) => void;
-  onTag?: HistoryBoardNodeActions["onTag"];
+  onRegenerate?: (gen: Generation, target?: CanvasGenerationTarget) => void;
+  onTag?: (gen: Generation, cardId: string) => void;
   onOpenComments?: HistoryBoardNodeActions["onOpenComments"];
   onOpenFolder?: HistoryBoardNodeActions["onOpenFolder"]; // 이름표가 붙은 카드의 우클릭 = 폴더 보기 창
   onItemMenu?: (g: Generation, x: number, y: number, button: number, cardId: string) => void; // 이름표 없는 카드의 우클릭 = 메뉴(Jay 12-14)
@@ -128,6 +126,10 @@ function GenerationCardBody({
   const t = useT();
   const sel = edit?.sel ?? false;
   const info = hist.onInfo, menu = edit?.hist.onItemMenu;
+  const regenerate = edit?.hist.onRegenerate, tag = edit?.hist.onTag;
+  const onRegenerate = useCallback((gen: Generation) =>
+    regenerate?.(gen, sceneId ? { sceneId, cardId: card.id } : undefined), [regenerate, sceneId, card.id]);
+  const onTag = useCallback((gen: Generation) => tag?.(gen, card.id), [tag, card.id]);
   const onInfo = useCallback((target: InfoTarget) => info?.(sceneId && target.kind === "generation"
     ? { ...target, sceneId, cardId: card.id } : target), [info, sceneId, card.id]);
   const onItemMenu = useCallback((gen: Generation, x: number, y: number, button: number) =>
@@ -203,8 +205,8 @@ function GenerationCardBody({
           onSConfirmNo={edit.hist.onSConfirmNo}
           onPreview={getNodePreview(card.id)}
           onInfo={onInfo}
-          onRegenerate={edit.hist.onRegenerate || NOOP}
-          onTag={edit.hist.onTag}
+          onRegenerate={onRegenerate}
+          onTag={tag ? onTag : undefined}
           onOpenComments={edit.hist.onOpenComments}
           // 폴더 이름표(Jay 14A, 2026-10-15) — 라이브러리 카드와 같은 글자. 지운 생성물에는 안 단다(휴지통에 안 다는 것과 같이)
           folderChip={genMissing || g.deleted ? undefined : folderChipLabel(g.folder_path)}

@@ -153,6 +153,8 @@ export const sharedApi = {
     jsonFetch<{
       ok: boolean;
       published: number;
+      accepted?: number;
+      confirming?: IntentRef[];
       blocked?: number;
       message?: string;
       mirror_pending?: boolean;

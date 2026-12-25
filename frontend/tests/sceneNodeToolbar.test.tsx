@@ -70,6 +70,20 @@ it("D·E: 카드 안은 결과·상태만, 아이콘 이름표·파일 설명은
   await key("a", { ctrlKey: true }); expect(host.querySelector(".scene-comfy-toolbar")).toBeNull();
 });
 
+it("선택한 Comfy의 결과 창을 연 동안 선택 막대만 숨기고 닫으면 다시 보인다", async () => {
+  await show([{ ...comfy, genIds: ["result"] }]); await pick("c");
+  expect(q(".scene-comfy-toolbar")).not.toBeNull();
+  await click(".scene-multi-badge-comfy");
+  expect(q(".scene-varwin")).not.toBeNull();
+  expect(q('.scene-card.sel[data-id="c"]')).not.toBeNull();
+  expect(q(".scene-tool-rail")).not.toBeNull();
+  expect(q(".scene-comfy-toolbar")).toBeNull();
+  await click(".scene-varwin .folder-peek-x");
+  expect(q(".scene-varwin")).toBeNull();
+  expect(q('.scene-card.sel[data-id="c"]')).not.toBeNull();
+  expect(q(".scene-comfy-toolbar")).not.toBeNull();
+});
+
 it("D: ⚙ 임시 열림·고정과 카드 올림은 상태 하나를 쓰고 고친 값만 있어도 창 머리의 칩을 누를 수 있다", async () => {
   await show([comfy]); await pick("c"); vi.useFakeTimers();
   const gear = () => q(".scene-comfy-toolbar .scene-comfynode-gear");

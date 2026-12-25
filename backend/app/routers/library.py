@@ -808,6 +808,20 @@ def _merge_clips_sync(
     return out
 
 
+class _MergeResponse(FileResponse):
+    def __init__(self, path, workdir, **kwargs):
+        self.workdir = workdir
+        super().__init__(path, background=BackgroundTask(shutil.rmtree, workdir, ignore_errors=True), **kwargs)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        except (Exception, asyncio.CancelledError):
+            # 전송이 중단되면 Starlette가 BackgroundTask까지 도달하지 않는다.
+            shutil.rmtree(self.workdir, ignore_errors=True)
+            raise
+
+
 @router.post("/merge")
 async def merge_videos(req: MergeReq):
     """연결된 생성물(영상/이미지)들을 순서대로 하나의 mp4 로 병합해 attachment 로 내려준다."""
@@ -850,7 +864,10 @@ async def merge_videos(req: MergeReq):
         timed = {"durs": [d for _, d in kept], "gap": gap, "loop": req.loop}
     workdir = Path(tempfile.mkdtemp(prefix="mvhub_merge_"))
     try:
-        out = await asyncio.to_thread(_merge_clips_sync, items, workdir, **timed)
+        out = await to_thread_non_abandon(_merge_clips_sync, items, workdir, **timed)
+    except asyncio.CancelledError:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
     except Exception as e:  # noqa: BLE001
         shutil.rmtree(workdir, ignore_errors=True)
         # 원본 예외(ffmpeg 경로 등)는 로그로만, 클라이언트엔 일반 메시지.
@@ -858,10 +875,9 @@ async def merge_videos(req: MergeReq):
         raise HTTPException(status_code=500, detail="영상 병합에 실패했습니다")
     safe = (req.name or "merged").replace('"', "").replace("\n", "").replace("\r", "")[:80] or "merged"
     # 응답 전송이 끝나면 임시 폴더 정리(BackgroundTask).
-    return FileResponse(
-        out, media_type="video/mp4", filename=f"{safe}.mp4",
+    return _MergeResponse(
+        out, workdir, media_type="video/mp4", filename=f"{safe}.mp4",
         headers={"X-MVHub-Merge-Timing": "1"} if timed else None,
-        background=BackgroundTask(shutil.rmtree, workdir, ignore_errors=True),
     )
 
 
@@ -1497,7 +1513,11 @@ def facets(request: Request, tab: str = Query("my", pattern="^(my|team)$")):
             srv["colors"] = my_facets.get("colors", [])
             srv["auto_tags"] = repo.list_auto_tags(_tag_owner(request))
         return srv
-    return repo.get_facets(account_uid=_account_uid(request))
+    uid = _account_uid(request)
+    member_projects = None
+    if AUTH_ENABLED and not rbac.has_global_cap(account_global_roles(request), "read_all"):
+        member_projects = repo.my_member_projects(uid or "\x00")
+    return repo.get_facets(account_uid=uid, team_member_projects=member_projects)
 
 
 # ── 자동 태그(별도 네임스페이스) — 필터 사이드바에서만 관리 ────────────────

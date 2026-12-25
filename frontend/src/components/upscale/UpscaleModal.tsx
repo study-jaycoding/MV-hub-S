@@ -11,7 +11,7 @@ import { useModelPolicy } from "../../lib/modelPolicy";
 import { modelAllowed, submitBlockMessage } from "../../lib/modelPolicyCore";
 import { formatCredits } from "../../lib/formatCredits";
 import { HttpError } from "../../lib/http";
-import { newGenerationRequestKey } from "../../features/generation/api";
+import { forgetRequestKey, pendingRequestKey } from "../../lib/pendingGenerationRequest";
 import { captureOperationContext, isOperationContextCurrent } from "../../app/operationContext";
 import { flashMsg } from "../../lib/flash";
 import { thumbOf } from "../../lib/media";
@@ -27,38 +27,6 @@ import { submitCanvasResult, type CanvasResultOps } from "../../lib/canvasResult
 import type { CanvasGenerationTarget } from "../../lib/canvasGenerationRecovery";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i; // 힉스필드 작업 id(서버 video_ref 검사와 같은 꼴)
-// 접수됐는지 모르는 제출(응답 유실·5xx·시간 초과)의 요청 키 — 계정·서버·공간·몸통이 같으면 다시 눌러도, 창을 닫았다 다시 열어도,
-//  다른 계정에 갔다 돌아와도 같은 키를 **지금 유효한 문맥으로** 다시 보낸다(서버가 같은 키를 한 번만 받는다 → 두 번 과금되지 않음,
-//  Codex 독립 리뷰 1·2차). 준비한 send 를 들고 있으면 문맥이 바뀐 뒤 영영 못 보낸다(2차). 확정 거절(400/422)만 지운다.
-//  이 PC 에도 적어 새로 고친 뒤에도 같은 키가 나간다. 시간이 지나도 버리지 않는다 — 버리면 다음 누름이 두 번째 결제가 된다.
-const pendingKeys = new Map<string, string>(); // 이 탭이 답을 못 받은 것 — 저장보다 먼저 본다(다른 탭이 먼저 답을 받아 저장에서 지웠어도 같은 키로)
-
-function savedKeys(): Record<string, string> {
-  try {
-    return (JSON.parse(localStorage.getItem(STORAGE_KEYS.upscalePending) ?? "{}") as Record<string, string> | null) ?? {};
-  } catch {
-    return {}; // 저장 차단·깨진 값 — 이 탭의 기억만 쓴다
-  }
-}
-function saveKeys(next: Record<string, string>) {
-  try {
-    localStorage.setItem(STORAGE_KEYS.upscalePending, JSON.stringify(next));
-  } catch { /* 저장 차단 — 이 탭의 기억만 쓴다 */ }
-}
-function pendingRequestKey(key: string): string {
-  const saved = savedKeys();
-  const known = UUID_RE.test(saved[key] ?? "") ? saved[key] : undefined;
-  const id = pendingKeys.get(key) ?? known ?? newGenerationRequestKey();
-  pendingKeys.set(key, id);
-  if (!known) saveKeys({ ...saved, [key]: id });
-  return id;
-}
-// 저장에서는 **이 키일 때만** 지운다 — 그사이 다른 탭이 같은 설정으로 새로 보낸 것의 키를 지우지 않게
-function forgetRequestKey(key: string, id: string) {
-  pendingKeys.delete(key);
-  const { [key]: savedId, ...rest } = savedKeys();
-  if (savedId === id) saveKeys(rest);
-}
 
 type Source = { w: number; h: number; duration?: number };
 export type UpscaleCanvasTarget = CanvasGenerationTarget;
@@ -175,8 +143,8 @@ export function UpscaleModal({ gen, mode, workspace, canvasTarget = null, canvas
     const body = upscaleRequestBody(gen, asset.file_path, mode, spec.id, params);
     const { accountNamespace, serverOrigin } = openingContext.current;
     if (canvasTarget && canvas) {
-      const result = await submitCanvasResult(canvasTarget, canvas, body, workspace, "업스케일");
-      if (result.kind === "failed" || result.kind === "unknown") {
+      const result = await submitCanvasResult(canvasTarget, canvas, body, workspace, "업스케일", () => !!modalRef.current?.isConnected);
+      if (result.kind === "failed" || result.kind === "unknown" || result.kind === "conflict") {
         setSubmitting(false);
         setError(result.message);
         return;
@@ -187,10 +155,10 @@ export function UpscaleModal({ gen, mode, workspace, canvasTarget = null, canvas
       return;
     }
     const key = JSON.stringify([accountNamespace, serverOrigin, workspace.scope, workspace.id, body]);
-    const requestKey = pendingRequestKey(key);
+    const { id: requestKey } = pendingRequestKey(key, STORAGE_KEYS.upscalePending);
     try {
       const created = await api.create(body, workspace, undefined, requestKey); // 문맥은 보낼 때마다 새로 잡는다
-      forgetRequestKey(key, requestKey);
+      forgetRequestKey(key, requestKey, STORAGE_KEYS.upscalePending);
       // 기다리는 사이 계정·서버가 바뀌었으면 지금 목록에 섞지 않는다(Codex 5차 — 캔버스 길과 같은 규칙)
       if (!isOperationContextCurrent(openingContext.current)) { onClose(); return; }
       onQueued(created);
@@ -201,11 +169,11 @@ export function UpscaleModal({ gen, mode, workspace, canvasTarget = null, canvas
       setSubmitting(false);
       // 4xx 확정 거절은 서버에 남지 않았다 — 다음 누름은 새 요청. 그 밖에는 접수됐을 수 있어 같은 요청으로만 다시 보낸다
       if (e instanceof HttpError && (e.status === 400 || e.status === 422)) {
-        forgetRequestKey(key, requestKey);
+        forgetRequestKey(key, requestKey, STORAGE_KEYS.upscalePending);
         setError(`업스케일 요청 실패: ${String(e)}`);
       } else if (e instanceof HttpError && e.status === 409 && !e.notStarted) {
         // 이 키를 서버가 이미 받았는데 요청 모양이 달라졌거나(앱 갱신) 그 카드가 지워졌다 — 알리고 잊는다(계속 막히지 않게)
-        forgetRequestKey(key, requestKey);
+        forgetRequestKey(key, requestKey, STORAGE_KEYS.upscalePending);
         setError("앞서 보낸 같은 업스케일을 서버가 이미 받았습니다 — 라이브러리에서 결과를 먼저 확인하세요. 다시 누르면 새로 만들어 크레딧이 또 나갑니다.");
       } else {
         setError(`접수됐는지 확인하지 못했습니다(${String(e)}) — 다시 누르면 같은 요청으로 확인합니다(두 번 생성되지 않음).`);

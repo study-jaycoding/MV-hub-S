@@ -30,6 +30,21 @@ function warnLegacyBatchOnce(): void {
   console.warn("[manage] 공유 서버가 구버전입니다 — 배치 저장을 단건 API로 대신합니다. 서버 업데이트를 권장합니다.");
 }
 
+function teamFilterQuery(f: TeamFilters) {
+  return {
+    date_from: f.dateFrom,
+    date_to: f.dateTo,
+    time_from: f.timeFrom,
+    time_to: f.timeTo,
+    project_id: f.projectId,
+    creator_uid: f.creatorUid,
+    workspace_id: f.workspaceId,
+    model: f.model,
+    group_id: f.groupId,
+    account_email: f.accountEmail,
+  };
+}
+
 export const manageApi = {
   localTaskPreviews: async (viewerUid: string, items: TaskPreviewCandidate[]) => {
     const result: TaskPreviewResponse = { viewer_uid: viewerUid, items: {} };
@@ -213,66 +228,26 @@ export const manageApi = {
   // 팀 전체 집계(manage-T4) — 서버 manage_hub.db 를 읽어 매니저 대시보드에 낸다.
   teamOverview: (f: TeamFilters = {}) =>
     jsonFetch<TeamOverview>(
-      withQuery("/api/manage/team-overview", {
-        date_from: f.dateFrom,
-        date_to: f.dateTo,
-        time_from: f.timeFrom,
-        time_to: f.timeTo,
-        project_id: f.projectId,
-        creator_uid: f.creatorUid,
-        workspace_id: f.workspaceId,
-        model: f.model,
-        group_id: f.groupId,
-        account_email: f.accountEmail,
-      }),
+      withQuery("/api/manage/team-overview", teamFilterQuery(f)),
     ),
   teamTimeseries: (bucket: "minute" | "hour" | "day" | "week" | "month" = "day", f: TeamFilters = {}) =>
     jsonFetch<{ buckets: TeamBucket[]; credit_basis?: TeamCreditBasis }>(
       withQuery("/api/manage/team-timeseries", {
         bucket,
         credit_period: f.creditPeriod,
-        date_from: f.dateFrom,
-        date_to: f.dateTo,
-        time_from: f.timeFrom,
-        time_to: f.timeTo,
-        project_id: f.projectId,
-        creator_uid: f.creatorUid,
-        workspace_id: f.workspaceId,
-        model: f.model,
-        group_id: f.groupId,
-        account_email: f.accountEmail,
+        ...teamFilterQuery(f),
       }),
     ),
   usageExport: (f: TeamFilters = {}) =>
     jsonFetch<{ rows: TeamUsageExportRow[]; credit_basis?: TeamCreditBasis }>(
-      withQuery("/api/manage/usage-export", {
-        date_from: f.dateFrom,
-        date_to: f.dateTo,
-        time_from: f.timeFrom,
-        time_to: f.timeTo,
-        project_id: f.projectId,
-        creator_uid: f.creatorUid,
-        workspace_id: f.workspaceId,
-        model: f.model,
-        group_id: f.groupId,
-        account_email: f.accountEmail,
-      }),
+      withQuery("/api/manage/usage-export", teamFilterQuery(f)),
     ),
   // 프로젝트 상세 보고서 — 생성물 1건 = 1행(프로젝트·폴더·작성자·크레딧·소요시간). HF 호환 usageExport 와 별도.
   usageDetailExport: (f: TeamFilters = {}) =>
     jsonFetch<{ rows: TeamUsageDetailRow[] }>(
       withQuery("/api/manage/usage-detail-export", {
         include_hf: 1,
-        date_from: f.dateFrom,
-        date_to: f.dateTo,
-        time_from: f.timeFrom,
-        time_to: f.timeTo,
-        project_id: f.projectId,
-        creator_uid: f.creatorUid,
-        workspace_id: f.workspaceId,
-        model: f.model,
-        group_id: f.groupId,
-        account_email: f.accountEmail,
+        ...teamFilterQuery(f),
       }),
     ),
   // 완료본 렌더폴더 저장 — 완료 작업의 최종본만 물리 저장(멱등). saved/skipped/errors 반환.

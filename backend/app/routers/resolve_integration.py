@@ -700,20 +700,22 @@ async def _prepare_sources(project_id: str, generations: list[dict], body: Resol
 
     이미 복사한 파일은 장부에 표식이 남아 다시 보내면 건너뛰므로(skipped) 그대로 다시 보내라고 알린다.
     """
+    target = {"project_id": body.resolve_project_id.strip(), "project_name": body.resolve_project_name.strip()}
     try:
-        manifest = await transfer_generations(project_id, generations)
-        if body.resolve_project_id or body.resolve_project_name:
-            manifest["resolve_target"] = {
-                "project_id": body.resolve_project_id.strip(),
-                "project_name": body.resolve_project_name.strip(),
-            }
-            # 가져오기 전에 대상 프로젝트를 먼저 기록해 연결이 끊겨도 재시도할 수 있게 한다.
-            await save_manifest(manifest)
+        return await transfer_generations(project_id, generations, resolve_target=target if any(target.values()) else None)
     except OSError as exc:
         raise ResolveTransferError(
             f"원본 준비 중 전송 기록을 쓰지 못해 멈췄습니다 — 다시 보내면 이미 복사한 파일은 건너뜁니다 ({exc})"
         ) from exc
-    return manifest
+
+
+async def _save_import_result(manifest: dict) -> None:
+    """이미 실행한 반입은 기록 저장 실패와 구분해 그대로 돌려준다."""
+    try:
+        await save_manifest(manifest)
+    except (ResolveTransferError, OSError) as exc:
+        result = manifest["resolve_import"]
+        result["warnings"] = [*(result.get("warnings") or []), f"전송 기록을 저장하지 못했습니다: {exc}"]
 
 
 async def _create_resolve_transfer_pinned(body: ResolveTransferIn, request: Request):
@@ -725,7 +727,7 @@ async def _create_resolve_transfer_pinned(body: ResolveTransferIn, request: Requ
             manifest["resolve_import"] = await asyncio.to_thread(
                 run_resolve_import_isolated, manifest
             )
-        await save_manifest(manifest)
+        await _save_import_result(manifest)
         return manifest
 
     try:
@@ -794,7 +796,7 @@ async def retry_resolve_transfer(body: ResolveRetryIn, request: Request):
                 async with resolve_selection_monitor.suspended():
                     result = await asyncio.to_thread(run_resolve_import_isolated, manifest)
                 manifest["resolve_import"] = result
-                await save_manifest(manifest)
+                await _save_import_result(manifest)
                 return result
 
             await resolve_queue.run_non_abandon(_import_and_save())
@@ -846,7 +848,7 @@ async def record_manual_resolve_result(body: ResolveManualResultIn, request: Req
     if body.status != expected_status:
         raise HTTPException(status_code=400, detail="Resolve 가져오기 상태가 집계와 일치하지 않습니다")
     try:
-        manifest = await load_manifest(body.project_id, body.transfer_id)
+        manifest = await load_manifest(body.project_id, body.transfer_id, for_result=True)
         manifest["resolve_import"] = {
             "status": body.status,
             "method": "resolve_menu_script",

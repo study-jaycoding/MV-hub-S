@@ -1,4 +1,6 @@
 import type { SubmissionResult } from "../shared/contracts/generation";
+import { surelyNotRun } from "./http";
+import { t } from "./i18n";
 import type { GenerationCreateBody } from "../api";
 import type { ModelParam, WorkspaceContext } from "../types";
 import type { CanvasGenerationLink } from "./canvasGenerationRecovery";
@@ -140,12 +142,6 @@ export function mcpDraftMatches(plan: McpPlanBody, scene: Scene): boolean {
     scene.edges.filter((edge) => draft.cards.some((card) => card.id === edge.to)).length === draft.edges.length;
 }
 
-export function isMcpDefiniteRejection(error: unknown): boolean {
-  const status = Number((error as { status?: number })?.status);
-  // MCP의 409는 같은 attempt의 기존 요청 충돌일 수 있으므로 표식을 유지한다.
-  return status >= 400 && status < 500 && ![408, 409, 429].includes(status);
-}
-
 const PREFLIGHT_MESSAGES = {
   scene: "선택 캔버스 또는 승인 카드가 바뀌었거나 저장을 확인하지 못해 제출하지 않았습니다.",
   references: "참고 자료가 바뀌었거나 현재 버전을 확인하지 못해 제출하지 않았습니다.",
@@ -156,16 +152,16 @@ export class McpPreflightError extends Error {
   readonly status = 422;
   constructor(reason: keyof typeof PREFLIGHT_MESSAGES) { super(PREFLIGHT_MESSAGES[reason]); }
 }
-export function mcpFailureMessage(error: unknown): string {
-  if (error instanceof McpPreflightError) return error.message;
+export function mcpFailureMessage(error: unknown, definite = surelyNotRun(error)): string {
+  if (definite && error instanceof McpPreflightError) return error.message;
   const status = Number((error as { status?: number })?.status);
   // 원격 오류 본문에는 경로·토큰 등이 섞일 수 있어 저장하지 않는다. 단계와 HTTP 상태만 남긴다.
   if (Number.isInteger(status) && status >= 400 && status < 600) {
-    return isMcpDefiniteRejection(error)
-      ? `생성 요청이 서버에서 거절되었습니다(HTTP ${status}). 입력과 권한을 확인하세요.`
-      : `생성 요청의 접수 여부를 확인할 수 없습니다(HTTP ${status}). 기존 요청을 확인하세요.`;
+    return definite
+      ? t("생성 요청이 서버에서 거절되었습니다(HTTP {status}). 입력과 권한을 확인하세요.").replace("{status}", String(status))
+      : t("생성 요청의 접수 여부를 확인할 수 없습니다(HTTP {status}). 기존 요청을 확인하세요.").replace("{status}", String(status));
   }
-  return "생성 요청 중 통신 또는 결과 반영 오류가 발생했습니다. 접수 여부를 기존 요청에서 확인하세요.";
+  return definite ? t("생성 요청을 제출하지 못했습니다.") : t("생성 요청의 접수 여부를 확인할 수 없습니다. 기존 요청을 확인하세요.");
 }
 export async function executeMcpPlan(initial: McpPlanRecord, ports: McpExecutionPorts): Promise<McpPlanRecord> {
   if (initial.status !== "proposed" || initial.items.some((item) => item.state !== "pending")) throw new Error("이미 승인되었거나 실행한 계획입니다. 기존 생성 요청을 확인하세요.");
@@ -185,9 +181,9 @@ export async function executeMcpPlan(initial: McpPlanRecord, ports: McpExecution
       result = await ports.submit(item);
 
     } catch (error) {
-      const definite = isMcpDefiniteRejection(error);
+      const definite = surelyNotRun(error);
       if (definite) ports.discard(item);
-      record = await ports.state(record, index, definite ? "rejected" : "uncertain", mcpFailureMessage(error));
+      record = await ports.state(record, index, definite ? "rejected" : "uncertain", mcpFailureMessage(error, definite));
       ports.changed(record);
       // 모호한 제출 결과에서는 뒤 항목도 멈춘다. 자동 재시도로 유료 작업을 늘리지 않는다.
       if (!definite) throw new Error("제출 결과를 확인할 수 없습니다. 기존 요청을 확인하세요. 자동 재생성하지 않습니다.");
@@ -196,8 +192,9 @@ export async function executeMcpPlan(initial: McpPlanRecord, ports: McpExecution
       if (result && result.outcome.kind !== "accepted" && result.outcome.kind !== "accepted_local_pending") {
         const definite = result.outcome.kind === "prepare_failed" || result.outcome.kind === "rejected";
         if (definite) ports.discard(item);
-        const error = result.error ?? new McpPreflightError("scene");
-        record = await ports.state(record, index, definite ? "rejected" : "uncertain", mcpFailureMessage(error));
+        const message = result.outcome.kind === "prepare_failed" && result.error == null
+          ? t(PREFLIGHT_MESSAGES.scene) : mcpFailureMessage(result.error, definite);
+        record = await ports.state(record, index, definite ? "rejected" : "uncertain", message);
         ports.changed(record);
         if (!definite) throw new Error("제출 결과를 확인할 수 없습니다. 기존 요청을 확인하세요. 자동 재생성하지 않습니다.");
         continue;

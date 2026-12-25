@@ -35,6 +35,7 @@ from ..config import (
 )
 from ..emailnorm import norm_email
 from ..deps import (
+    account_author_uids,
     account_scope_uid,
     assert_account_current,
     current_account,
@@ -81,7 +82,7 @@ def local_agent_pair_token(body: LocalAgentPairIn, request: Request):
     if not LOCAL_AGENT_PAIR_SECRET:
         raise HTTPException(status_code=404, detail="로컬 에이전트 연결이 비활성입니다")
     if not is_loopback_request(request) or not hmac.compare_digest(
-        body.secret or "", LOCAL_AGENT_PAIR_SECRET
+        (body.secret or "").encode("utf-8", "surrogatepass"), LOCAL_AGENT_PAIR_SECRET.encode()
     ):
         raise HTTPException(status_code=403, detail="로컬 에이전트 연결 키가 올바르지 않습니다")
     email = local_agent_pair.paired_email(request, body.secret)
@@ -123,7 +124,8 @@ def _validate_balance_sender(request: Request, account: dict, email: str) -> dic
     elif norm_email(account.get('email')) != email:
         raise HTTPException(409, dict(code='account_mismatch', retryable=True))
     if config.LOCAL_AGENT_PAIR_SECRET and not hmac.compare_digest(
-        request.headers.get('X-MVHub-Agent-Key') or '', config.LOCAL_AGENT_PAIR_SECRET
+        (request.headers.get('X-MVHub-Agent-Key') or '').encode("utf-8", "surrogatepass"),
+        config.LOCAL_AGENT_PAIR_SECRET.encode()
     ):
         raise HTTPException(403, dict(code='agent_key_mismatch', retryable=True))
     return {**account, 'email':email}
@@ -254,8 +256,19 @@ def _ingest_core(acc, jobs, creator_uid, account_status, workspace=None, notes: 
             if notes is not None:
                 notes["identity_changed"] = True  # 첫 신원 연결 — '내 작업' 범위가 바뀔 수 있다
 
-    # 보강 기준 uid 선결정: 명시 creator_uid / 링크된 계정 uid(own_uid) > 잡 다수결(URL user_<id>).
-    boost_uid = own_uid or (uid_votes.most_common(1)[0][0] if uid_votes else None)
+    author_uids = None
+    if AUTH_ENABLED:
+        # 첫 연결·acct: 이관까지 끝난 계정만 신뢰한다. 요청 UID는 기존 연결과 다를 수 있다.
+        account = repo.get_account(acc_email)
+        if not account:
+            raise HTTPException(status_code=401, detail="로그인이 필요합니다")
+        author_uids = account_author_uids(account)
+        linked = account.get("creator_uid")
+        if linked and linked.startswith("acct:"):
+            linked = None  # 이관용 별칭은 거래를 연결할 힉스필드 UID가 아니다.
+        boost_uid = linked
+    else:
+        boost_uid = own_uid or (uid_votes.most_common(1)[0][0] if uid_votes else None)
 
     # 그래프 노트 주인은 적재된 동기화본(id<>job_id)만으로도 새 uid 로 바뀐다(get_my_uid 추론) — 적재 '전' 주인을 잡아 둔다
     notes_owner_before = None if AUTH_ENABLED else graph_notes_owner(active_account.account_key())
@@ -269,6 +282,7 @@ def _ingest_core(acc, jobs, creator_uid, account_status, workspace=None, notes: 
     # 버스트를 만든다(syncer 가 같은 이유로 배치화한 것과 통일). 잡별 SAVEPOINT 라 1건 실패해도
     # 나머지는 반영되고, 실패분은 skipped 와 구분해 errors 로 응답(코덱스: 계약 명시).
     errors = 0
+    dirty_ids = set() if author_uids is not None else seen_job_ids
     if staged:
         # 계정의 실제 user_* uid와 다른 incoming creator를 같은 사람으로 추측하지 않는다.
         # 최초 연결 전 합성 acct: uid만, 위에서 이메일이 검증된 계정의 전환 별칭으로 허용한다.
@@ -280,10 +294,14 @@ def _ingest_core(acc, jobs, creator_uid, account_status, workspace=None, notes: 
             sync_kwargs["workspace"] = workspace
         if adopt_owner_uid is not None:
             sync_kwargs["adopt_owner_uid"] = adopt_owner_uid
+        if author_uids is not None:
+            sync_kwargs.update(author_uids=author_uids, successful_job_ids=dirty_ids)
         bcounts = repo.apply_synced_jobs(staged, DEFAULT_WORKER_ID, **sync_kwargs)
         for k in ("inserted", "updated", "unchanged"):
             counts[k] += bcounts.get(k, 0)
         errors = bcounts.get("errors", 0)
+        if author_uids is not None:
+            skipped += bcounts.get("blocked", 0)
 
     # ★로컬 허브(AUTH off): 이 허브는 내 PC·내 것이라, 에이전트가 올린 내 CLI uid 를 '나'로 학습한다.
     #   안 하면 my_creator_uid 미설정 → get_my_uid()=None → 내 생성물조차 is_mine=false 라 전부
@@ -313,11 +331,14 @@ def _ingest_core(acc, jobs, creator_uid, account_status, workspace=None, notes: 
 
     # 팀 매니징: 적재된 내 생성물을 텔레메트리 outbox 에 dirty 표시(메타만, best-effort).
     # 실제 서버 전송은 ingest 엔드포인트가 공용 백그라운드 drain으로 처리한다.
-    if MANAGE_ENABLED and seen_job_ids:
+    if MANAGE_ENABLED and dirty_ids:
         try:
             from ..repo import manage as _m
 
-            _m.mark_ingested_dirty(list(seen_job_ids), boost_uid or linked)
+            if author_uids is not None:
+                _m.mark_ingested_dirty(list(dirty_ids), None, author_uids=author_uids)
+            else:
+                _m.mark_ingested_dirty(list(seen_job_ids), boost_uid or linked)
         except Exception:  # noqa: BLE001 — 텔레메트리 표시 실패가 적재를 막지 않게
             pass
 
@@ -838,7 +859,11 @@ def agent_reinspect(request: Request):
 def agent_status(request: Request):
     """내 에이전트가 지금 붙어 있나(롱폴 대기 중) — UI 연결 점 표시용."""
     acc = _agent_acc(request)
-    return {"connected": agent_signals.connected(acc["email"])}
+    connected = agent_signals.connected(acc["email"])
+    hold = agent_signals.hf_hold(acc["email"])
+    if connected and hold:
+        return {"connected": True, "hf_hold": hold}
+    return {"connected": connected}
 
 
 @router.get("/account/hf")

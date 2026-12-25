@@ -91,6 +91,19 @@ def test_empty_registry_seeds_after_first_report(isolated):
     assert out["main"]["id"] == "mv" and [s["id"] for s in out["subs"]] == ["a"]
 
 
+def test_empty_registry_does_not_finish_project_backfill(isolated):
+    console.overview(backfill_projects=True)
+    with db.get_connection() as conn:
+        assert not conn.execute("SELECT 1 FROM manage_schema_state WHERE key=?", (console._PROJECT_BACKFILL_KEY,)).fetchone()
+    _registry([("mv", "MILLIONVOLT", 0), ("a", "A", 0)])
+    console.overview()
+    assert not _projects_of("a")
+    console.overview(backfill_projects=True)
+    console.overview(backfill_projects=True)
+    assert [p["name"] for p in _projects_of("a")] == ["A"]
+    assert not _projects_of("mv")
+
+
 def test_link_archive_and_errors(client):
     client.headers["x-actor"] = "pm"  # 연결·내리기 = create_project(PM). admin 역할엔 이 권한이 없다(크레딧 저장과 같은 규칙)
     _registry([("mv", "MILLIONVOLT", 0), ("a", "A", 0)])
@@ -292,6 +305,88 @@ def test_allocation_baseline_adds_later_topups_and_passed_recurring(client):
     assert client.put("/api/manage/console/allocation-base", json={"credits": 1, "day": "09/20"}).status_code == 400
     assert client.put("/api/manage/console/allocation-base", json={"credits": None}).json()["day"] is None
     assert client.get("/api/manage/console/overview").json()["allocation"]["source"] == "estimate"
+
+
+@pytest.mark.parametrize("baseline", [False, True])
+def test_archive_preserves_pool_baseline_and_estimate(isolated, baseline, monkeypatch):
+    monkeypatch.setattr("app.repo.hf_org_usage.now_ms", lambda: credit.day_ms(TODAY) + 3600000)
+    _registry([("mv", "MILLIONVOLT", 5000), ("a", "A", 300), ("b", "B", 200)])
+    credit.save_settings("a", revision=0, note=None, groups=None, recurring_topup=100, topup_day=25,
+                         topups=[{"day": "2026-09-20", "credits": 70}, {"day": TODAY, "credits": 50}])
+    credit.save_settings("b", revision=0, note=None, groups=None, recurring_topup=20, topup_day=1)
+    manage_db.upsert_facts("x@example.test", "u_x", [{
+        "local_gen_id": "f1", "job_id": "j1", "workspace_scope": "team", "workspace_id": "a", "workspace_name": "A",
+        "model": "m", "output_type": "video", "status": "done", "real_credits": 115.5, "est_credits": None,
+        "created_at": "2026-09-27T03:00:00Z", "is_final": False, "is_shared": False, "is_deleted": False,
+    }])
+    if baseline:
+        console.set_alloc_base(1000, "2026-09-20", "pm")
+    before = console.overview()
+    alloc = before["allocation"]
+    assert (alloc["allocated"], alloc["spent"]) == ((1150, 650) if baseline else (615.5, 115.5))
+    console.set_archived("a", True, "pm")
+    after = console.overview()
+    assert after["main"] == before["main"]
+    assert after["subs"] == [s for s in before["subs"] if s["id"] == "b"]
+    assert after["schedule"] == [{"day": "2026-10-01", "subs": [{"id": "b", "name": "B"}], "amount": 20, "balance_after": 4980}]
+    assert after["calendar"]["events"] == [e for e in before["calendar"]["events"] if e["sub_id"] == "b"]
+    totals = after["totals"]
+    assert (totals["recurring_30d"], totals["topups_cycle"], totals["topups_count"], totals["used_cycle"]) == (20, 0, 0, 0)
+    assert after["allocation"] == alloc
+    assert (totals["unused"], totals["spent_all"], totals["known_subtotal_c"]) == (500, 115.5, 50000)
+    console.link_sub("a", "pm")
+    assert console.overview()["allocation"] == alloc
+
+
+@pytest.mark.parametrize("basis", ["legacy_snapshot", "observed", "unavailable", "conflict"])
+def test_archived_balance_quality_is_preserved(isolated, monkeypatch, basis):
+    from app.repo import hf_balance
+
+    _registry([("mv", "MILLIONVOLT", 1000), ("a", "A", None if basis == "unavailable" else 80), ("b", "B", 20)])
+    if basis in ("observed", "conflict"):
+        row = dict(basis=basis, credits_c=8000, observed_at_ms=1, received_at_ms=1, observation_id="old",
+                   source="agent", time_quality="ok", precision_kind="exact", precision_error_c=0)
+        monkeypatch.setattr(hf_balance, "latest", lambda conn, wid: row if wid == "a" else None)
+    before = console.overview()
+    console.set_archived("a", True, "pm")
+    after = console.overview()
+    complete = basis in ("legacy_snapshot", "observed")
+    alloc = after["allocation"]
+    assert alloc["complete"] is complete and not alloc["fresh"]
+    assert (alloc["unused"], alloc["allocated"], alloc["spent"]) == ((100, 100, 0) if complete else (20, None, None))
+    assert before["totals"]["archived_workspace_count"] == 0
+    assert after["totals"] == {**before["totals"], "archived_workspace_count": 1}
+
+
+def test_archived_budget_is_derived_only_before_switch(isolated):
+    from app.repo import manage
+
+    _registry([("mv", "MILLIONVOLT", 1000), ("a", "A", 10)])
+    console.set_alloc_base(100, "2026-08-31", "pm")
+    console.ensure_sub_project("a", "pm")
+    manage.set_planning(_pid_of("a"), status="active", budget_credits=500, budget_period="month")
+    console.set_archived("a", True, "pm")
+    assert console.overview()["allocation"]["allocated"] == 600
+    console.overview(backfill_projects=True)
+    credit.save_settings("a", revision=1, note=None, groups=None, recurring_topup=None)
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT recurring_topup FROM workspace_credit_plan WHERE workspace_id='a'").fetchone()[0] is None
+    assert console.overview()["allocation"]["allocated"] == 100
+    console.link_sub("a", "pm")
+    assert console.overview()["allocation"]["allocated"] == 100
+
+
+def test_relink_preserves_plan_with_only_topup_day(isolated):
+    from app.repo import manage
+
+    _registry([("mv", "MILLIONVOLT", 1000), ("a", "A", 10)])
+    console.overview(backfill_projects=True)
+    credit.save_settings("a", revision=0, note=None, groups=None, topup_day=12)
+    console.set_archived("a", True, "pm")
+    manage.set_planning(_pid_of("a"), status="active", budget_credits=500, budget_period="month")
+    console.link_sub("a", "pm")
+    plan = credit.get_settings("a")["plan"]
+    assert (plan["topup_day"], plan["recurring_topup"]) == (12, None)
 
 
 def test_recurring_charge_count_matches_counting_day_by_day():

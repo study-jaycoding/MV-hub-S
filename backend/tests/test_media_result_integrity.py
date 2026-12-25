@@ -147,6 +147,68 @@ def test_merge_empty_and_all_missing_keep_existing_error(monkeypatch, srcs, expe
     assert raised.value.detail == expected
 
 
+def test_merge_cancel_waits_then_cleans(tmp_path, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    folders = []
+
+    def encode(items, workdir):
+        folders.append(workdir)
+        started.set()
+        assert release.wait(5)
+        (workdir / "last").touch()
+
+    monkeypatch.setattr(library, "_resolve_local_media", AsyncMock(return_value=(tmp_path / "a", False)))
+    monkeypatch.setattr(library, "_merge_clips_sync", encode)
+
+    async def run():
+        task = asyncio.create_task(library.merge_videos(library.MergeReq(srcs=["a"])))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done() and folders[0].exists()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not folders[0].exists()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", [None, OSError, asyncio.CancelledError])
+def test_merge_send_failure_cleans(tmp_path, monkeypatch, failure):
+    def encode(items, workdir):
+        output = workdir / "merged.mp4"
+        output.write_bytes(b"video")
+        return output
+
+    monkeypatch.setattr(library, "_resolve_local_media", AsyncMock(return_value=(tmp_path / "a", False)))
+    monkeypatch.setattr(library, "_merge_clips_sync", encode)
+
+    async def run():
+        response = await library.merge_videos(library.MergeReq(srcs=["a"]))
+        bodies = []
+
+        async def send(message):
+            assert response.path.exists()
+            if message["type"] == "http.response.body":
+                bodies.append(message["body"])
+                if failure:
+                    raise failure()
+
+        transmit = response({"type": "http", "method": "GET", "headers": []}, None, send)
+        if failure:
+            with pytest.raises(failure):
+                await transmit
+        else:
+            await transmit
+        assert bodies == [b"video"]
+        assert not response.path.parent.exists()
+
+    asyncio.run(run())
+
+
 def test_merge_valid_order_and_response_cleanup(tmp_path, png, monkeypatch):
     monkeypatch.setattr(library.thumbs, "MEDIA_DIR", tmp_path)
     for index in (1, 2):

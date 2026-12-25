@@ -14,7 +14,7 @@ import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, co
 import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, parseComfyWorkflow, type ComfyWorkflowGraph } from "../../../lib/comfyWorkflow";
 import { overLimitItems } from "../../../lib/spotlightPromptConfig";
 import { useT } from "../../../lib/i18n";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { LastViewedBadge } from "../LastViewedBadge";
@@ -165,6 +165,7 @@ export function ComfyCard({
     setComfyParam: (cardId: string, key: string, value: string | number | boolean) => void;
     flushPending: () => void;
     runComfy: (cardId: string) => Promise<boolean>;
+    rerunComfy?: (cardId: string) => Promise<void>; // 결과물의 ↻ — 묻고 나서 다시 실행(읽기 전용 카드에는 없다)
     setCardMenu: (cardId: string | null) => void;
     setCardBatch: (cardId: string, n: number) => void;
     onOutPortDown: (e: React.MouseEvent, cardId: string) => void;
@@ -175,6 +176,8 @@ export function ComfyCard({
   // 언어를 바꾼 즉시 상태 문구가 다시 그려지도록 구독한다(번역 자체는 generationDisplay).
   const t = useT();
   const { cards, cardsById, edges, refParents, genData, missingIds } = graph;
+  const tag = hist.onTag;
+  const onTag = useCallback((gen: Generation) => tag?.(gen, card.id), [tag, card.id]);
   const resultCount = shownVariantCount(card, genData, (id) => missingIds.has(id)); // 휴지통 결과는 뺀다(생성 카드 배지와 같은 수)
   // Comfy 노드 — ComfyUI 워크플로우를 얹어 단독 실행. 더블클릭=안쪽 그래프 보기.
   const cfg = card.comfyCfg;
@@ -499,9 +502,9 @@ export function ComfyCard({
                         onPreview={getNodePreview(card.id)}
                         onInfo={hist.onInfo || NOOP}
                         onRegenerate={() => {
-                          void actions.runComfy(card.id);
+                          void actions.rerunComfy?.(card.id);
                         }}
-                        onTag={hist.onTag}
+                        onTag={tag ? onTag : undefined}
                         onOpenComments={hist.onOpenComments}
                       />
                       {card.id === tagEdit.cardId && tagEdit.nodeGenId === repGen.id && tagEdit.enabled && (

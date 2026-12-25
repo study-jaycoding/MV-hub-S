@@ -257,6 +257,16 @@ def _require_model_id(value: Any) -> None:
         raise CLIError("모델 id 형식이 올바르지 않습니다")
 
 
+_REDACTED_FLAGS = ("--prompt", "--dialogue")
+
+
+def _error_args(args: tuple[str, ...]) -> str:
+    return " ".join(
+        "***" if i and args[i - 1] in _REDACTED_FLAGS else arg
+        for i, arg in enumerate(args)
+    )
+
+
 async def _run(*args: str, timeout: float = 60.0) -> str:
     """CLI 를 실행하고 stdout(텍스트)을 반환. 절대경로로 실행."""
     # PATH 검색은 루프 밖에서 한다. 이 단계에는 취소 시 정리할 프로세스·자원이 없다.
@@ -292,13 +302,16 @@ async def _run(*args: str, timeout: float = 60.0) -> str:
             out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError as e:
             await _terminate_cli_process(proc, job)
-            raise CLIError(f"CLI 타임아웃: higgsfield {' '.join(args)}") from e
+            raise CLIError(f"CLI 타임아웃: higgsfield {_error_args(args)}") from e
         except asyncio.CancelledError:
             await _terminate_cli_process(proc, job)
             raise
         if proc.returncode != 0:
-            msg = (err or b"").decode("utf-8", "replace").strip()
-            raise CLIError(f"higgsfield {' '.join(args)} 실패(rc={proc.returncode}): {msg}")
+            msg = (err or b"").decode("utf-8", "replace")
+            values = [value for flag, value in zip(args, args[1:]) if flag in _REDACTED_FLAGS and value]
+            for value in sorted(values, key=len, reverse=True):
+                msg = msg.replace(value, "***")
+            raise CLIError(f"higgsfield {_error_args(args)} 실패(rc={proc.returncode}): {msg.strip()}")
         return (out or b"").decode("utf-8", "replace")
     finally:
         if job is not None:

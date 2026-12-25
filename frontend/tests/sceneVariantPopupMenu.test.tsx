@@ -74,6 +74,13 @@ it("카드 우클릭은 브라우저 메뉴를 막고 앱 메뉴를 연 노드�
   expect(onItemMenu).toHaveBeenLastCalledWith(gens[1], 40, 60, "scene", "card", [gens[1]]);
 });
 
+it("copy_B_popup_regenerate", () => {
+  const input = props(["b"]), onRegenerate = vi.fn();
+  act(() => root.render(<SceneVariantPopup {...input} gen={{ ...input.gen, onRegenerate }} />));
+  act(() => card("b").querySelector<HTMLButtonElement>('button[title="재생성"]')!.click());
+  expect(onRegenerate).toHaveBeenCalledWith(gens[1], { sceneId: "scene", cardId: "card" });
+});
+
 it("결과를 쌓지 않는 카드의 창은 노드 문맥 없이 연다", () => {
   render([], "reference");
   expect(rightClick(card("a")).defaultPrevented).toBe(true);

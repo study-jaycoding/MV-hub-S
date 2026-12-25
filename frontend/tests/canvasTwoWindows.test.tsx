@@ -84,7 +84,7 @@ describe("① 떠 있는 동안 메인 창은 씬에 쓰는 배경 작업을 쉰
     const setGens = vi.fn();
     let links: ReturnType<typeof useCanvasGenerationLinks> | null = null;
     function Probe() {
-      links = useCanvasGenerationLinks({ authReady: true, scenes: listScenes(null), canvasDocument, setGens });
+      links = useCanvasGenerationLinks({ authReady: true, scenes: listScenes(null), canvasDocument, setGens, filtersRef: { current: { tab: "my" } } });
       return null;
     }
     float(popup);

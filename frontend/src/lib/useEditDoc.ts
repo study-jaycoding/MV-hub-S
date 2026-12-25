@@ -145,26 +145,6 @@ export function useEditDoc(key: string | null, flash: (message: string) => void,
     bump();
   }, []);
 
-  // 문서를 연 직후 — 자리를 비운 사이 다른 창이 저장했으면 옛 되돌리기를 비우고, 저장 못 한 편집은 한 번 더 저장해 본다.
-  // 그 편집과 다른 창의 저장이 겹쳤으면 덮지 않고 알리기만 한다.
-  useEffect(() => {
-    const cur = held.current!;
-    if (!cur.key || cur.key !== key || cur.readError || pendingEditRestore(cur.key)) return;
-    if (!cur.checked) {
-      cur.checked = true; // 아래 재시도 저장이 원문을 바꾸므로, 두 번째 실행이 그것을 '다른 창의 저장'으로 보지 않게
-      if (editRawChanged(cur.key, cur.openRaw)) {
-        clearUndo(cur.key); // 옛 되돌리기는 그 저장을 모른다 — 되돌리기가 남의 저장을 덮지 않게
-        bump();
-      }
-      noteEditRaw(cur.key, cur.openRaw);
-    }
-    if (!cur.dirty) return;
-    if (!cur.conflict) return commit(cur.doc, false);
-    if (cur.warned) return;
-    cur.warned = true;
-    flashRef.current(t(CHANGED_ELSEWHERE));
-  }, [key, commit]);
-
   // 다른 창이 저장했는가 — 그 알림(storage 이벤트)이 왔을 때, 그리고 **이 창이 문서를 바꾸기 직전**에 본다. 알림은 늦게 온다(비동기):
   //  그 전에 이 창이 저장하면 이 창의 낡은 문서 전체가 다른 창의 편집을 덮었다(Codex 배포 전 검토 — 바꾸기 직전에 보면 그 틈이 읽고 쓰는
   //  사이로 줄어든다). 이벤트 본문이 아니라 지금 저장소의 값을 읽는다(늦게 온 옛 알림을 받아들이면 그 뒤 이 창이 저장한 것을 되돌린다).
@@ -211,6 +191,30 @@ export function useEditDoc(key: string | null, flash: (message: string) => void,
     bump();
     return true;
   }, []);
+
+  // 문서를 연 직후 — 자리를 비운 사이 다른 창이 저장했으면 옛 되돌리기를 비우고, 저장 못 한 편집은 한 번 더 저장해 본다.
+  // 그 편집과 다른 창의 저장이 겹쳤으면 덮지 않고 알리기만 한다.
+  useEffect(() => {
+    const cur = held.current!;
+    if (!cur.key || cur.key !== key || cur.readError || pendingEditRestore(cur.key)) return;
+    if (!cur.checked) {
+      cur.checked = true; // 아래 재시도 저장이 원문을 바꾸므로, 두 번째 실행이 그것을 '다른 창의 저장'으로 보지 않게
+      if (editRawChanged(cur.key, cur.openRaw)) {
+        clearUndo(cur.key); // 옛 되돌리기는 그 저장을 모른다 — 되돌리기가 남의 저장을 덮지 않게
+        bump();
+      }
+      noteEditRaw(cur.key, cur.openRaw);
+    }
+    if (!cur.dirty) return;
+    if (!cur.conflict) {
+      if (!pull(false)) return commit(cur.doc, false);
+      if (cur.conflict) cur.warned = true; // pull이 새 충돌을 이미 알렸다.
+      return;
+    }
+    if (cur.warned) return;
+    cur.warned = true;
+    flashRef.current(t(CHANGED_ELSEWHERE));
+  }, [key, commit, pull]);
 
   const retryRead = useCallback(() => {
     const cur = held.current!;

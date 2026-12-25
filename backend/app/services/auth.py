@@ -191,7 +191,7 @@ def _decode_verified(token: Optional[str], unavailable=None):
         expected = _sign(payload_b64)
     except AuthSecretUnavailable:
         return unavailable  # 유지보수 중 = 검증 불가(루프를 막고 기다리지 않는다)
-    if not hmac.compare_digest(sig, expected):
+    if not hmac.compare_digest(sig.encode("utf-8", "surrogatepass"), expected.encode()):
         return None
     try:
         data = json.loads(_b64d(payload_b64))

@@ -136,7 +136,7 @@
 | `telemetry_outbox` | content DB | `repo/manage_schema.py` | `repo/manage_telemetry.py` | `repo/manage_schema.py` `repo/manage_telemetry.py` |
 | `tracked_job` | agent_state.db (작업자 PC) | `agent_push.py` | `agent_push.py` | `agent_push.py` |
 | `transfer_protocol` | content / trash DB (B1 transfer) | `services/trash_transfer.py` | `services/trash_transfer.py` | `services/trash_transfer.py` |
-| `trashed` | trash DB (ATTACH) | `repo/trash.py` | `repo/trash.py` `services/trash_transfer.py` | `repo/account_cleanup.py` `repo/scene_keeps.py` `repo/trash.py` `services/trash_transfer.py` |
+| `trashed` | trash DB (ATTACH) | `repo/trash.py` | `repo/trash.py` `services/trash_transfer.py` | `repo/account_cleanup.py` `repo/generations.py` `repo/scene_keeps.py` `repo/trash.py` `services/trash_transfer.py` |
 | `txn_scan` | agent_state.db (작업자 PC) | `agent_push.py` | `agent_push.py` | `agent_push.py` |
 | `worker` | content DB | `backend/schema.sql` | `db_account_dbs.py` `repo/account_cleanup.py` `repo/identity.py` | `repo/_common.py` `repo/assets.py` `repo/facets.py` `repo/share.py` `repo/sources.py` |
 | `worker_backup_delivery_state` | worker_backup_state.db | `services/worker_backup.py` | `services/worker_backup.py` | `services/worker_backup.py` |

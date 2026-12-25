@@ -91,7 +91,7 @@ export interface ConsoleOverview {
   today: string;
   main: { id: string; name: string; balance: number | null; balance_seen_at: string | null; balance_meta?: BalanceMeta; reported: number } | null;
   subs: ConsoleSub[];
-  totals: BalancePartialTotals & { recurring_30d: number; topups_cycle: number; topups_count: number; used_cycle: number; spent_all: number; unused: number };
+  totals: BalancePartialTotals & { recurring_30d: number; topups_cycle: number; topups_count: number; used_cycle: number; spent_all: number; unused: number; archived_workspace_count?: number };
   schedule: { day: string; subs: { id: string; name: string }[]; amount: number; balance_after: number | null }[];
   pending: { id: string; name: string; reported: number; last_seen_at: string | null; archived: boolean }[];
   // 메인은 정해져 있는데 등록부(힉스필드 보고)에서 사라짐 — 메인은 바꿀 수 없으니(Jay 2026-09-30) 지정 선택기 대신 복구 안내. 구서버는 없음.

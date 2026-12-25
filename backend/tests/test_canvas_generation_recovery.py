@@ -211,6 +211,34 @@ class CanvasGenerationRecoveryTests(unittest.TestCase):
         generation = repo.get_generation(link["generation_id"])
         self.assertEqual(generation["status"], "failed")
         self.assertIn("워크스페이스", generation["error"])
+        # 같은 번호로 직접 재확인해도 실패한 placeholder는 재실행하지 않는다(라우터의 미표식 409).
+        with self.assertRaises(CanvasGenerationConflict):
+            self._submit(link)
+        self.assertEqual(repo.claim_pending_requests("artist@example.com", 5), [])
+
+    def test_regenerate_without_lineage_refuses_repair_and_retry(self):
+        from app.usecases.gen_requests import _canvas_command_contract
+
+        link = self._link("missing-parent")
+        workspace = {"scope": "team", "id": "ws-1", "name": "팀"}
+        data = {"prompt": "source", "model": "model", "params": {}}
+        source = repo.create_local_generation(data, "me", creator_uid="artist", workspace=workspace)
+        cmd = GenRequestCommand(
+            kind="regenerate", email="artist@example.com", creator_uid="artist", worker_id="me",
+            source_gen_id=source, workspace=workspace, regenerate=RegenerateIn(), canvas_link=link,
+        )
+        repo.reserve_canvas_gen_request(cmd.email, "artist", link["generation_id"], cmd.kind,
+                                        link, _canvas_command_contract(cmd))
+        # 같은 번호의 생성물은 있지만 원본에서 파생된 결과가 아니다.
+        repo.create_local_generation(data, "me", creator_uid="artist", workspace=workspace,
+                                     generation_id=link["generation_id"])
+        with mock.patch("app.usecases.gen_requests.agent_signals.signal") as signal, mock.patch(
+            "app.usecases.gen_requests.MANAGE_ENABLED", False
+        ):
+            self.assertEqual(repair_canvas_generation_links(cmd.email, "artist", [link]), [])
+            with self.assertRaises(CanvasGenerationConflict):
+                asyncio.run(submit_gen_request(cmd))
+            signal.assert_not_called()
 
     def test_reservation_without_placeholder_is_not_exposed_and_expires(self):
         link = self._link("reservation-only")
@@ -289,6 +317,34 @@ class CanvasGenerationRecoveryTests(unittest.TestCase):
 
         self.assertFalse(repaired)
         self.assertIsNone(repo.get_generation(mismatched["generation_id"]))
+
+    def test_late_regenerate_after_retry_activates_only_one_request(self):
+        source_id = repo.create_local_generation(
+            {"prompt": "source", "model": "model", "params": {}}, "me", creator_uid="artist"
+        )
+        link = self._link("late-regenerate")
+
+        def submit():
+            return asyncio.run(submit_gen_request(GenRequestCommand(
+                kind="regenerate", email="artist@example.com", creator_uid="artist",
+                worker_id="me", source_gen_id=source_id, regenerate=RegenerateIn(prompt="same"),
+                canvas_link=dict(link),
+            )))
+
+        with mock.patch("app.usecases.gen_requests.MANAGE_ENABLED", False), mock.patch(
+            "app.usecases.gen_requests.agent_signals.signal"
+        ) as signal, mock.patch("app.usecases.gen_requests.journal_generation_event"):
+            retried = submit()
+            late_original = submit()
+        self.assertEqual(retried["id"], link["generation_id"])
+        self.assertEqual(late_original["id"], retried["id"])
+        signal.assert_called_once()
+        with db.get_connection() as conn:
+            rows = conn.execute("SELECT gen_id, status FROM gen_request WHERE canvas_attempt_id=?",
+                                (link["attempt_id"],)).fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(retried["id"], "pending")])
+            self.assertEqual(conn.execute("SELECT count(*) FROM history WHERE parent_gen_id=?",
+                                          (source_id,)).fetchone()[0], 1)
 
     def test_regenerate_retry_resumes_same_child_and_preserves_override(self):
         source_id = repo.create_local_generation(
@@ -805,6 +861,27 @@ class CanvasGenerationRecoveryTests(unittest.TestCase):
             link["generation_id"],
         )
 
+    def test_single_user_orphan_without_uid(self):
+        email = "local"
+        for known in (True, False):
+            with self.subTest(known=known), mock.patch("app.usecases.gen_requests.agent_signals.signal") as signal:
+                link = self._link(f"single-{known}")
+                gid = link["generation_id"]
+                if not known:
+                    reservation = repo.reserve_canvas_gen_request(email, "", gid, "create", link, {})
+                repo.create_local_generation({"prompt": "single", "model": "model"}, "me",
+                                             creator_uid=None, generation_id=gid,
+                                             workspace={"scope": "personal"} if known else None)
+                self.assertIsNone(repo.get_generation(gid)["creator_uid"])
+                repair_canvas_generation_links(email, None, [link])
+                if known:
+                    signal.assert_called_once_with(email, "gen-request")
+                    self.assertEqual(repo.claim_pending_requests(email, 1, workspace_capable=True)[0]["gen_id"], gid)
+                else:
+                    signal.assert_not_called()
+                    self.assertEqual(repo.get_generation(gid)["status"], "failed")
+                    self.assertEqual(repo.get_gen_request(reservation["id"])["status"], "failed")
+
     def test_placeholder_only_repair_rejects_other_owner(self):
         link = self._link("foreign-orphan")
         repo.create_local_generation(
@@ -821,6 +898,34 @@ class CanvasGenerationRecoveryTests(unittest.TestCase):
         self.assertEqual(repaired, [])
         signal.assert_not_called()
         self.assertIsNone(repo.get_canvas_generation_link("other@example.com", link["attempt_id"]))
+        self.assertEqual(repo.get_generation(link["generation_id"])["status"], "pending")
+
+    def test_unknown_workspace_repair_preserves_non_orphans(self):
+        email = "artist@example.com"
+        for case in ("running", "job", "ordinary", "mismatch", "reserved", "deleted", "synced"):
+            with self.subTest(case=case), mock.patch("app.usecases.gen_requests.agent_signals.signal") as signal:
+                link = self._link(case)
+                gid = link["generation_id"]
+                if case in ("reserved", "mismatch"):
+                    reservation = repo.reserve_canvas_gen_request(email, "artist", gid, "create", link, {})
+                    if case == "mismatch":
+                        link["card_id"] = "another"
+                repo.create_local_generation({"prompt": "test"}, "me", creator_uid="artist", generation_id=gid)
+                if case == "ordinary":
+                    repo.create_gen_request(email, "artist", gid, "create", repo.gen_recipe(gid))
+                status = "running" if case == "running" else "pending"
+                with db.get_connection() as conn:
+                    conn.execute("UPDATE generation SET status=?, job_id=?, deleted_at=?, origin=? WHERE id=?",
+                                 (status, "paid" if case == "job" else None, "2026-01-01" if case == "deleted" else None,
+                                  "synced" if case == "synced" else "local", gid))
+                repair_canvas_generation_links(email, "artist", [link])
+                signal.assert_not_called()
+                with db.get_connection() as conn:
+                    actual = conn.execute("SELECT status FROM generation WHERE id=?", (gid,)).fetchone()[0]
+                self.assertEqual(actual, "failed" if case == "reserved" else status)
+                if case in ("reserved", "mismatch"):
+                    self.assertEqual(repo.get_gen_request(reservation["id"])["status"],
+                                     "failed" if case == "reserved" else "preparing")
 
 
 if __name__ == "__main__":

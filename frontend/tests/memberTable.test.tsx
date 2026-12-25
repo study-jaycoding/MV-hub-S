@@ -12,7 +12,7 @@ import { HttpError } from "../src/lib/http";
 import { editedBaseline, mainMembers, fillReorder, groupAssignBody, groupColorBody, groupDeleteBody, groupEditBody, groupTermsBody, mainPeople, memberQuotaBody, type MemberTableData, type MemberTableRow } from "../src/lib/memberTable";
 import { recurringEditBody } from "../src/lib/workspaceConsole";
 import { manageConnection, setManageConnection } from "../src/lib/useManageCaps";
-import { unloadHeld, unsavedPlaces } from "../src/lib/unloadGuard";
+import { confirmLeaveCredits, creditsUnsaved, unloadHeld, unsavedPlaces } from "../src/lib/unloadGuard";
 import { creditAccessors } from "../src/lib/memberTable";
 import { unknownUsageLabel, usagePeriodText, usageBasisText } from "../src/lib/creditUsage";
 
@@ -792,6 +792,30 @@ it("프로젝트 설정은 적용 단추 없이 칸마다 저장한다 — 날�
   expect(saveButton()).toBeNull();
 });
 
+it.each(["success", "failure", "edited", "timeout"])("successful_planning_blur_does_not_prompt — %s", async (outcome) => {
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));
+  let finish!: () => void;
+  mocks.setPlanning.mockImplementationOnce(async (_id, body) => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    if (outcome === "failure") throw new Error("offline");
+    return { ...body, revision: 1 };
+  });
+  await mount();
+  await openSheet("프로젝트");
+  const note = host.querySelector<HTMLInputElement>('[aria-label="본편 메모"]')!;
+  await typeInput(note, "저장할 메모");
+  await blurInput(note);
+  const ask = vi.fn(async () => false);
+  const leave = confirmLeaveCredits(ask);
+  expect(creditsUnsaved()).toBe(true);
+  expect(ask).not.toHaveBeenCalled();
+  if (outcome === "edited") await typeInput(note, "추가 메모");
+  if (outcome !== "timeout") await act(async () => finish());
+  expect(await leave).toBe(outcome === "success");
+  expect(ask).toHaveBeenCalledTimes(outcome === "success" ? 0 : 1);
+  if (outcome === "timeout") await act(async () => finish());
+});
+
 // 57회차(Codex) — 아직 저장하지 못한 프로젝트 설정 칸(치는 중 · 틀린 조합으로 보류 · 저장 실패)은 이 표의 메모리에만 있다.
 //  그동안 창을 닫거나 새로고침하면 브라우저가 묻는다(작업표 설명 칸과 같게 — 56회차).
 it("저장하지 못한 프로젝트 설정 칸이 있는 동안만 나갈 때 묻는다", async () => {
@@ -814,6 +838,9 @@ it("저장하지 못한 프로젝트 설정 칸이 있는 동안만 나갈 때 �
   await typeInput(q("종료일"), "2026-09-01"); // 틀린 조합 — 저장하지 않고 보류
   await settle();
   expect(unloadHeld()).toBe(true);
+  const ask = vi.fn(async () => false);
+  expect(await confirmLeaveCredits(ask)).toBe(false);
+  expect(ask).toHaveBeenCalledWith(expect.stringContaining("프로젝트"), expect.anything());
   await typeInput(q("종료일"), "2026-11-20");
   await settle();
   expect(unloadHeld()).toBe(false);
@@ -2193,6 +2220,23 @@ it("저장 뒤 첫 조회가 늦어도, 나중에 떠난 조회가 끝나면 역
   await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
   expect(chip("PM")!.getAttribute("aria-pressed")).toBe("true");
   expect(chip("Supervisor")!.disabled).toBe(false);
+});
+
+it("메인 합본은 못 읽은 서브와 옮긴 프로젝트, 서브마다 작성자가 다른 새 계정을 구분한다", () => {
+  const main = row("a@x", { projects: { hidden: ["creator"], outside: ["creator"] } });
+  const old = row("b@x", { uid: "old", projects: { p1: ["creator"] } });
+  const current = row("b@x", { uid: "new", is_available: false, projects: { p1: ["manager"] } });
+  const a = { id: "A", table: subTable("A", "A", 1, [old]), error: "" };
+  const b = { id: "B", table: subTable("B", "B", 1, [current]), error: "" };
+  const projects = [{ id: "p1", workspace_id: "B" }, { id: "hidden", workspace_id: "C" }, { id: "outside", workspace_id: "main" }];
+  const entry = { group: undefined, quota: null, boost: 0, remaining: null, unlimited: false };
+  expect(mainMembers([main], projects, [b, { id: "C", table: null, error: "offline" }, a])).toStrictEqual([
+    { row: { ...main, projects: { outside: ["creator"] } }, entries: [], places: ["C", "main"], unread: ["C"], groupCount: null, available: null },
+    { row: { ...current, uid: null, project_editable: false }, entries: [
+      { ...entry, sub: b, row: current, used: current.usage },
+      { ...entry, sub: a, row: old, used: old.usage },
+    ], places: ["B", "A"], unread: [], groupCount: null, available: false },
+  ]);
 });
 
 it("메인에 없는 계정에는, 못 읽은 서브 때문에 하나로 보이는 작성자로 다른 계정의 참여를 옮기지 않는다", () => {

@@ -86,6 +86,7 @@ export const STORAGE_KEYS = {
   tabFolderShown: "mvhub.tabFolderShown",
   closedTabs: "mvhub.closedTabs", // 탭 줄에서 닫은 캔버스 id(지우지 않음 — 목록 화면에서 열면 다시 탭으로, Jay 12-02)
   tabCloseNoAsk: "mvhub.tabCloseNoAsk", // 캔버스 닫기 확인 창 '다음부터 묻지 않기'
+  generationPending: "mvhub.generationPending", // 재생성·부분 수정 {요청 해시: UUID}
   upscalePending: "mvhub.upscalePending", // 답을 못 받은 업스케일의 요청 번호 {계정·서버·공간·몸통: 번호}. `ch.` 로 시작하지 않는다(계정 전환 정리)
   shortcuts: "ch.shortcuts",
   stateGlow: "ch.lib.stateGlow", // 내가 방금 공유·보류·최종으로 바꾼 카드(계정별 맵) — 선택 전까지 상태색 빛

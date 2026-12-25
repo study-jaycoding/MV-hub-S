@@ -26,7 +26,9 @@ function candidateName(candidate: MemberCandidate): string {
 export function ProjectMembersPanel({
   project,
   projectMembers,
+  projectMembersFailed,
   candidates,
+  candidatesFailed,
   systemUids,
   onClose,
   busy = false,
@@ -36,7 +38,9 @@ export function ProjectMembersPanel({
 }: {
   project: Project;
   projectMembers: ProjectMember[] | undefined;
+  projectMembersFailed: boolean;
   candidates: MemberCandidate[] | undefined;
+  candidatesFailed: boolean;
   systemUids: Set<string>;
   onClose: () => void;
   // 멤버를 바꾸는 요청(역할·제거·추가)이 나가 있다 — 응답이 올 때까지 바꾸는 단추를 잠근다(ProjectManagerPanel 의 주석)
@@ -141,8 +145,10 @@ export function ProjectMembersPanel({
       </button>
 
       <div className="project-member-list">
-        {projectMembers === undefined && <div className="admin-empty">멤버 불러오는 중</div>}
-        {projectMembers !== undefined && visibleProjectMembers.length === 0 && (
+        {(projectMembersFailed || projectMembers === undefined) && (
+          <div className="admin-empty">{projectMembersFailed ? "멤버 조회 실패" : "멤버 불러오는 중"}</div>
+        )}
+        {!projectMembersFailed && projectMembers !== undefined && visibleProjectMembers.length === 0 && (
           <div className="project-member-empty">아직 프로젝트 멤버가 없습니다.</div>
         )}
         {visibleProjectMembers.map((member) => {
@@ -208,8 +214,10 @@ export function ProjectMembersPanel({
               />
             </label>
             <div className="project-member-candidate-list">
-              {availableMembers === undefined && <div className="admin-empty">멤버 불러오는 중</div>}
-              {availableMembers?.length === 0 && (
+              {(candidatesFailed || availableMembers === undefined) && (
+                <div className="admin-empty">{candidatesFailed ? "멤버 조회 실패" : "멤버 불러오는 중"}</div>
+              )}
+              {!candidatesFailed && availableMembers?.length === 0 && (
                 <div className="admin-empty">{query ? "검색 결과가 없습니다." : "추가할 멤버가 없습니다."}</div>
               )}
               {availableMembers?.map((candidate) => {

@@ -21,6 +21,14 @@ CLIENT_HEADERS = {"X-MVHub-MCP": "1", "X-MVHub-MCP-Secret": SECRET}
 APP_HEADERS = {"X-MVHub-Tab": TAB}
 
 
+def test_non_ascii_external_secrets_are_rejected():
+    broker = McpBroker()
+    broker.connect(SECRET, "client")
+    with pytest.raises(BrokerError) as exc:
+        broker.pair("１２３４５６", "binding", TAB)
+    assert exc.value.status == 403
+
+
 def plan_input():
     return {
         "title": "테스트 컷", "context_id": str(uuid4()), "scene_id": "scene1", "scene_hash": "hash",

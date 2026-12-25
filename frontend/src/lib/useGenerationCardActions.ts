@@ -1,13 +1,13 @@
 import { useScopedConfirm } from "./useScopedConfirm";
 import { captureSubmissionScope } from "../app/operationContext";
-import { prepareRegenerateSubmission } from "../features/generation/api";
-import { runSubmission } from "../features/generation/api";
+import { prepareRegenerateSubmission, runSubmission } from "../features/generation/api";
+import { forgetRequestKey, isReusedKeyConflict, libraryRequestKey, pendingRequestKey, reusedKeyNotice } from "./pendingGenerationRequest";
 import type { SubmissionContext, SubmissionDestination } from "../shared/contracts/generation";
 import { useRef } from "react";
 import { t } from "./i18n";
 import { api } from "../api";
 import { APP_EVENTS, dispatchAppEvent } from "./appEvents";
-import { errorDetail, HttpError, surelyNotRun } from "./http";
+import { errorDetail, HttpError } from "./http";
 import { postLibraryChanged } from "./libraryBroadcast";
 import { modelBlockMessage } from "./modelPolicy";
 import { audioModelBlocked } from "./spotlightPromptConfig";
@@ -37,6 +37,9 @@ interface UseGenerationCardActionsArgs {
   workspace: WorkspaceContext;
 }
 
+// 같은 태그 집합은 순서가 달라도 같은 요청이다. 캔버스는 이 본문으로 자리를 찾고 그대로 제출한다.
+export const regenerateBody = (g: Generation, tags: Set<string>) => ({ prompt: g.prompt, auto_tags: [...tags].sort() });
+
 export function useGenerationCardActions({
   recoveryTarget,
   armedAutoTags,
@@ -60,16 +63,25 @@ export function useGenerationCardActions({
     g: Generation,
     canvasLink?: CanvasGenerationLink,
     onDefinitiveReject?: () => void,
-    submission?: { scope: Pick<SubmissionContext, "operation" | "isCurrent">; destination?: SubmissionDestination },
+    submission?: {
+      scope: Pick<SubmissionContext, "operation" | "isCurrent">;
+      destination?: SubmissionDestination;
+      body?: ReturnType<typeof regenerateBody>;
+      onUnknown?: () => void;
+      onRestoreConflict?: (error: unknown) => void;
+      rechecking?: boolean;
+    },
   ): Promise<Generation | null> => {
     if (g.execution_phase === "recovery_required") {
+      onDefinitiveReject?.();
       const issue = generationIssueFor(g.status, g.error, g.execution_phase);
       const recoveryHint = t("외부 제출 여부를 먼저 확인해야 합니다. 생성 정보에서 제출 확인을 진행하세요.");
       flash(issue ? `${issue.title} — ${issue.action}\n${recoveryHint}` : recoveryHint);
       return null;
     }
     if (!isGenerationWorkspaceReady(workspace)) {
-      flash("워크스페이스 정보를 확인하는 중입니다. 잠시 후 다시 시도하세요.");
+      onDefinitiveReject?.();
+      flash(t("워크스페이스 정보를 확인하는 중입니다. 잠시 후 다시 시도하세요."));
       return null;
     }
     // 그룹 사용 모델 — 재생성은 원본 모델(g.model)로 나가므로 제출 전에 막는다(서버 미전송, pending 없음).
@@ -81,47 +93,65 @@ export function useGenerationCardActions({
     }
     if (regenInFlightRef.current.has(g.id)) {
       onDefinitiveReject?.(); // 나가지 않은 것이 확실하다 — 캔버스가 이 누름에 만든 pending 연결을 버린다
-      flash("재생성 처리 중입니다 — 완료 후 다시 누르세요.");
+      flash(t("재생성 처리 중입니다 — 완료 후 다시 누르세요."));
       return null;
     }
     const operationWorkspace = { ...workspace };
     const operationScope = submission?.scope ?? captureSubmissionScope(operationWorkspace);
+    const body = submission?.body ?? regenerateBody(g, armedAutoTags);
+    const key = canvasLink ? undefined : libraryRequestKey(operationScope.operation!, operationWorkspace, "regenerate", g.id, body);
+    const request = key ? pendingRequestKey(key) : undefined;
     regenInFlightRef.current.add(g.id);
+    let result;
     try {
-      let ng: Generation;
-      let attachmentPending = false;
-      try {
-        // API 경계에서 구버전 PromptPart[] 문자열은 읽을 수 있는 prompt로 복원돼 있다. prompt를 명시해
-        // 보내야 백엔드가 DB에 남은 옛 JSON 원문으로 다시 생성하지 않는다(정상 생성은 같은 값이라 무해).
-        const prepared = prepareRegenerateSubmission(
-          g.id,
-          {
-            prompt: g.prompt,
-            auto_tags: [...armedAutoTags],
-          },
-          operationWorkspace,
-          canvasLink,
-          operationScope,
-        );
-        const result = await runSubmission(prepared, submission?.destination);
-        if (!result.generation) throw result.error ?? new Error(result.outcome.kind === "prepare_failed" ? "재생성 위치를 확인하지 못해 제출을 중단했습니다." : "생성 요청 실패");
-        ng = result.generation;
-        if (!operationScope.isCurrent!()) return ng;
-        attachmentPending = result.outcome.kind === "accepted_local_pending";
-      } finally {
-        regenInFlightRef.current.delete(g.id); // 목록 갱신(reload)까지 잡고 있지 않는다
+      const prepared = prepareRegenerateSubmission(g.id, body, operationWorkspace, canvasLink, operationScope, request?.id);
+      result = await runSubmission(prepared, submission?.destination);
+    } finally {
+      regenInFlightRef.current.delete(g.id); // 목록 갱신까지 잡고 있지 않는다
+    }
+    if (!result.generation) {
+      if (result.outcome.kind === "acceptance_unknown") submission?.onUnknown?.();
+      const rechecking = request?.reused ?? submission?.rechecking ?? false;
+      if (result.outcome.kind === "acceptance_unknown" || rechecking) {
+        if (!operationScope.isCurrent!()) return null;
+        const conflict = isReusedKeyConflict(rechecking, result);
+        if (conflict && submission?.onRestoreConflict) {
+          submission.onRestoreConflict(result.error);
+          return null;
+        }
+        if (conflict && key && request) {
+          flash(reusedKeyNotice(result.error));
+          forgetRequestKey(key, request.id);
+          return null;
+        }
+        const reason = result.error && (result.outcome.kind === "rejected" || conflict) ? errorDetail(result.error) : "";
+        const message = canvasLink
+          ? t("접수됐는지 확인하지 못했습니다 — 잠시 뒤 자동으로 확인합니다. 바로 확인하려면 결과 창에서 원본을 다시 누르세요.")
+          : request?.reused ? t("앞서 보낸 요청이 접수됐는지 확인하지 못했습니다 — 라이브러리에서 기존 요청을 먼저 확인해 주세요.")
+          : t("재생성 요청이 접수됐는지 확인하지 못했습니다 — 다시 누르면 같은 요청으로 확인합니다.");
+        flash(message + (reason ? " " + reason : ""));
+        return null;
       }
-      if (!operationScope.isCurrent!()) return ng;
-      flash(attachmentPending ? t("생성 요청은 접수됐습니다. 화면 반영 실패 — 재시작 시 자동 복구") : "재생성 잡을 큐에 등록했습니다.");
-      await reload();
-      if (operationScope.isCurrent!()) { bumpBoard(); postLibraryChanged(); }
-      return ng;
-    } catch (e) {
-      if (!operationScope.isCurrent!()) return null;
-      if (surelyNotRun(e)) onDefinitiveReject?.(); // 멈춤(다른 탭 로그아웃)으로 못 보낸 것도 — 대기 표식이 남지 않게(Codex 62회차)
-      flash("재생성 실패: " + String(e));
+      if (key && request) forgetRequestKey(key, request.id);
+      onDefinitiveReject?.();
+      if (operationScope.isCurrent!()) flash(result.error
+        ? t("재생성 실패") + " — " + String(result.error)
+        : t("재생성 위치를 확인하지 못해 제출을 중단했습니다."));
       return null;
     }
+    if (key && request) forgetRequestKey(key, request.id);
+    if (!operationScope.isCurrent!()) return result.generation;
+    flash(result.outcome.kind === "accepted_local_pending"
+      ? t("생성 요청은 접수됐습니다. 화면 반영 실패 — 재시작 시 자동 복구")
+      : request?.reused ? t("앞서 보낸 요청으로 확인했습니다. 한 장 더 만들려면 다시 누르세요.")
+      : t("재생성 잡을 큐에 등록했습니다."));
+    try {
+      await reload();
+      if (operationScope.isCurrent!()) { bumpBoard(); postLibraryChanged(); }
+    } catch {
+      if (operationScope.isCurrent!()) flash(t("재생성 요청은 접수됐지만 목록을 갱신하지 못했습니다. 목록을 새로 고쳐 주세요."));
+    }
+    return result.generation;
   };
 
   const onRecoveryRequeue = async (g: Generation): Promise<boolean> => {
@@ -277,7 +307,7 @@ export function useGenerationCardActions({
   //  예전 '가져오기'는 대기 행만 만들고 요청을 안 넣어 힉스필드로 나가지 않았다(Jay 2026-10-16).
   const onImport = async (g: Generation) => {
     if (importInFlightRef.current.has(g.id)) {
-      flash("재생성 처리 중입니다 — 완료 후 다시 누르세요.");
+      flash(t("재생성 처리 중입니다 — 완료 후 다시 누르세요."));
       return;
     }
     const operationScope = captureSubmissionScope(workspace);
@@ -287,7 +317,7 @@ export function useGenerationCardActions({
       try {
         source = await api.regenSource(g.id);
       } catch (e) {
-        if (operationScope.isCurrent!()) flash("재생성 실패: " + String(e));
+        if (operationScope.isCurrent!()) flash(t("재생성할 원본을 가져오지 못했습니다.") + " " + String(e));
         return;
       }
       if (!operationScope.isCurrent!()) return;
@@ -313,6 +343,7 @@ export function useGenerationCardActions({
     onImport,
     onRecoveryRequeue,
     onRegenerate,
+    isRegenerating: (id: string) => regenInFlightRef.current.has(id) || importInFlightRef.current.has(id),
     onSetSource,
     onUnfinalize,
     onUnpublish,

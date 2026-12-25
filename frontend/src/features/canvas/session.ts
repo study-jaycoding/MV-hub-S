@@ -23,7 +23,7 @@ export type CanvasCommand =
   | { type: "ackComfy"; receipt: ComfyApplicationReceipt; canWrite: () => boolean }
   | { type: "submitComfy"; attemptId: string; canWrite: () => boolean }
   | { type: "discardUnsubmittedComfy"; attempt: ComfyCanvasRun; canWrite: () => boolean }
-  | { type: "reserveGeneration"; links: CanvasGenerationLink[]; createdAt: number }
+  | { type: "reserveGeneration"; links: CanvasGenerationLink[]; createdAt: number; refreshOnly?: boolean }
   | { type: "settleGeneration" | "discardGeneration"; cardId: string; generationId: string }
   | { type: "reconcileGenerations"; links: ResolvedCanvasGenerationLink[]; now: number }
   | { type: "insertPlanCards"; cards: SceneCard[]; edges: SceneEdge[]; expected: Scene }
@@ -125,6 +125,18 @@ export function changeCanvas(scene: Scene, command: CanvasCommand): Scene | null
       && scene.camera.x === command.camera.x && scene.camera.y === command.camera.y ? scene : { ...scene, camera: command.camera };
     case "reserveGeneration":
       if (command.links.some(link => link.scene_id !== scene.id)) return null;
+      if (command.refreshOnly) {
+        // 재확인은 기존 자리만 연장한다. 정산·삭제된 자리를 되살리거나 대표 결과를 바꾸지 않는다.
+        if (command.links.length !== 1) return null;
+        const [link] = command.links;
+        const card = cards.find(c => c.id === link.card_id && c.kind === "generation");
+        const attempts = card?.pendingGenerationAttempts;
+        const match = attempts?.find(a => a.attemptId === link.attempt_id && a.generationId === link.generation_id);
+        if (!attempts || !match) return null;
+        const pendingGenerationAttempts = attempts.map(a => a === match ? { ...a, createdAt: command.createdAt } : a);
+        cards = cards.map(c => c === card ? { ...c, pendingGenerationAttempts } : c);
+        break;
+      }
       cards = prepareCanvasGenerationLinks(cards, command.links, command.createdAt).cards;
       break;
     case "settleGeneration":

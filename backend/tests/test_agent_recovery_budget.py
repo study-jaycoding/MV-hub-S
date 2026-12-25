@@ -41,7 +41,7 @@ def test_kling_fresh_probe_missing_draft_flag_is_unreachable():
          patch.object(agent, "_report_recovery_probe", return_value={"outcome": "unreachable"}) as report, \
          patch.object(agent, "_anchor") as anchor:
         agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]}))
-    report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None)
+    report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None, submission_token=None)
     anchor.assert_not_called()
 
 
@@ -63,7 +63,7 @@ def test_kling_finish_inherited_inputs_block_requeue(prompt, result):
          patch.object(agent, "_report_recovery_probe", return_value={"outcome": "unreachable"}) as report, \
          patch.object(agent, "_anchor") as anchor:
         agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]}))
-    report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None)
+    report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None, submission_token=None)
     anchor.assert_not_called()
     assert agent._matches_submission_fingerprint(request, job) is None
     for change in ({"draft_job_id": "other"}, {"resolution": "4k"}):
@@ -87,7 +87,7 @@ def test_kling_incomplete_probe_reports_unreachable_even_with_exact_candidate():
              patch.object(agent, "_report_recovery_probe", return_value={"outcome": "unreachable"}) as report, \
              patch.object(agent, "_anchor") as anchor:
             agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]}))
-        report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None)
+        report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None, submission_token=None)
         anchor.assert_not_called()
 
 
@@ -109,7 +109,7 @@ def test_kling_finish_missing_identity_with_other_inputs_is_unreachable(result):
          patch.object(agent, "_report_recovery_probe", return_value={"outcome": "unreachable"}) as report, \
          patch.object(agent, "_anchor") as anchor:
         agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]}))
-    report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None)
+    report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None, submission_token=None)
     anchor.assert_not_called()
     # 식별값 충돌은 그대로 False
     other = {**job, "params": {**job["params"], "draft_job_id": "other"}}
@@ -191,7 +191,7 @@ class RecoveryProbeHarness:
         self.clock.advance(self.match_seconds)
         return job.get("id") == request.get("want")
 
-    def _report(self, server, token, rid, outcome, count, job_id):
+    def _report(self, server, token, rid, outcome, count, job_id, *, submission_token):
         started = self.clock.now
         self.clock.advance(self.report_seconds)
         self.reports.append((rid, outcome, started))
@@ -199,7 +199,8 @@ class RecoveryProbeHarness:
             return None
         return {"outcome": outcome, "candidate_count": count, "job_id": job_id}
 
-    def _anchor(self, server, token, rid, job_id, verifying=False):
+    def _anchor(self, server, token, rid, job_id, verifying=False, *, from_probe, submission_token):
+        assert from_probe
         started = self.clock.now
         self.clock.advance(self.anchor_seconds)
         self.anchors.append((rid, str(job_id), started))

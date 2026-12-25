@@ -1241,8 +1241,9 @@ class TimelineRouteTests(unittest.IsolatedAsyncioTestCase):
             timeline=timeline if timeline is not None else plan([clip("g1", 1, 0, 120)], tracks=1),
         )
 
-    async def call(self, body, *, built=None, events=None, save_error_after_build=None, save_error_before_build=None, prepare_error=None):
+    async def call(self, body, *, built=None, events=None, save_error_after_build=None, prepare_error=None):
         manifest = {"transfer_id": "t-1", "project_id": "p1", "items": [], "total": 1}
+        manifest["resolve_target"] = {"project_id": "resolve-1", "project_name": "EP01_EDIT"}
         built = built or {"import": {"status": "complete"}, "timeline": {"status": "complete", "timeline_name": "뻘뻘뻘_e035"}}
         events = events if events is not None else []
 
@@ -1262,8 +1263,6 @@ class TimelineRouteTests(unittest.IsolatedAsyncioTestCase):
             events.append("save:" + ("timeline" if "timeline" in manifest_arg else "plain"))
             if save_error_after_build is not None and "worker" in events:
                 raise save_error_after_build
-            if save_error_before_build is not None and "worker" not in events:
-                raise save_error_before_build
 
         with (
             mock.patch.object(resolve_integration.repo, "get_generations_batch", return_value={"g1": self.GENERATION}),
@@ -1287,11 +1286,10 @@ class TimelineRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["transfer"]["resolve_import"], {"status": "complete"})
         self.assertEqual(response["transfer"]["resolve_target"], {"project_id": "resolve-1", "project_name": "EP01_EDIT"})
         self.assertNotIn("timeline", response["transfer"])  # manifest 는 보통의 원본 전송으로 남는다
-        transfer.assert_awaited_once_with("p1", [self.GENERATION])
+        transfer.assert_awaited_once_with("p1", [self.GENERATION], resolve_target=response["transfer"]["resolve_target"])
         manifest_arg, plan_arg = worker.call_args.args
         self.assertEqual((plan_arg["format"], plan_arg["clips"][0]["gen_id"]), ("mvhub.edit-timeline", "g1"))
-        # 대상 프로젝트를 먼저 적고 → 선택 감시를 멈춘 채 자식을 돌리고 → 결과를 적는다
-        self.assertEqual(events, ["save:plain", "suspend+", "worker", "suspend-", "save:plain"])
+        self.assertEqual(events, ["suspend+", "worker", "suspend-", "save:plain"])
 
     async def test_a_record_save_failure_after_the_build_is_not_a_400(self):
         # Resolve 가 이미 바뀐 뒤다 — 400 으로 올리면 화면은 '시작 전에 거절됐다(만든 것이 없다)'로 읽고 다시 눌러 둘이 된다(Codex 코드 리뷰)
@@ -1303,10 +1301,10 @@ class TimelineRouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_record_write_failure_before_resolve_is_touched_is_a_400(self):
         # 81회차 P2b 2-a — 원본 준비·대상 기록의 NAS 쓰기 실패는 시작 전 거절(4xx)이다. 500 이면 화면이 '만들어졌을 수 있습니다'로 읽었다.
-        for kwargs in ({"prepare_error": OSError(5, "Input/output error")}, {"save_error_before_build": OSError(28, "No space left on device")}):
+        for error in (OSError(5, "Input/output error"), OSError(28, "No space left on device")):
             events: list[str] = []
             with self.assertRaises(HTTPException) as raised:
-                await self.call(self.body(), events=events, **kwargs)
+                await self.call(self.body(), events=events, prepare_error=error)
             self.assertEqual(raised.exception.status_code, 400)
             self.assertIn("이미 복사한 파일은 건너뜁니다", raised.exception.detail)
             self.assertNotIn("worker", events)

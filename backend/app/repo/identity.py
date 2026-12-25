@@ -14,7 +14,7 @@ from typing import Any, Literal, Optional
 from ..config import DEFAULT_WORKER_ID, DEFAULT_WORKER_NAME
 from ..db import get_connection, _native_setting_trace, _native_setting_span, _flush_native_setting_trace
 from ..emailnorm import norm_email
-from ._common import _UID_RE, _email_localpart
+from ._common import _UID_RE, _email_localpart, _workspace_filter_clause
 from ._visibility import team_generation_visibility_clause
 from .console_guard import STATUSES
 from .last_admin import last_admin_guard
@@ -165,15 +165,9 @@ def list_creators(
                 "(g.project_id IS NULL OR g.project_id NOT IN "
                 "(SELECT id FROM project WHERE archived = 1))"
             )
-        picked = list(dict.fromkeys(
-            w.strip() for w in (workspace_ids or []) if isinstance(w, str) and w.strip()
-        ))
-        if picked:
-            where.append(f"(g.workspace_scope = 'team' AND g.workspace_id IN ({','.join('?' for _ in picked)}))")
-            args.extend(picked)
-        if workspace_scope is not None:
-            where.append("g.workspace_scope = ?")
-            args.append(workspace_scope)
+        workspace_where, workspace_args = _workspace_filter_clause(workspace_ids, workspace_scope)
+        where.extend(workspace_where)
+        args.extend(workspace_args)
         if folder_path:
             # 카드 목록과 동일: 자신+하위 폴더만, LIKE 메타문자는 폴더 이름으로 취급한다.
             escaped = folder_path.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -211,15 +205,9 @@ def list_creators(
                 "(g.project_id IS NULL OR g.project_id NOT IN "
                 "(SELECT id FROM project WHERE archived = 1))"
             )
-        picked = list(dict.fromkeys(
-            w.strip() for w in (workspace_ids or []) if isinstance(w, str) and w.strip()
-        ))
-        if picked:
-            where.append(f"(g.workspace_scope = 'team' AND g.workspace_id IN ({','.join('?' for _ in picked)}))")
-            args.extend(picked)
-        if workspace_scope is not None:
-            where.append("g.workspace_scope = ?")
-            args.append(workspace_scope)
+        workspace_where, workspace_args = _workspace_filter_clause(workspace_ids, workspace_scope)
+        where.extend(workspace_where)
+        args.extend(workspace_args)
         with get_connection() as conn:
             rows = conn.execute(
                 "SELECT g.creator_uid uid, COUNT(*) cnt FROM generation g "
@@ -1553,6 +1541,16 @@ def set_setting(key: str, value: Optional[str]) -> None:
             "INSERT INTO app_setting(key, value) VALUES(?,?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (key, value),
+        )
+
+
+def set_settings_atomic(values: dict[str, Optional[str]]) -> None:
+    with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany(
+            "INSERT INTO app_setting(key, value) VALUES(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            values.items(),
         )
 
 

@@ -64,7 +64,7 @@ class McpBroker:
 
     def pair(self, code: str, binding: str, tab: str, *, allow_execution: bool = False) -> dict:
         c = self.client
-        if not c or not self._live() or not hmac.compare_digest(c["code"], code):
+        if not c or not self._live() or not hmac.compare_digest(c["code"].encode(), code.encode("utf-8", "surrogatepass")):
             raise BrokerError(403, "연결 코드가 틀렸거나 만료되었습니다.")
         if c.get("binding") and (c["binding"] != binding or c["tab"] != digest(tab)):
             raise BrokerError(409, "다른 앱 탭에 연결되어 있습니다.")

@@ -300,12 +300,12 @@ class ResolveProjectOpenWorkerTests(unittest.TestCase):
 
     # ── 이름 없는 빈 새 프로젝트(2026-09-22: SaveProject 가 이름 묻는 창을 띄우고 열기가 멈췄다) ──
 
-    def _open_with(self, manager):
+    def _open_with(self, manager, folders=()):
         resolve = mock.Mock()
         resolve.GetProjectManager.return_value = manager
         with mock.patch.object(resolve_project_open_worker, "_connect_resolve", return_value=resolve):
             return resolve_project_open_worker.open_project(
-                {"library_name": "MVHub - 뻘뻘뻘", "project_name": "Target"}
+                {"library_name": "MVHub - 뻘뻘뻘", "project_name": "Target", "folder_parts": folders}
             )
 
     def _nothing_changed(self, manager):
@@ -313,6 +313,34 @@ class ResolveProjectOpenWorkerTests(unittest.TestCase):
         self.assertEqual(manager.closed, [])
         self.assertIsNone(manager.selected_database)
         self.assertEqual(manager.loaded, "")
+
+    def test_switch_failure_reports_previous_project(self):
+        for method, value, code in (
+            ("SetCurrentDatabase", False, "database_switch_failed"),
+            ("SetCurrentDatabase", RuntimeError("switch"), "open_failed"),
+            ("GotoRootFolder", False, "root_failed"),
+            ("OpenFolder", False, "folder_open_failed"),
+            ("GetProjectListInCurrentFolder", [], "project_missing"),
+            ("LoadProject", None, "load_failed"),
+            ("LoadProject", RuntimeError("load"), "open_failed"),
+        ):
+            manager = _FakeProjectManager()
+            with self.subTest(method=method, value=value), mock.patch.object(manager, method, side_effect=[value]):
+                result = self._open_with(manager, ["folder"])
+                self.assertEqual(result["error_code"], code)
+                action = "저장했지만 닫혔는지는 확인할 수 없습니다." if method == "SetCurrentDatabase" else "저장하고 닫았습니다."
+                self.assertTrue(result["error"].startswith(f"‘Current’ 프로젝트를 {action}"), result)
+                self.assertEqual(manager.saved, 1)
+
+    def test_switch_notice_only_for_saved_project_in_another_library(self):
+        for project, same in ((None, False), (_FakeProject("Untitled Project"), False), (_FakeProject("Current"), True)):
+            manager = _FakeProjectManager()
+            manager.current_project = project
+            if same:
+                manager.current_database = manager.databases[1]
+            with mock.patch.object(manager, "LoadProject", return_value=None):
+                result = self._open_with(manager)
+            self.assertEqual(result["error"], "Resolve 프로젝트를 열지 못했습니다.")
 
     def test_untitled_empty_project_opens_without_asking_saving_or_closing(self):
         # Jay 2026-09-22 — 묻지 않는다(실제 Resolve 로 확인: 저장 창 없이 5.3초에 전환). SaveProject 를 부르면

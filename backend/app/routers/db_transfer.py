@@ -41,7 +41,7 @@ from ..services.db_scrub import SESSION_KEYS as _SESSION_KEYS
 from ..services.db_scrub import strip_transfer_secrets as _strip_session
 from ..services.db_scrub import scrub_slack_connection, scrub_hf_org_usage_connection, scrub_hf_balance_connection, _compact_scrubbed_copy
 from ..services.async_tools import to_thread_non_abandon
-from ..services.request_guards import require_loopback_request
+from ..services.request_guards import require_local_browser_context, require_loopback_request
 from ..services.sqlite_db import HubDbValidationError, hub_db_validation_detail, validate_hub_db, validate_db_compatibility
 from ..services import shared_transport, trash_transfer
 from ..services import upload_limits
@@ -153,6 +153,7 @@ def _require_local_when_open(request: Request) -> None:
     if AUTH_ENABLED:
         return
     require_loopback_request(request, "이 작업은 로컬에서만 가능합니다")
+    require_local_browser_context(request, "이 작업은 로컬에서만 가능합니다")
 
 # 세션·보안 키 목록과 전송 프로파일 정제는 services/db_scrub.py 로 이동(테스트 스냅샷
 # 프로파일과 정책을 한곳에서 관리). 이 모듈의 _SESSION_KEYS/_strip_session 이름은 유지.
@@ -656,7 +657,7 @@ def _install_db(
             # ★프로세스 캐시 초기화도 게이트 '안'(코덱스 P1) — 해제 후로 미루면 게이트를
             # 기다리던 요청이 교체 전 신원·FTS 캐시를 보고 새 DB 와 어긋난다.
             identity._MY_UID_CACHE[0] = None
-            from ..repo import generations as _gens
+            from ..repo import generations_query as _gens
 
             _gens._FTS_READY = None
             _gens._FTS_READY_PATH = None
@@ -917,7 +918,7 @@ async def import_db(request: Request, file: UploadFile = File(...)):
     가져온 DB는 현재 스키마로 마이그레이션하고 신원 캐시를 리셋한다.
     AUTH on(공유 서버)에선 admin 만 — 임의 DB 로 서버를 덮어쓰는 행위 차단. AUTH off(로컬)면 통과."""
     require_admin(request)
-    _require_local_when_open(request)
+    await asyncio.to_thread(_require_local_when_open, request)
     try:
         upload_limits.validate_upload_batch(
             [file],
@@ -1020,7 +1021,7 @@ def _capture_backup_admission() -> tuple[tuple[str, str | None], str, str]:
 async def server_backup(request: Request):
     """검증된 content·trash 세트를 outbox에 넣고 공유 서버 전송을 즉시 한 번 시도한다."""
     require_admin(request)  # AUTH off 로컬이면 통과(서버 직결 admin 가드는 유지)
-    _require_local_when_open(request)
+    await asyncio.to_thread(_require_local_when_open, request)
     if not _proxy.proxying():
         raise HTTPException(status_code=400, detail="공유 서버에 로그인된 로컬 허브에서만 가능합니다")
 
@@ -1132,7 +1133,7 @@ def get_backup_policy(request: Request):
 async def put_backup_policy(request: Request):
     """정책 바꾸기. 지울 세트가 생기면 미리보기의 confirm_token 을 같이 보내야 저장·회전한다."""
     require_admin(request)
-    _require_local_when_open(request)
+    await asyncio.to_thread(_require_local_when_open, request)
     try:
         body = await request.json()
     except ValueError:
@@ -1156,7 +1157,7 @@ async def put_backup_policy(request: Request):
 async def retry_server_backup(request: Request):
     """백오프 중인 활성 계정 백업을 사용자가 즉시 다시 시도한다."""
     require_admin(request)
-    _require_local_when_open(request)
+    await asyncio.to_thread(_require_local_when_open, request)
     pin = await asyncio.to_thread(active_account.capture_account_pin)
     with active_account.pinned_account_scope(pin):
         await asyncio.to_thread(retry_pending, account_email=pin[0] or None)

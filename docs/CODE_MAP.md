@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-24
+updated: 2026-12-25
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -1147,6 +1147,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 |---|---|---|
 | `storage.ts` | 저장 | localStorage JSON/문자열 안전 읽기·쓰기 + prefix Store |
 | `storageKeys.ts` | 순수 | localStorage 키 상수 사전 |
+| `pendingGenerationRequest.ts` | 저장소 | 접수 불명 요청의 키 보관·정리. 재생성·부분 수정은 본문 해시, 업스케일은 기존 저장 형식 유지 |
 | `accountScope.ts` | 저장 | "지금 어느 계정 범위인가"(탭별) 네임스페이스 |
 | `personalSettings.ts` | 저장 | 계정 전환 시 개인 설정 키 일괄 제거 |
 | `deactivated.ts` | 저장 | 생성물·에셋·폴더 비활성(회색) 로컬 표시 |
@@ -1229,6 +1230,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 
 | 파일 | 역할 | 한 줄 책임 |
 |---|---|---|
+| `useConfirmRegenerate.ts` | 훅 | 카드의 ↻(Comfy 포함)를 누르면 "재생성 하시겠습니까?"를 묻고 확인했을 때만 부른다. App·SceneBoard 에서 감싼다 |
 | `useGenerationCardActions.ts` | 훅 | 카드 재생성·복구 재실행·최종·삭제 등 주 액션 |
 | `useGenerationTagActions.ts` | 훅 | 태그 추가/삭제(기존 변경 큐 경유) · 실제 완료한 작업의 ID·필드를 묶어 목록 조회 뒤 `generationTagsSettled` 발행, 아직 대기 중인 저장은 포함하지 않는다 |
 | `useGenerationAutoTagActions.ts` | 훅 | 자동 태그 생성·삭제·선택 + `#+` 워크스페이스 칩 등록 |
@@ -1651,7 +1653,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `tools/backup_replicate.py`(약 600줄) | 서버 자동백업+팀원 업로드백업을 UNC 경로로 매일 복제(서버 자동백업은 세트 단위 시간축 보관 — 최근 7 + 날마다 14 + 주마다 8, 원본에 남은 세트 보호 · 팀원 업로드·짝 없는 단독 DB 는 폴더당 30개 · 우리 이름 규칙만 정리) · 결과에 위치 지문 · `--probe` 는 관리자 창 [저장] 전 위치 확인 | → `tools/rotate_text_log.py` |
 | `tools/rotate_text_log.py`(48줄) | 핸들 열리기 전 텍스트 로그 세대 회전 | 다수 스크립트 공용 |
 | `tools/verify_backup_restore.py`(134줄) | 백업→복원 실측 훈련(운영DB 비접촉) | → backend `backup_verify`·`restore_runtime_verify` |
-| `tools/cleanup_workspace_registry.py`(119줄) | 워크스페이스 등록부 유령행 미리보기/`--apply` 삭제 | |
+| `tools/cleanup_workspace_registry.py`(126줄) | 워크스페이스 등록부 유령행 미리보기·`--apply` 시 쓰기 잠금 후 재확인 및 삭제 | `backend/tests/test_cleanup_workspace_registry.py` |
 
 **Higgsfield CLI 핀 관리 — 배포 담당, 버전 올릴 때**
 

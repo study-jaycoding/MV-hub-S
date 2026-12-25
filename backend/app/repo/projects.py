@@ -413,47 +413,53 @@ def update_project_identity(
     clean_name = _validate_name(name) if name is not None else None
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        current = conn.execute(
-            "SELECT name, archived FROM project WHERE id=?", (pid,)
-        ).fetchone()
-        if not current:
-            return False
-        final_name = clean_name if clean_name is not None else current["name"]
-        final_archived = (
-            bool(archived) if archived is not None else bool(current["archived"])
-        )
-        if final_archived != bool(current["archived"]):
-            guard_project_change(conn, pid, archived=final_archived)
-        if not final_archived and _active_name_owner(conn, final_name, exclude_id=pid):
-            raise ProjectNameConflictError("같은 이름의 활성 프로젝트가 이미 있습니다")
-        if _reserved_name_owner(conn, final_name) not in (None, pid):
+        updated, changed = _update_project_identity(conn, pid, clean_name, archived, manual_names)
+    if changed and changes is not None:
+        changes.add("team_changed")
+    return updated
+
+
+def _update_project_identity(conn, pid, clean_name, archived, manual_names) -> tuple[bool, bool]:
+    current = conn.execute(
+        "SELECT name, archived FROM project WHERE id=?", (pid,)
+    ).fetchone()
+    if not current:
+        return False, False
+    final_name = clean_name if clean_name is not None else current["name"]
+    final_archived = (
+        bool(archived) if archived is not None else bool(current["archived"])
+    )
+    if final_archived != bool(current["archived"]):
+        guard_project_change(conn, pid, archived=final_archived)
+    if not final_archived and _active_name_owner(conn, final_name, exclude_id=pid):
+        raise ProjectNameConflictError("같은 이름의 활성 프로젝트가 이미 있습니다")
+    if _reserved_name_owner(conn, final_name) not in (None, pid):
+        raise ProjectNameConflictError("예전에 다른 프로젝트가 쓰던 이름입니다")
+    if final_name != current["name"]:
+        if (_active_name_owner(conn, current["name"], exclude_id=pid)
+                or _active_name_owner(conn, final_name, exclude_id=pid)):
+            raise ProjectNameConflictError("이름 소유가 모호하거나 같은 이름의 활성 프로젝트가 있습니다")
+        if _reserved_name_owner(conn, current["name"]) not in (None, pid):
             raise ProjectNameConflictError("예전에 다른 프로젝트가 쓰던 이름입니다")
-        if final_name != current["name"]:
-            if (_active_name_owner(conn, current["name"], exclude_id=pid)
-                    or _active_name_owner(conn, final_name, exclude_id=pid)):
-                raise ProjectNameConflictError("이름 소유가 모호하거나 같은 이름의 활성 프로젝트가 있습니다")
-            if _reserved_name_owner(conn, current["name"]) not in (None, pid):
-                raise ProjectNameConflictError("예전에 다른 프로젝트가 쓰던 이름입니다")
-            old_names = [current["name"], *[r["name"] for r in conn.execute(
-                "SELECT name FROM project_name_alias WHERE project_id=?", (pid,))]]
-            if any(conn.execute("SELECT LOWER(TRIM(?))=LOWER(TRIM(?))", (candidate, manual)).fetchone()[0]
-                   for candidate in [*old_names, final_name] for manual in manual_names):
-                raise ProjectNameConflictError("수동 등록 폴더와 이름이 겹쳐 이름을 바꿀 수 없습니다")
-            _move_asset_names(conn, pid, old_names, final_name)
-            _reserve_name(conn, current["name"], pid)
-            _reserve_name(conn, final_name, pid)
-        try:
-            cur = conn.execute(
-                "UPDATE project SET name=?, archived=? WHERE id=?",
-                (final_name, 1 if final_archived else 0, pid),
-            )
-        except sqlite3.IntegrityError as exc:
-            raise ProjectNameConflictError(
-                "같은 이름의 활성 프로젝트가 이미 있습니다"
-            ) from exc
-        if changes is not None and (current["name"] != final_name or bool(current["archived"]) != final_archived):
-            changes.add("team_changed")
-        return cur.rowcount > 0
+        old_names = [current["name"], *[r["name"] for r in conn.execute(
+            "SELECT name FROM project_name_alias WHERE project_id=?", (pid,))]]
+        if any(conn.execute("SELECT LOWER(TRIM(?))=LOWER(TRIM(?))", (candidate, manual)).fetchone()[0]
+               for candidate in [*old_names, final_name] for manual in manual_names):
+            raise ProjectNameConflictError("수동 등록 폴더와 이름이 겹쳐 이름을 바꿀 수 없습니다")
+        _move_asset_names(conn, pid, old_names, final_name)
+        _reserve_name(conn, current["name"], pid)
+        _reserve_name(conn, final_name, pid)
+    try:
+        cur = conn.execute(
+            "UPDATE project SET name=?, archived=? WHERE id=?",
+            (final_name, 1 if final_archived else 0, pid),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise ProjectNameConflictError(
+            "같은 이름의 활성 프로젝트가 이미 있습니다"
+        ) from exc
+    changed = current["name"] != final_name or bool(current["archived"]) != final_archived
+    return cur.rowcount > 0, changed
 
 
 def cache_projects(projects: list[dict[str, Any]], *, owner_uid: Optional[str] = None,
@@ -582,43 +588,72 @@ def cache_projects(projects: list[dict[str, Any]], *, owner_uid: Optional[str] =
 def set_project_workspace(pid: str, workspace: Optional[dict[str, Any]], *, changes=None) -> bool:
     """프로젝트의 워크스페이스 컨텍스트를 저장한다. 변경 정책은 라우터/유스케이스가 담당한다.
     ★transaction-root 전용(바깥 트랜잭션 안 호출 금지 — 중첩은 sqlite 오류로 fail-fast)."""
+    # 단독 호출의 None은 미지정(unknown)으로 저장한다. PATCH의 None은 변경하지 않는다.
+    return patch_project(pid, workspace=workspace if workspace is not None else {"scope": "unknown"}, changes=changes)
+
+
+def _set_project_workspace(conn, pid, workspace) -> tuple[bool, bool, list[str]]:
     workspace_scope, workspace_id, workspace_name = workspace_columns(workspace)
     backfilled_ids: list[str] = []
-    with get_connection() as conn:
-        # 프로젝트 갱신·멤버 편입·unknown backfill 을 all-or-nothing 으로(R6 1-J) —
-        # autocommit 다문장은 중간 실패 시 부분 상태가 노출됐다. telemetry 표시는 종전대로
-        # COMMIT 뒤(best-effort).
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            before = conn.execute(
-                "SELECT workspace_scope, workspace_id, workspace_name FROM project WHERE id=?", (pid,),
-            ).fetchone()
-            added = 0
-            cur = conn.execute(
-                "UPDATE project SET workspace_scope=?, workspace_id=?, workspace_name=? WHERE id=?",
-                (workspace_scope, workspace_id, workspace_name, pid),
+    before = conn.execute(
+        "SELECT workspace_scope, workspace_id, workspace_name FROM project WHERE id=?", (pid,),
+    ).fetchone()
+    added = 0
+    cur = conn.execute(
+        "UPDATE project SET workspace_scope=?, workspace_id=?, workspace_name=? WHERE id=?",
+        (workspace_scope, workspace_id, workspace_name, pid),
+    )
+    if cur.rowcount and workspace_scope == "team" and workspace_id:
+        added = _add_workspace_members_to_project(conn, pid, workspace_id)
+        rows = conn.execute(
+            "SELECT id FROM generation WHERE project_id=? AND workspace_scope='unknown'",
+            (pid,),
+        ).fetchall()
+        if rows:
+            conn.execute(
+                "UPDATE generation SET workspace_scope='team', workspace_id=?, workspace_name=? "
+                "WHERE project_id=? AND workspace_scope='unknown'",
+                (workspace_id, workspace_name, pid),
             )
-            if cur.rowcount and workspace_scope == "team" and workspace_id:
-                added = _add_workspace_members_to_project(conn, pid, workspace_id)
-                rows = conn.execute(
-                    "SELECT id FROM generation WHERE project_id=? AND workspace_scope='unknown'",
-                    (pid,),
-                ).fetchall()
-                if rows:
-                    conn.execute(
-                        "UPDATE generation SET workspace_scope='team', workspace_id=?, workspace_name=? "
-                        "WHERE project_id=? AND workspace_scope='unknown'",
-                        (workspace_id, workspace_name, pid),
-                    )
-                    backfilled_ids = [row["id"] for row in rows]
-            updated = cur.rowcount > 0
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
-    if changes is not None and before and (
-        tuple(before) != (workspace_scope, workspace_id, workspace_name) or added or backfilled_ids
-    ):
+            backfilled_ids = [row["id"] for row in rows]
+    changed = bool(before and (tuple(before) != (workspace_scope, workspace_id, workspace_name) or added or backfilled_ids))
+    return cur.rowcount > 0, changed, backfilled_ids
+
+
+def patch_project(
+    pid: str,
+    *,
+    name: Optional[str] = None,
+    archived: Optional[bool] = None,
+    manual_names: tuple[str, ...] = (),
+    render_root_path: Optional[str] = None,
+    asset_root_path: Optional[str] = None,
+    workspace: Optional[dict[str, Any]] = None,
+    changes=None,
+) -> bool:
+    """프로젝트 PATCH를 한 번에 저장한다. 변경 알림과 전송 표시는 커밋 뒤에만 남긴다."""
+    clean_name = _validate_name(name) if name is not None else None
+    asset_root = _clean_asset_root(asset_root_path) if asset_root_path is not None else None
+    changed = False
+    backfilled_ids: list[str] = []
+    with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if name is not None or archived is not None:
+            updated, changed = _update_project_identity(conn, pid, clean_name, archived, manual_names)
+            if not updated:
+                conn.rollback()
+                return False
+        if render_root_path is not None:
+            _set_render_root(conn, pid, render_root_path)
+        if asset_root_path is not None:
+            _set_asset_root(conn, pid, asset_root)
+        if workspace is not None:
+            updated, workspace_changed, backfilled_ids = _set_project_workspace(conn, pid, workspace)
+            if not updated:
+                conn.rollback()
+                return False
+            changed = changed or workspace_changed
+    if changed and changes is not None:
         changes.add("team_changed")
     if backfilled_ids:
         try:
@@ -627,7 +662,7 @@ def set_project_workspace(pid: str, workspace: Optional[dict[str, Any]], *, chan
             mark_telemetry_dirty(backfilled_ids)
         except Exception:  # noqa: BLE001
             pass
-    return updated
+    return True
 
 
 def _clean_asset_root(path: Optional[str]) -> Optional[str]:
@@ -670,9 +705,12 @@ def list_id_names() -> list[tuple[str, str]]:
 
 def set_render_root(pid: str, path: Optional[str]) -> None:
     """프로젝트의 팀 공유 렌더 폴더 경로 저장(서버 본체·비프록시). 빈 값=연결 해제(NULL)."""
-    p = (path or "").strip()
     with get_connection() as conn:
-        conn.execute("UPDATE project SET render_root_path=? WHERE id=?", (p or None, pid))
+        _set_render_root(conn, pid, path)
+
+
+def _set_render_root(conn, pid: str, path: Optional[str]) -> None:
+    conn.execute("UPDATE project SET render_root_path=? WHERE id=?", ((path or "").strip() or None, pid))
 
 
 def local_project_counts() -> dict[str, int]:

@@ -38,6 +38,7 @@ import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../lib/comfyWorkfl
 import { useSceneCardRecovery } from "../../lib/useSceneCardRecovery";
 import { SceneRecoveryPanel } from "./SceneRecoveryPanel";
 import { useSceneCardLibraryActions } from "../../lib/useSceneCardLibraryActions";
+import { useConfirmRegenerate } from "../../lib/useConfirmRegenerate";
 import { saveSceneComfyToLibrary, takeComfyInside } from "../../lib/sceneComfyLibrary";
 import { captureOperationContext, isOperationContextCurrent } from "../../app/operationContext";
 // Canvas 씬 보드 — 계보 탭과 동일한 조작감:
@@ -258,6 +259,7 @@ import { SetCard } from "./cards/SetCard";
 import { ListCard, InputCount } from "./cards/ListCard";
 import { RenderCard, RenderBar } from "./cards/RenderCard";
 import { GenerationCard, ResultTagEditor } from "./cards/GenerationCard";
+import type { CanvasGenerationTarget } from "../../lib/canvasGenerationRecovery";
 import { useGenerationViewsSynced } from "../../lib/useGenerationViewsSynced";
 import { ComfyCard } from "./cards/ComfyCard";
 import { ModelCard } from "./cards/ModelCard";
@@ -525,7 +527,7 @@ interface Props {
   // 생성 결과 카드 = 히스토리 카드(HistoryBoardNode). 히스토리와 동일한 액션을 그대로 위임.
   onPreview?: (t: PreviewTarget) => void;
   onInfo?: (t: InfoTarget) => void;
-  onRegenerate?: (g: Generation) => void;
+  onRegenerate?: (g: Generation, target?: CanvasGenerationTarget) => void;
   onPublish?: (g: Generation) => void;
   onUnpublish?: (g: Generation) => void;
   onFinalize?: (g: Generation) => void;
@@ -548,7 +550,7 @@ interface Props {
   variantDraft?: VariantDraftControls; // ▤ 팝업 선택바의 Draft 생성(캔버스 선택바와 동일)
   onVariantDelete?: (sel: Generation[], current?: () => boolean) => Promise<string[]>; // 삭제 성공 id 반환
   // 캔버스에서 선택된 '결과 카드'들의 Generation 을 App 에 올려 프롬프트 위 선택바를 띄운다.
-  onSelectionGens?: (gens: Generation[]) => void;
+  onSelectionGens?: (gens: Generation[], target?: CanvasGenerationTarget) => void;
   // 선택바의 '삭제'·트레이 편집이 부를 명령형 핸들.
   actionRef?: MutableRefObject<{
     commitDocument: (command: CanvasInputCommand) => boolean;
@@ -1478,6 +1480,7 @@ export function SceneBoard({
   //  훅 호출은 덧판(gpuOverlayId) 아래 — GPU 판에서 덧판이 없으면 DOM 배지가 없어 쓰지 않는다
   const hasResultBadges = useMemo(() => cards.some(card => card.kind === "page" || card.kind === "kt" || ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).length > 0)), [cards]);
   const showObjectToolbar = !gpuFlag || cardEditAllowed;
+  const showSelectionToolbar = showObjectToolbar && !variantView;
   useEffect(() => { if (insideCard || !showObjectToolbar) setRailTool("select"); }, [insideCard?.id, showObjectToolbar]);
   gpuViewRef.current = gpuView;
   // GPU 판에서 돌아오면 지금 화면 범위로 컬링을 한 번 확정한다(그리는 동안 확정을 멈췄다)
@@ -2740,6 +2743,14 @@ export function SceneBoard({
     // 워크플로를 읽는 중인 카드의 실행은 입구(훅)에서 막는다 — 카드의 실행 단추 말고도 본문 결과물의 재생성·연결된 렌더가 실행을 부른다(28회차 ③).
     isWorkflowLoading: (cardId) => comfyBusyRef.current.has(comfyLoadKey(sceneIdRef.current, cardId)),
   });
+  const rerunComfy = useConfirmRegenerate(scene.id, workspaceContext?.scope, workspaceContext?.id)(runComfy, (cardId: string) => {
+    const card = cardsRef.current.find((c) => c.id === cardId);
+    const runtimeRunning = comfyCardRuntime(scene, cardId)?.status === "running" ? true : scene.comfyCardRuns?.[cardId] ? false : undefined;
+    // 이 창이 돌리는 중인 것을 먼저 본다 — 접수 기록이 생기기 전에는 지난 실행의 '끝남'이 comfyCardRunning 을 가린다
+    return runningComfyIds.has(cardId)
+      || card && comfyCardRunning(projectComfyCard(card, scene), comfyRunningScope(getAccountNamespace(), scene.id), runtimeRunning, false)
+      ? t("재생성 처리 중입니다 — 완료 후 다시 누르세요.") : null;
+  });
   // render 노드: 특정 생성카드의 체크 토글(체크된 카드만 Render 대상). unchecked 목록에 넣고 뺀다.
   // 행이 복수 선택돼 있고 클릭한 게 그중 하나면 선택 전부, 아니면 그 행만 — 렌더 체크·리스트 펼침 공용.
   const rowTargets = (nodeId: string, cid: string) => {
@@ -3047,27 +3058,29 @@ export function SceneBoard({
     });
   const onSelGensRef = useRef(onSelectionGens);
   onSelGensRef.current = onSelectionGens;
-  const lastSelGensRef = useRef<Generation[]>([]);
+  const lastSelGensRef = useRef<{ gens: Generation[]; target?: CanvasGenerationTarget }>({ gens: [] });
   useEffect(() => {
     // 변형 팝업이 열려 있으면(그 자체 액션바가 있으니) 캔버스 선택바는 숨긴다 — 선택 자체는 유지.
     //  GPU 보기 모드도 숨긴다(선택바의 지우기·공유·폴더 지정은 변경이다) — 편집 모드로 돌아오면 다시 보인다.
-    const gens = cardMenu || !cardEditAllowed
+    const resultCards = cardMenu || !cardEditAllowed
       ? []
       : [...selected]
           .map((id) => cards.find((c) => c.id === id))
           .filter(
             (c): c is SceneCard =>
               !!c && c.kind === "generation" && !!c.genId && !!generationForCard(c, ownEntry(genData, c.genId))?.assets?.[0],
-          )
-          .map((c) => generationForCard(c, ownEntry(genData, c.genId!))!);
+          );
+    const gens = resultCards.map((c) => generationForCard(c, ownEntry(genData, c.genId!))!);
+    const target = resultCards.length === 1 ? { sceneId: cardsSceneId, cardId: resultCards[0].id } : undefined;
     // 같은 카드라도 자료가 바뀌었으면 다시 올린다(조작 규칙 42). 전엔 id 만 견줘, 고른 채로 공유를 풀거나 등급을 바꾼 카드가 App 의
     //  선택바에 옛 객체로 남았다 — [팀 공유]가 "공유할 항목이 없습니다"처럼 옛 상태로 대상을 가렸다. 자료는 내용이 같으면 같은 객체라
     //  (useSceneGenData 의 reconcileRecordState) 바뀌지 않은 동안에는 App 을 다시 깨우지 않는다.
     const last = lastSelGensRef.current;
-    if (gens.length === last.length && gens.every((g, index) => g === last[index])) return;
-    lastSelGensRef.current = gens;
-    onSelGensRef.current?.(gens);
-  }, [selected, cards, genData, cardMenu, cardEditAllowed]);
+    if (target?.sceneId === last.target?.sceneId && target?.cardId === last.target?.cardId
+      && gens.length === last.gens.length && gens.every((g, index) => g === last.gens[index])) return;
+    lastSelGensRef.current = { gens, target };
+    onSelGensRef.current?.(gens, target);
+  }, [selected, cards, cardsSceneId, genData, cardMenu, cardEditAllowed]);
   useEffect(() => () => onSelGensRef.current?.([]), []); // 언마운트 → 선택바 비우기
   // 명령형 핸들 바인딩은 렌더 중 write(비순수) 대신 커밋 후 useLayoutEffect 에서(refs 라 항상 최신).
   //  언마운트(탭 이탈·씬 언마운트) 시 핸들을 비워 옛 SceneBoard 클로저/refs 가 App 에 붙잡히지 않게 한다.
@@ -4132,6 +4145,10 @@ export function SceneBoard({
     ? { typeFilter: "all" as const, colorFilter: NO_FILTER, tagFilter: NO_FILTER, sharedOnly: false, reviewFilter, resolveKeys, commentOnly: false, finalOnly: false, hideFailed: false, folderSel: null }
     : { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, resolveKeys, commentOnly, finalOnly, hideFailed, folderSel },
   [spotOn, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, resolveKeys, commentOnly, finalOnly, hideFailed, folderSel]);
+  const historyFilters = useMemo(() => {
+    const { hideFailed: _, ...filters } = nodeFilters;
+    return { disabledIds, ...filters };
+  }, [disabledIds, nodeFilters]);
   const cullFocusedCard = document.activeElement?.closest<HTMLElement>(".scene-card[data-id]");
   const cullFocusedId = cullFocusedCard && scrollRef.current?.contains(cullFocusedCard) ? cullFocusedCard.dataset.id : undefined;
   const cullFitId = fitCardIdRef.current;
@@ -4771,9 +4788,7 @@ export function SceneBoard({
         runningScope={comfyRunningScope(getAccountNamespace(), scene.id)} loadingWorkflow={false} laneDelta={laneDelta}
         getNodePreview={() => () => {}} lastViewed={genViews.lastCardId === card.id}
         graph={{ cards, cardsById, edges, refParents, genData, missingIds }}
-        hist={{ disabledIds, typeFilter: nodeFilters.typeFilter, colorFilter: nodeFilters.colorFilter, tagFilter: nodeFilters.tagFilter,
-          sharedOnly: nodeFilters.sharedOnly, reviewFilter, resolveKeys: nodeFilters.resolveKeys, commentOnly: nodeFilters.commentOnly, finalOnly: nodeFilters.finalOnly,
-          folderSel: nodeFilters.folderSel, sConfirm: null, onSClick: () => {}, onSConfirmYes: () => {}, onSConfirmNo: () => {} }}
+        hist={{ ...historyFilters, sConfirm: null, onSClick: () => {}, onSConfirmYes: () => {}, onSConfirmNo: () => {} }}
         tagEdit={{ cardId: null, nodeGenId: null, enabled: false, hasAutoTags: false, autoTagOptions: [],
           applyCardTags: () => {}, applyCardAutoTags: () => {}, close: () => {} }}
         actions={{ applyComfyApi: async () => false, pickComfyFile: () => {}, enterComfy: () => {}, setComfyModalId: () => {},
@@ -5672,7 +5687,7 @@ export function SceneBoard({
                   runtimeRunning={comfyCardRuntime(scene, card.id)?.status === "running" ? true : scene.comfyCardRuns?.[card.id] ? false : undefined}
                   runningScope={comfyRunningScope(getAccountNamespace(), scene.id)}
                   sel={sel}
-                  toolbar={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0 ? { box: cardRect(card), boardRef: scrollRef, canvasRef, cameraSource } : null}
+                  toolbar={showSelectionToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0 ? { box: cardRect(card), boardRef: scrollRef, canvasRef, cameraSource } : null}
                   fill={fill}
                   width={widthOf(card)}
                   height={heightOf(card)}
@@ -5683,16 +5698,7 @@ export function SceneBoard({
                   lastViewed={genViews.lastCardId === card.id}
                   graph={{ cards, cardsById, edges, refParents, genData, missingIds }}
                   hist={{
-                    disabledIds,
-                    typeFilter: nodeFilters.typeFilter,
-                    colorFilter: nodeFilters.colorFilter,
-                    tagFilter: nodeFilters.tagFilter,
-                    sharedOnly: nodeFilters.sharedOnly,
-                    reviewFilter,
-                    resolveKeys: nodeFilters.resolveKeys,
-                    commentOnly: nodeFilters.commentOnly,
-                    finalOnly: nodeFilters.finalOnly,
-                    folderSel: nodeFilters.folderSel,
+                    ...historyFilters,
                     sConfirm,
                     canFinalize,
                     onSClick: onNodeSClick,
@@ -5726,6 +5732,7 @@ export function SceneBoard({
                     setComfyParam,
                     flushPending,
                     runComfy,
+                    rerunComfy,
                     setCardMenu,
                     setCardBatch,
                     onOutPortDown,
@@ -5787,17 +5794,8 @@ export function SceneBoard({
                   getNodePreview={getNodePreview}
                   lastViewed={genViews.lastCardId === card.id}
                   hist={{
-                    disabledIds,
-                    typeFilter: nodeFilters.typeFilter,
-                    colorFilter: nodeFilters.colorFilter,
-                    tagFilter: nodeFilters.tagFilter,
-                    sharedOnly: nodeFilters.sharedOnly,
-                    reviewFilter,
-                    resolveKeys: nodeFilters.resolveKeys,
-                    commentOnly: nodeFilters.commentOnly,
-                    finalOnly: nodeFilters.finalOnly,
+                    ...historyFilters,
                     hideFailed: nodeFilters.hideFailed,
-                    folderSel: nodeFilters.folderSel,
                     sConfirm,
                     canFinalize,
                     onSClick: onNodeSClick,
@@ -6395,7 +6393,7 @@ export function SceneBoard({
                   fill={fill}
                   getNodePreview={getNodePreview}
                   lastViewed={genViews.lastCardId === card.id}
-                  hist={{ disabledIds, ...nodeFilters, onInfo }}
+                  hist={{ ...historyFilters, hideFailed: nodeFilters.hideFailed, onInfo }}
                 />
               ) : !boardHasReadBody(card.kind) ? (
                 <div style={{ position: "absolute", inset: 0 }} onDoubleClick={(event) => {
@@ -6504,7 +6502,7 @@ export function SceneBoard({
       )}
 
       {/* 범위 선택 사각형 — 늘 있고 숨겨 두었다가 setMarquee 가 직접 보이고 옮긴다(다시 그리기 없음). */}
-      {showObjectToolbar && selected.size === 1 && selectedGroupIds.size === 0 && (() => {
+      {showSelectionToolbar && selected.size === 1 && selectedGroupIds.size === 0 && (() => {
         const card = cardsById.get([...selected][0]);
         if (card?.kind === "stroke") return <SceneObjectToolbar key={`${scene.id}:${card.id}`} target="stroke" headerHeight={0} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
           <SceneStrokeToolbar card={card} onStyle={style => { commitDocument({ type: "styleStroke", cardId: card.id, style }); }}
@@ -6526,7 +6524,7 @@ export function SceneBoard({
         return card && (card.kind === "head" || card.kind === "memo") ? <SceneHeadToolbar key={`${scene.id}:${card.id}`} card={card} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
           onStyle={style => { commitDocument({ type: card.kind === "memo" ? "styleMemo" : "styleHead", cardId: card.id, style }); }} onDelete={() => deleteCards([card.id])} /> : null;
       })()}
-      {showObjectToolbar && (() => {
+      {showSelectionToolbar && (() => {
         const anchor = groupViews.find(view => selectedGroupIds.has(view.g.id));
         if (!anchor) return null;
         const controlGroups = groups.filter(group => selectedGroupIds.has(group.id));
@@ -6868,7 +6866,8 @@ export function SceneBoard({
             canFinalize,
             onInfo,
             onOpenComments,
-            onRegenerate,
+            // Comfy 결과의 ↻ = 카드 본문의 ↻ 와 같다(그 카드를 다시 실행)
+            onRegenerate: variantView.card.kind === "comfy" ? () => rerunComfy(variantView.card.id) : onRegenerate,
             onPreview,
             onItemMenu,
             onSetTags: onSetTags ? applyCardTags : undefined,

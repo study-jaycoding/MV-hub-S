@@ -86,11 +86,12 @@ def _write(fn):
         return fn(conn)
 
 
-def _copy_recurring_one(conn, workspace_id: str, actor_uid: Optional[str]) -> None:
+def _copy_recurring_one(conn, workspace_id: str, actor_uid: Optional[str], *, relink: bool = False) -> None:
     """정기 크레딧이 비어 있으면 지금의 파생값(프로젝트 월 예산 합)을 서브스페이스 정기 크레딧으로 한 번 복사한다. 주기·방식 칸은
     건드리지 않는다 — 전환 전에도 파생값이 그 주기로 쓰였으니 화면 숫자가 그대로다."""
     plan = conn.execute("SELECT recurring_topup FROM workspace_credit_plan WHERE workspace_id=?", (workspace_id,)).fetchone()
-    if plan and plan["recurring_topup"] is not None:
+    # 재연결 때는 빈 정기액도 저장한 설정으로 존중한다. 계획 행이 없을 때만 예산을 옮긴다.
+    if plan and (relink or plan["recurring_topup"] is not None):
         return
     derived = credit_plan.project_budget_sum(conn, workspace_id)
     if derived is None:
@@ -166,7 +167,7 @@ def link_sub(workspace_id: str, actor_uid: Optional[str]) -> dict[str, Any]:
         )
         _audit(conn, "workspace.console_linked", actor_uid, workspace_id, {"relinked": bool(row)})
         if conn.execute("SELECT 1 FROM manage_schema_state WHERE key=?", (_RECURRING_COPY_KEY,)).fetchone():
-            _copy_recurring_one(conn, workspace_id, actor_uid)  # 전환 뒤 새로 연결한 서브도 옛 예산을 잃지 않게
+            _copy_recurring_one(conn, workspace_id, actor_uid, relink=bool(row))
         return {"workspace_id": workspace_id, "changed": True}
 
     return _write(run)
@@ -326,6 +327,8 @@ def _backfill_sub_projects() -> None:
         _ensure_schema(conn)
         if conn.execute("SELECT 1 FROM manage_schema_state WHERE key=?", (_PROJECT_BACKFILL_KEY,)).fetchone():
             return
+        if not conn.execute("SELECT 1 FROM manage_schema_state WHERE key=?", (_SEED_KEY,)).fetchone():
+            return
         subs = [r["workspace_id"] for r in conn.execute("SELECT workspace_id FROM workspace_console WHERE tier='sub'").fetchall()]
     ok = True
     for wid in subs:
@@ -360,6 +363,11 @@ def _occurrences(today: str, until: str, period: str, anchor: Optional[str], top
     return out
 
 
+def _used_all(workspace_id: str) -> float:
+    """전체 기간 사용(우리 기록 기준) — 앱 도입 전 사용은 없다(추정)."""
+    return credit_plan._shown(sum(float(r["credits"] or 0) for r in credit_plan._usage_index(workspace_id, None).values()))
+
+
 def _sub_summary(ws: dict[str, Any], today: str, horizon: str, reported: int, unconfirmed: int) -> dict[str, Any]:
     """서브 한 줄 — 기존 대시보드 카드 계산(plan_view, 매니저 보기)에서 **숫자만** 뽑고, 사용량·추가 할당은
     그 서브의 **할당 주기**(자동 주기, 수동은 달) 창으로 다시 센다."""
@@ -380,8 +388,6 @@ def _sub_summary(ws: dict[str, Any], today: str, horizon: str, reported: int, un
     window_topups = [t for t in view["topups"] if start <= str(t["day"]) <= end]
     topups = {"count": len(window_topups), "credits": int(sum(int(t["credits"] or 0) for t in window_topups))}
     upcoming = _occurrences(today, horizon, period, anchor, topup_day) if auto and amount else []
-    # 전체 기간 사용(우리 기록 기준) — 힉스필드 'credits spent' 에 해당. 앱 도입 전 사용은 없다(추정).
-    used_all = sum(float(r["credits"] or 0) for r in credit_plan._usage_index(ws["id"], None).values())
     # 달력용(앞으로 92일) — 일 주기도 담기게 상한을 넉넉히. 개요 응답에서는 calendar.events 로 옮기고 뺀다.
     far = (credit_plan._d(today) + timedelta(days=_CALENDAR_AHEAD_DAYS)).isoformat()
     upcoming_far = _occurrences(today, far, period, anchor, topup_day, limit=_CALENDAR_AHEAD_DAYS + 1) if auto and amount else []
@@ -393,7 +399,7 @@ def _sub_summary(ws: dict[str, Any], today: str, horizon: str, reported: int, un
         "balance_seen_at": pool["balance_seen_at"],
         "balance_meta": pool['balance_meta'],
         "first_seen_at": ws.get("first_seen_at"),  # 이 앱이 처음 본 날(힉스필드 생성일 대용)
-        "used_all": credit_plan._shown(used_all),
+        "used_all": _used_all(ws["id"]),
         "monthly_topup": amount,
         "monthly_topup_source": pool["monthly_topup_source"],
         "recurring_auto": auto,  # 수동이면 예정표·정기 할당 합계에서 빠진다
@@ -569,7 +575,9 @@ def overview(backfill_projects: bool = False) -> dict[str, Any]:
                 order_by_ws[r["workspace_id"]] = min(order_by_ws.get(r["workspace_id"], r["sort_order"]), r["sort_order"])
     main_id = next((wid for wid, c in console.items() if c["tier"] == "main"), None)
     main_ws = registry.get(main_id) if main_id else None
-    sub_ids = [wid for wid, c in console.items() if c["tier"] == "sub" and not c["archived"] and wid in registry]
+    pool_ids = [wid for wid, c in console.items() if c["tier"] == "sub" and wid in registry]
+    sub_ids = [wid for wid in pool_ids if not console[wid]["archived"]]
+    archived_ids = [wid for wid in pool_ids if console[wid]["archived"]]
     horizon = (credit_plan._d(today) + timedelta(days=30)).isoformat()
     subs = [
         {**_sub_summary(registry[wid], today, horizon, reported.get(wid, 0), unconfirmed.get(wid, 0)),
@@ -587,22 +595,40 @@ def overview(backfill_projects: bool = False) -> dict[str, Any]:
     ]
     main_balance = balances[main_id]['credits'] if main_ws else None
     main_row = console.get(main_id) if main_id else None
-    unused = sum(float(s["balance"] or 0) for s in subs)
-    subtotal = partial_totals(balances[wid] for wid in sub_ids)
+    # 서브를 내려도 이미 할당한 크레딧은 메인 풀에 남는다. 목록·예정표·달력·이번 주기에는 넣지 않는다.
+    subtotal = partial_totals(balances[wid] for wid in pool_ids)
+    unused = subtotal["known_subtotal_c"] / 100
+    spent_all = sum(float(s["used_all"]) for s in subs) + sum(_used_all(wid) for wid in archived_ids)
     if main_row and main_row["alloc_base"] is not None:
+        pool_subs = list(subs)
         with get_connection() as conn:  # 기준일 뒤 추가 크레딧은 3개월 목록이 아니라 표에서 전부 읽는다
             base_day = main_row["alloc_base_day"]
             rows = conn.execute(
                 "SELECT workspace_id, day, credits FROM workspace_credit_topup WHERE day > ?", (base_day,)
             ).fetchall()
+            if archived_ids:
+                # 보관하면 managed_sub가 꺼지지만 전환 뒤에는 빈 정기액을 프로젝트 예산으로 채우지 않는다.
+                switched = conn.execute("SELECT 1 FROM manage_schema_state WHERE key=?", (_RECURRING_COPY_KEY,)).fetchone()
+                for wid in archived_ids:
+                    plan = dict(conn.execute(
+                        "SELECT recurring_topup, recurring_auto, recurring_period, recurring_anchor, topup_day "
+                        "FROM workspace_credit_plan WHERE workspace_id=?", (wid,)
+                    ).fetchone() or {})
+                    amount = credit_plan._plan_recurring(plan)
+                    if amount is None and not switched:
+                        amount = credit_plan.project_budget_sum(conn, wid)
+                    pool_subs.append({
+                        "id": wid, "monthly_topup": amount, "recurring_auto": credit_plan._plan_auto(plan),
+                        "recurring_period": credit_plan._plan_period(plan), "recurring_anchor": plan.get("recurring_anchor"),
+                        "topup_day": credit_plan._plan_anchor(plan),
+                    })
         by_ws: dict[str, list[dict[str, Any]]] = {}
         for r in rows:
             by_ws.setdefault(r["workspace_id"], []).append(dict(r))
-        allocated = float(main_row["alloc_base"]) + sum(_allocated_since(s, by_ws.get(s["id"], []), base_day, today) for s in subs)
+        allocated = float(main_row["alloc_base"]) + sum(_allocated_since(s, by_ws.get(s["id"], []), base_day, today) for s in pool_subs)
         allocation = {"source": "baseline", "base": float(main_row["alloc_base"]), "base_day": base_day,
                       "allocated": credit_plan._shown(allocated), "spent": credit_plan._shown(allocated - unused)}
     else:
-        spent_all = sum(float(s["used_all"]) for s in subs)
         allocation = {"source": "estimate", "base": None, "base_day": None,
                       "allocated": credit_plan._shown(spent_all + unused), "spent": credit_plan._shown(spent_all)}
     allocation['complete'] = subtotal['complete']
@@ -620,14 +646,15 @@ def overview(backfill_projects: bool = False) -> dict[str, Any]:
         "subs": subs,
         "totals": {
             **subtotal,
+            "archived_workspace_count": len(archived_ids),
             # 앞으로 30일 동안 자동으로 나갈 정기 할당 합(주·일 주기는 횟수만큼) — 예정표와 같은 값
             "recurring_30d": credit_plan._shown(sum(float(s["monthly_topup"] or 0) * len(s["upcoming"]) for s in subs)),
             "topups_cycle": sum(s["topups_cycle"]["credits"] for s in subs),
             "topups_count": sum(s["topups_cycle"]["count"] for s in subs),
             "used_cycle": credit_plan._shown(sum(float(s["used_cycle"]) for s in subs)),
             # 엔터프라이즈 풀 카드(힉스필드와 같은 관계) — 할당됨(추정) = 사용(우리 기록 전체) + 미사용(서브 잔액 합)
-            "spent_all": credit_plan._shown(sum(float(s["used_all"]) for s in subs)),
-            "unused": credit_plan._shown(sum(float(s["balance"] or 0) for s in subs)),
+            "spent_all": credit_plan._shown(spent_all),
+            "unused": credit_plan._shown(unused),
         },
         "schedule": _schedule(main_balance, subs),
         "calendar": _calendar(subs, today),

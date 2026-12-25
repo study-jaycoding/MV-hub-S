@@ -3,10 +3,13 @@ import { errorDetail } from "./http";
 import { postLibraryChanged } from "./libraryBroadcast";
 import type { Generation } from "../types";
 import { shareableGenerations } from "./generationDisplay";
-import { withMirrorPendingNotice } from "./shareMirrorPending";
+import { publishedSuccessCount, withMirrorPendingNotice } from "./shareMirrorPending";
 import { t } from "./i18n";
 import { armStateGlow } from "./stateGlow";
 import { SLOW_NOTICE, slowRefs, watchSlowRequests } from "./shareConfirm";
+
+const unsentNotice = (count: string) => t("{count}개는 보내지 않았습니다.").replace("{count}", count);
+const shareMessage = (message: string) => message.replace(/(\d+)개는 보내지 않았습니다\./g, (_, count) => unsentNotice(count));
 
 interface UseGenerationShareActionsArgs {
   bumpBoard: () => void;
@@ -24,23 +27,25 @@ export function useGenerationShareActions({
     armStateGlow(ids); // 공유로 바뀐 카드가 재조회 뒤 라임으로 빛난다
     try {
       const r = await api.publishToShared(ids);
-      // mirror_pending은 서버 반영 성공이다. 로컬 published 수가 0이어도 blocked가 아닌 대상은
-      // 성공으로 세고, 이어지는 reload/reconciler가 카드 미러를 채우게 둔다.
-      const succeeded = r.mirror_pending
-        ? Math.max(0, ids.length - (r.blocked ?? 0))
-        : r.published;
+      const succeeded = publishedSuccessCount(r, ids.length);
       // 서버가 반영하지 않은(blocked) 항목은 조용히 넘기지 않고 사유를 보여준다 —
       // 무음 유실이면 사용자는 "공유됨"으로 믿는다.
       const summary = t("{count}개 팀 공유.").replace("{count}", String(succeeded));
-      const message = r.message ? `${summary} ${r.message}` : summary;
+      let message = r.message ? `${summary} ${shareMessage(r.message)}` : summary;
+      const confirming = r.confirming ?? [];
+      if (confirming.length) message += t(" · {count}개 확인 중").replace("{count}", String(confirming.length));
       flash(withMirrorPendingNotice(message, r, t));
+      watchSlowRequests(confirming, flash, afterSettled);
       if (succeeded) postLibraryChanged(); // 관리탭 즉시 재조회(공유→게시 상태 반영)
       return succeeded;
     } catch (e) {
       const refs = slowRefs(e);
       if (refs) {
         // 서버가 늦어 결과 불명 — 실패가 아니라 '확인 중'. 끝은 원장으로 확인하고 알린다(Jay 결정 10A)
-        flash(t(SLOW_NOTICE) + t(" · {count}개 확인 중").replace("{count}", String(refs.length)));
+        let message = t(SLOW_NOTICE) + t(" · {count}개 확인 중").replace("{count}", String(refs.length));
+        const unsent = ids.length - refs.length;
+        if (unsent > 0) message += ` · ${unsentNotice(String(unsent))} ${t("다시 공유해 주세요.")}`;
+        flash(message);
         watchSlowRequests(refs, flash, afterSettled);
         return 0;
       }
@@ -89,7 +94,7 @@ export function useGenerationShareActions({
         r.total === 0
           ? t("'{name}' 폴더에 공유할 항목이 없습니다(내 완료·미공유만).").replace("{name}", () => name)
           : t("'{name}' 폴더 {count}개 팀 공유.").replace("{count}", String(succeeded)).replace("{name}", () => name);
-      if (r.message) message += ` ${r.message}`;
+      if (r.message) message += ` ${shareMessage(r.message)}`;
       const confirming = r.confirming ?? [];
       if (confirming.length) message += t(" · {count}개 확인 중").replace("{count}", String(confirming.length)); // 늦은 서버(Jay 결정 10A)
       if (r.error)

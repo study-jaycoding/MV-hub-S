@@ -99,6 +99,91 @@ def start(service, identity, monkeypatch, scenario, *, engine="claude", conv=Non
     return path, conv, turn
 
 
+@pytest.mark.parametrize("cancelled,failures", [(False, 1), (True, 1), (True, 2)])
+def test_finish_failure_releases_reaped_runtime_for_cancel(runtime, monkeypatch, cancelled, failures):
+    service, identity, _ = runtime
+    path = identity.db_file()
+    conv = store.create_conversation(path, engine="claude", model="haiku", effort="low", client_id="c",
+                                     mcp_entry={}, title="t")
+    turn, _ = store.claim_turn(path, conversation_id=conv["id"], idempotency_key="k", text="x", context={})
+    tid = turn["id"]
+    rt = chat._Runtime(identity, path, tid, conv["id"], "c", "claude", [], [], b"", False, lambda: None)
+    service._runtimes[tid] = rt
+    service._by_client["c"] = tid
+    monkeypatch.setattr(chat, "engine_problem", lambda *args: "offline")
+    if cancelled:
+        assert service.cancel(identity, tid) == "cancelling"
+        service._by_client["c"] = "new"
+    notifications = []
+    monkeypatch.setattr(service, "_notify", lambda key: notifications.append(key not in service._runtimes))
+    finish_turn = store.finish_turn
+    attempts = []
+
+    def flaky(*args, **kwargs):
+        attempts.append(args[2])
+        if len(attempts) <= failures:
+            raise sqlite3.OperationalError("busy")
+        return finish_turn(*args, **kwargs)
+
+    monkeypatch.setattr(store, "finish_turn", flaky)
+    service._run(rt)
+    assert tid not in service._runtimes
+    assert service._by_client == ({"c": "new"} if cancelled else {})
+    assert notifications[-1] is True
+    if cancelled:
+        assert attempts == ["cancelled", "cancelled"]
+        assert store.get_turn(path, tid)["status"] == ("cancelled" if failures == 1 else "cancelling")
+    else:
+        assert attempts == ["failed"]
+        with pytest.raises(store.Busy):
+            store.claim_turn(path, conversation_id=conv["id"], idempotency_key="next", text="x", context={})
+        assert service.cancel(identity, tid) == "cancelled"
+        assert store.get_turn(path, tid)["reason"] == "no_runtime"
+
+
+def test_claude_lock_release_failure_still_finishes_and_notifies(runtime, monkeypatch, caplog):
+    service, identity, _ = runtime
+    path = identity.db_file()
+    conv = store.create_conversation(path, engine="claude", model="haiku", effort="low", client_id="c",
+                                     mcp_entry={}, title="t")
+    turn, _ = store.claim_turn(path, conversation_id=conv["id"], idempotency_key="k", text="x", context={})
+    tid = turn["id"]
+    rt = chat._Runtime(identity, path, tid, conv["id"], "c", "claude", [], [], b"", False, lambda: None)
+    service._runtimes[tid] = rt
+    service._by_client["c"] = tid
+    monkeypatch.setattr(chat, "engine_problem", lambda *args: "offline")
+    assert service.cancel(identity, tid) == "cancelling"
+
+    def release():
+        raise OSError("owner record write failed")
+
+    rt.claude_lock = SimpleNamespace(release=release)
+    notifications = []
+    monkeypatch.setattr(service, "_notify", notifications.append)
+    service._run(rt)
+    assert "owner record write failed" in caplog.text
+    assert store.get_turn(path, tid)["status"] == "cancelled"
+    assert tid not in service._runtimes and "c" not in service._by_client
+    assert notifications == [tid]
+
+
+def test_cancel_rechecks_runtime_after_waiting_for_finish(runtime, monkeypatch):
+    service, identity, _ = runtime
+
+    @contextlib.contextmanager
+    def finish_while_waiting():
+        service._runtimes.pop("t")
+        yield
+
+    service._runtimes["t"] = SimpleNamespace(identity=identity, emit_lock=finish_while_waiting())
+    reasons = []
+    monkeypatch.setattr(store, "mark_cancelling", lambda *args: pytest.fail("stale runtime"))
+    monkeypatch.setattr(store, "finish_turn", lambda *args, reason: reasons.append(reason))
+    monkeypatch.setattr(store, "get_turn", lambda *args: {"status": "cancelled"})
+    assert service.cancel(identity, "t") == "cancelled"
+    assert reasons == ["no_runtime"]
+
+
 def finish(path, turn_id, timeout=40):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

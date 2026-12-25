@@ -186,6 +186,7 @@ function makeCanvas() {
     },
     prepare: vi.fn(async (scene_id, card_id) => ({ scene_id, card_id, attempt_id: "attempt", generation_id: "new" })),
     state: () => "pending",
+    isRemoved: () => false,
     submit: vi.fn((link, _body, ws, scope) => runSubmission({
       operationId: link.attempt_id, context: { ...scope, workspace: ws, canvasLink: link }, send,
     }, { confirm, apply: (g) => { cards = settleCanvasGenerationAttempt(cards, link.card_id, g.id); } })),
@@ -289,6 +290,28 @@ it("라이브러리 SET이 없으면 원본 폴더 유지, 접수 불명 → 확
   expect(api.discardCapture).not.toHaveBeenCalled();
   expect(ops.discard).not.toHaveBeenCalled();
   expect(queued).toHaveBeenCalledTimes(1);
+});
+
+it("자동 정리된 부분 수정은 캡처와 번호를 재사용하고 복구 불가 409를 알린 다음에만 새로 만든다", async () => {
+  const { HttpError } = await import("../src/lib/http");
+  const { ops, send } = makeCanvas();
+  await open(ops);
+  send.mockRejectedValueOnce(new TypeError("lost")).mockRejectedValueOnce(new HttpError(409, "409: 기존 공간 불일치"));
+  await generate();
+  ops.state = () => "gone";
+  vi.mocked(ops.prepare).mockResolvedValueOnce({ scene_id: "scene", card_id: "opened", attempt_id: "fresh", generation_id: "next" });
+  await generate();
+  const calls = vi.mocked(ops.submit).mock.calls;
+  expect.soft(calls[1][0]).toBe(calls[0][0]);
+  expect(calls[1][1]).toBe(calls[0][1]);
+  expect.soft(calls[1][4]).toBe(true);
+  expect(api.uploadCapture).toHaveBeenCalledOnce();
+  expect(api.discardCapture).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("다시 누르면 새로 만들어 크레딧이 또 나갑니다. 기존 공간 불일치");
+  expect(ops.discard).toHaveBeenCalledWith(calls[0][0]);
+  await generate();
+  expect(calls[2][0].attempt_id).toBe("fresh");
+  expect(api.uploadCapture).toHaveBeenCalledTimes(2);
 });
 
 it("잘못된 태그·미지원 어셋 폴더·노드 삭제는 업로드 전 차단", async () => {

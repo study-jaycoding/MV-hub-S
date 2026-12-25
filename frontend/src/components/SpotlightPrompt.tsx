@@ -302,7 +302,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   const { account, checkAccount } = useAccountStatus(workspace);
   // 프롬프트를 숨겨도 상태줄은 화면 우측 하단에 남으므로 폴링은 계속한다 — 멈추면 점 색이
   // 숨긴 순간에 얼어붙어 '연결됨'인데 실제로는 끊긴 상태를 보여 준다. (숨은 탭 쉼은 훅 안에 있다.)
-  const { hubOk, agentOn } = useSpotlightAgentStatus();
+  const { hubOk, agentOn, hfHold } = useSpotlightAgentStatus();
   // @/# 피커
   const [mention, setMention] = useState<SpotlightMention>(null);
   // 알약을 클릭해 텍스트로 풀어 이름 편집 중인 노드 — 그 안에서는 @가 멘션으로 재감지되지 않게 한다.
@@ -2015,6 +2015,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
           <ServerConsolePanel
             hubOk={hubOk}
             agentOn={agentOn}
+            hfHold={hfHold}
             account={account}
             workspace={workspace}
             onCheckAccount={checkAccount}

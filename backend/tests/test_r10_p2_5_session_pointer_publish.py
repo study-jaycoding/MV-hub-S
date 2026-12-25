@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 
 import pytest
@@ -81,6 +82,28 @@ def _invoke_successful_flow(flow: str):
     )
 
 
+@pytest.mark.parametrize("failed_key", [publish._K_TOKEN, publish._K_ELEV_NAME])
+def test_shared_session_rolls_back_all_required_settings(isolated_account_session, failed_key):
+    keys = (publish._K_URL, publish._K_SERVER_NAME, publish._K_EMAIL, publish._K_TOKEN,
+            publish._K_NAME, publish._K_ROLES, publish._K_ELEV_TOKEN, publish._K_ELEV_EXPIRES,
+            publish._K_ELEV_EMAIL, publish._K_ELEV_NAME)
+    db.ensure_account_db(B_EMAIL, B_UID)
+    with active_account.pinned_account_scope((B_EMAIL, B_UID)):
+        for key in keys:
+            repo.set_setting(key, "previous")
+        before = repo.get_settings(keys)
+        with db.get_connection() as conn:
+            conn.execute(f"CREATE TRIGGER fail_setting BEFORE UPDATE ON app_setting WHEN NEW.key='{failed_key}' "
+                         "BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+
+    with pytest.raises(sqlite3.IntegrityError, match="injected failure"):
+        publish._switch_account_db(B_EMAIL, B_UID, before_publish=lambda: publish._save_shared_session(
+            url=B_URL, email=B_EMAIL, token=B_TOKEN, account={"name": B_NAME}, clear_elevation=True))
+    assert active_account.account_key() == A_EMAIL
+    with active_account.pinned_account_scope((B_EMAIL, B_UID)):
+        assert repo.get_settings(keys) == before
+
+
 @pytest.mark.parametrize("flow", ["login", "register"])
 def test_session_settings_finish_before_pointer_is_published(
     flow, isolated_account_session, monkeypatch
@@ -110,22 +133,27 @@ def test_session_settings_finish_before_pointer_is_published(
     errors: list[BaseException] = []
     published: list[tuple[str, str | None]] = []
     signal_scopes: list[str | None] = []
-    real_set_setting = publish.repo.set_setting
+    real_save = publish.repo.set_settings_atomic
     real_set_active = active_account.set_active
 
-    def blocking_set_setting(key, value):
-        if key == publish._K_TOKEN:
-            assert active_account.account_key() == B_EMAIL
-            token_reached.set()
-            if not release_token.wait(2.0):
-                raise TimeoutError("token 저장 해제 신호를 기다리다 시간 초과")
-        return real_set_setting(key, value)
+    def blocking_save(values):
+        assert values[publish._K_TOKEN] == B_TOKEN
+        assert active_account.account_key() == B_EMAIL
+        for key in (publish._K_ELEV_TOKEN, publish._K_ELEV_EXPIRES, publish._K_ELEV_EMAIL, publish._K_ELEV_NAME):
+            if flow == "login":
+                assert values[key] is None
+            else:
+                assert key not in values
+        token_reached.set()
+        if not release_token.wait(2.0):
+            raise TimeoutError("token 저장 해제 신호를 기다리다 시간 초과")
+        return real_save(values)
 
     def record_set_active(email, uid=None):
         published.append((email, active_account.account_key()))
         return real_set_active(email, uid)
 
-    monkeypatch.setattr(publish.repo, "set_setting", blocking_set_setting)
+    monkeypatch.setattr(publish.repo, "set_settings_atomic", blocking_save)
     monkeypatch.setattr(active_account, "set_active", record_set_active)
     monkeypatch.setattr(
         publish.agent_signals.agent_signals,
@@ -194,20 +222,18 @@ def test_required_setting_failure_keeps_old_pointer_and_surfaces_exception(
     kicks: list[bool] = []
     signals: list[bool] = []
     published: list[str] = []
-    real_set_setting = publish.repo.set_setting
     real_set_active = active_account.set_active
 
-    def failing_set_setting(key, value):
-        if key == publish._K_TOKEN:
-            assert active_account.account_key() == B_EMAIL
-            raise RuntimeError("injected token setting failure")
-        return real_set_setting(key, value)
+    def failing_save(values):
+        assert values[publish._K_TOKEN] == B_TOKEN
+        assert active_account.account_key() == B_EMAIL
+        raise RuntimeError("injected token setting failure")
 
     def record_set_active(email, uid=None):
         published.append(email)
         return real_set_active(email, uid)
 
-    monkeypatch.setattr(publish.repo, "set_setting", failing_set_setting)
+    monkeypatch.setattr(publish.repo, "set_settings_atomic", failing_save)
     monkeypatch.setattr(active_account, "set_active", record_set_active)
     monkeypatch.setattr(
         publish.agent_signals.agent_signals,

@@ -1245,10 +1245,13 @@ _READ_ONLY_ALLOWED = {
 @app.middleware("http")
 @windows_drag.traced_async("read_only_guard")
 async def read_only_guard(request: Request, call_next):
-    if (
-        READ_ONLY
-        and request.method not in ("GET", "HEAD", "OPTIONS")
-        and (request.method, request.url.path) not in _READ_ONLY_ALLOWED
+    # pending은 GET이지만 대기 요청을 선점한다. pending-exists는 조회만 한다.
+    if READ_ONLY and (
+        (request.method == "GET" and request.url.path.rstrip("/") == "/api/gen-requests/pending")
+        or (
+            request.method not in ("GET", "HEAD", "OPTIONS")
+            and (request.method, request.url.path) not in _READ_ONLY_ALLOWED
+        )
     ):
         return JSONResponse({"detail": "읽기 전용 서버입니다(서버 이사 연습·복원 확인용)"}, status_code=403)
     return await call_next(request)
@@ -1506,7 +1509,15 @@ async def trigger_backup(request: Request):
     from .services.backup import backup_now
 
     require_admin(request)
-    path = await asyncio.to_thread(backup_now, reason="manual")  # [지금 백업] — 곁파일에 수동으로 남는다
+    if AUTH_ENABLED:
+        path = await asyncio.to_thread(backup_now, reason="manual")
+    else:
+        epoch = getattr(request.state, "account_epoch", active_account.account_epoch())
+        pin = await asyncio.to_thread(active_account.capture_account_pin)
+        if epoch != active_account.account_epoch():
+            raise HTTPException(status_code=409, detail="계정이 바뀌었습니다. 백업을 다시 눌러 주세요.")
+        with active_account.pinned_account_scope(pin):
+            path = await to_thread_non_abandon(backup_now, reason="manual")
     return {"ok": path is not None, "file": path.name if path else None}
 
 

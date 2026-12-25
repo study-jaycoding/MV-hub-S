@@ -209,6 +209,98 @@ class ResolveTransferTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(loaded["transfer_id"], result["transfer_id"])
         self.assertEqual(loaded["items"][0]["status"], "downloaded")
 
+    async def test_retry_rejects_foreign_roots_and_items(self):
+        original = await self._transfer([self._generation(1, "ep001")], "retry")
+        path = Path(original["manifest_path"])
+        with mock.patch.object(resolve_transfer.project_folders, "render_root_state", return_value={"render_path": str(self.render)}):
+            for change in (
+                {"source_root": str(self.media)}, {"manifest_root": str(self.root)},
+                {"manifest_path": str(self.root / "retry.json")}, {"transfer_id": "another"},
+                {"items": [{"status": "skipped", "local_path": str(self.root / "Render2" / "clip.mp4")}]},
+                {"items": [{"status": "downloaded", "local_path": "clip.mp4"}]},
+                {"items": [{"status": "downloaded", "local_path": str(self.render / ".." / "outside.mp4")}]},
+            ):
+                with self.subTest(change=change):
+                    path.write_text(json.dumps({**original, **change}), encoding="utf-8")
+                    with self.assertRaises(resolve_transfer.ResolveTransferError) as raised:
+                        await resolve_transfer.load_manifest("p1", "retry")
+                    self.assertIn("다시 보내", str(raised.exception))
+                    self.assertFalse(str(raised.exception).endswith("..."))
+                    self.assertEqual(resolve_transfer.list_pending_manifests(["p1"]), [])
+
+    async def test_retry_rejects_external_junction(self):
+        manifest = await self._transfer([self._generation(1, "ep001")], "junction")
+        link = self.render / "linked"
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(self.media), str(link))
+        else:
+            link.symlink_to(self.media, target_is_directory=True)
+        manifest["items"][0]["local_path"] = str(link / "01" / "source-1.mp4")
+        await resolve_transfer.save_manifest(manifest)
+        with mock.patch.object(resolve_transfer.project_folders, "render_root_state", return_value={"render_path": str(self.render)}):
+            with self.assertRaises(resolve_transfer.ResolveTransferError):
+                await resolve_transfer.load_manifest("p1", "junction")
+            self.assertEqual(resolve_transfer.list_pending_manifests(["p1"]), [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows 경로 표기")
+    async def test_retry_accepts_drive_unc_extended_case_and_trailing_separator(self):
+        manifest = await self._transfer([self._generation(1, "ep001")], "drive")
+        path = Path(manifest["manifest_path"])
+        extended = dict(manifest, source_root="\\\\?\\" + str(self.render).upper() + "\\")
+        extended["manifest_path"] = "\\\\?\\" + str(path).upper()
+        path.write_text(json.dumps(extended), encoding="utf-8")
+        with mock.patch.object(resolve_transfer.project_folders, "render_root_state", return_value={"render_path": str(self.render)}):
+            self.assertEqual((await resolve_transfer.load_manifest("p1", "drive"))["manifest_path"], str(path))
+            self.assertEqual([row["transfer_id"] for row in resolve_transfer.list_pending_manifests(["p1"])], ["drive"])
+
+        share = r"\\server\share"
+
+        def mapped(value):
+            return share + value[2:] if value[:2].lower() in (path.drive.lower(), "z:") else value
+
+        manifest["manifest_root"] = "\\\\?\\UNC\\SERVER\\SHARE" + manifest["manifest_root"][2:].upper() + "\\"
+        manifest["manifest_path"] = mapped(str(path))
+        manifest["source_root"] = "\\\\?\\z:" + str(self.render)[2:].upper() + "\\"
+        manifest["items"][0]["local_path"] = mapped(manifest["items"][0]["local_path"])
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with (
+            mock.patch.object(resolve_transfer, "resolve_transfer_roots", return_value=(self.render, self.root / "@davinci")),
+            mock.patch.object(resolve_transfer, "unc_for_drive", side_effect=mapped) as mapping,
+            mock.patch.object(Path, "resolve", lambda p: p),  # 가짜 공유에 실제로 접근하지 않는다.
+        ):
+            loaded = await resolve_transfer.load_manifest("p1", "drive")
+            mapping.side_effect = lambda value: None if value[:2].lower() == "z:" else mapped(value)
+            with self.assertRaisesRegex(resolve_transfer.ResolveTransferError, "다시 보내"):
+                await resolve_transfer.load_manifest("p1", "drive")
+            await resolve_transfer.load_manifest("p1", "drive", for_result=True)
+        self.assertEqual(loaded["manifest_path"], str(path))
+        self.assertEqual(loaded["manifest_root"], str(self.root / "@davinci"))
+
+    async def test_retry_strips_attempt_and_manual_result_accepts_old_count_and_missing_media(self):
+        manifest = await self._transfer([self._generation(i, "ep001") for i in (1, 2)], "legacy")
+        Path(manifest["items"][0]["local_path"]).unlink()
+        manifest["queue"] = {"last_attempt_id": "../../elsewhere"}
+        await resolve_transfer.save_manifest(manifest)
+        with mock.patch.object(resolve_transfer.project_folders, "render_root_state", return_value={"render_path": str(self.render)}):
+            loaded = await resolve_transfer.load_manifest("p1", "legacy")
+            self.assertNotIn("last_attempt_id", loaded.get("queue", {}))
+            manifest["source_root"] = str(self.root / "previous")
+            await resolve_transfer.save_manifest(manifest)
+            body = resolve_integration.ResolveManualResultIn(
+                project_id="p1", transfer_id="legacy", status="complete", total=1, imported=1, skipped=0, error_count=0,
+            )
+            request = Request({"type": "http", "client": ("127.0.0.1", 1)})
+            result = await resolve_integration.record_manual_resolve_result(body, request)
+            self.assertTrue(result["ok"])
+            saved = json.loads(Path(manifest["manifest_path"]).read_text("utf-8"))
+            self.assertEqual(saved["resolve_import"]["total"], 1)
+            saved["manifest_root"] = str(self.root)
+            Path(manifest["manifest_path"]).write_text(json.dumps(saved), encoding="utf-8")
+            with self.assertRaises(HTTPException) as raised:
+                await resolve_integration.record_manual_resolve_result(body, request)
+            self.assertEqual(raised.exception.status_code, 400)
+
     async def test_selection_index_keeps_completed_manifest_paths(self):
         result = await self._transfer(
             [self._generation(1, "ep001/c0010")], "selection-history"
@@ -269,6 +361,48 @@ class ResolveTransferTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([item["transfer_id"] for item in found], ["manual-pending"])
         self.assertEqual(found[0]["manifest_path"], pending["manifest_path"])
+
+    async def test_unconfirmed_save_pending_until_hub_or_menu_confirms(self):
+        from app.resources.resolve import MVHub_Importer as importer
+        from app.services.resolve_bridge import import_manifest_to_current_project
+        from tests.test_resolve_bridge import FakeMediaPool, FakeProject, FakeProjectManager, FakeResolve
+
+        manifest = await self._transfer([self._generation(1, "ep001")], "save-check")
+        manager = FakeProjectManager(FakeProject(FakeMediaPool()))
+        resolve = FakeResolve(manager)
+        request = Request({"type": "http", "client": ("127.0.0.1", 12345)})
+        retry = resolve_integration.ResolveRetryIn(project_id="p1", transfer_id="save-check")
+        with (
+            mock.patch.object(resolve_transfer.project_folders, "render_root_state", return_value={"render_path": str(self.render)}),
+            mock.patch.object(resolve_integration, "run_resolve_import_isolated",
+                              side_effect=lambda m: import_manifest_to_current_project(m, resolve=resolve)),
+        ):
+            self.assertEqual(import_manifest_to_current_project(manifest, resolve=resolve)["imported"], 1)
+            for method in ("hub", "menu"):
+                with self.subTest(method=method):
+                    await resolve_transfer.save_manifest(manifest)
+                    manager.save_result = False
+                    await resolve_integration.retry_resolve_transfer(retry, request)
+                    saved = (await resolve_transfer.load_manifest("p1", "save-check"))["resolve_import"]
+                    self.assertEqual(saved["status"], "complete")
+                    self.assertIs(saved["save_unconfirmed"], True)
+                    pending = resolve_transfer.list_pending_manifests(["p1"])
+                    self.assertEqual([m["transfer_id"] for m in pending], ["save-check"])
+                    manager.save_result = True
+                    if method == "hub":
+                        await resolve_integration.retry_resolve_transfer(retry, request)
+                    else:
+                        with mock.patch.object(importer, "_http_json", side_effect=[
+                            ({"items": pending}, "hub"), ({}, "hub"), ({}, "hub"),
+                        ]) as post:
+                            importer.import_pending(resolve)
+                        self.assertEqual(post.call_args.args[:2], ("POST", "/api/resolve/transfers/manual-result"))
+                        body = resolve_integration.ResolveManualResultIn(**post.call_args.args[2])
+                        await resolve_integration.record_manual_resolve_result(body, request)
+                    confirmed = (await resolve_transfer.load_manifest("p1", "save-check"))["resolve_import"]
+                    self.assertEqual((confirmed["status"], confirmed["skipped"]), ("complete", 1))
+                    self.assertNotIn("save_unconfirmed", confirmed)
+                    self.assertEqual(resolve_transfer.list_pending_manifests(["p1"]), [])
 
     async def test_completed_newest_manifest_does_not_hide_older_pending_limit(self):
         pending = await self._transfer(

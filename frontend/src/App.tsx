@@ -1,4 +1,5 @@
 import { useScopedConfirm } from "./lib/useScopedConfirm";
+import { useConfirmRegenerate } from "./lib/useConfirmRegenerate";
 import { PageTrashPanel } from "./components/scene/PageTrashPanel";
 import { isSceneTrashed, trashCountsByAncestor } from "./lib/sceneTrash";
 import { useMcpScreenActions } from "./lib/useMcpScreenActions";
@@ -65,6 +66,7 @@ import {
 } from "./components/app/SelectionActionBar";
 import { KEY_COLORS } from "./lib/appConstants";
 import { useCanvasGenerationLinks } from "./lib/useCanvasGenerationLinks";
+import { canvasGenerationState, type CanvasGenerationTarget } from "./lib/canvasGenerationRecovery";
 import { useCanvasComfyRuns } from "./lib/useCanvasComfyRuns";
 import { buildComfyRunScene, requestComfyInside } from "./lib/sceneComfyLibrary";
 import { canvasTarget, type CanvasWriteReceipt } from "./features/canvas/api";
@@ -82,6 +84,7 @@ import {
   listScenes,
   parseSceneImport,
   SCENE_IMPORT_MAX_BYTES,
+  sceneCardFor,
   variantIds,
   type SceneRef,
 } from "./lib/scenes";
@@ -137,7 +140,7 @@ import { useSceneCompletionWatcher } from "./lib/useSceneCompletionWatcher";
 import { seedPending } from "./lib/sceneRecentDoneStore";
 import { useHistoryBoardState } from "./lib/useHistoryBoardState";
 import { usePromptDock } from "./lib/usePromptDock";
-import { usePromptCreatedActions } from "./lib/usePromptCreatedActions";
+import { mergeLocalGenerations, usePromptCreatedActions } from "./lib/usePromptCreatedActions";
 import { APP_EVENTS, dispatchAppEvent } from "./lib/appEvents";
 import { useCustomEvent } from "./lib/useCustomEvent";
 import {
@@ -305,7 +308,7 @@ export default function App() {
   const captureCanvasViewRef = useRef<() => void>(() => {});
   const {
     scenes, allScenes = scenes, trashedScenes = [], restorePages, deletePagesForever, activeSceneId, activeScene, detachedIds, sceneAway, attachScene,
-    sceneBinding, setSceneBinding, sceneSelGens, setSceneSelGens, sceneActionRef,
+    sceneBinding, setSceneBinding, sceneSelGens, sceneSelTarget, setSceneSelGens, sceneActionRef,
     flushScenePending, flushBeforeSceneLeave, selectScene, addScene, importSceneSnapshot, relinkSceneRefsNow, findSceneRefs, renameScene,
     removeSceneById,
     canvasDocument, writeBoardSnapshot, refreshSceneById, reorderScenes, changeTabFolder, setSceneWorkspace, backupOnly, importBackupScenes,
@@ -1037,8 +1040,9 @@ export default function App() {
       }),
     [setFacets],
   );
-  const { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration } =
-    useCanvasGenerationLinks({ authReady, scenes: allScenes, canvasDocument, setGens });
+  const { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, refreshCanvasGeneration,
+    isCanvasGenerationRemoved, settleCanvasGeneration, discardCanvasGeneration } =
+    useCanvasGenerationLinks({ authReady, scenes: allScenes, canvasDocument, filtersRef, setGens });
   useCanvasComfyRuns({ authReady, authKey: libraryAuthKey, canvasDocument });
   const selectedGenerations = useMemo(() => generationsByIds(gens, selected), [gens, selected]);
   // MV Agent 계획 카드의 썸네일·상태 — 앱이 이미 읽은 카드에서 찾는다(새 조회 없음, 진행 소켓이 갱신)
@@ -2051,11 +2055,7 @@ export default function App() {
       }
       if (created?.length) {
         mergeFacetTags(created.flatMap((item) => item.tags || []));
-        setGens((prev) => {
-          const ids = new Set(prev.map((x) => x.id));
-          const fresh = created.filter((x) => !ids.has(x.id));
-          return fresh.length ? [...fresh, ...prev] : prev;
-        });
+        mergeLocalGenerations(filtersRef, setGens, created);
       }
       flash("생성 잡을 시작했습니다.");
       void reload();
@@ -2144,6 +2144,7 @@ export default function App() {
     onImport,
     onRecoveryRequeue,
     onRegenerate,
+    isRegenerating,
     onSetSource,
     onUnfinalize,
     onUnpublish,
@@ -2157,13 +2158,24 @@ export default function App() {
     reload,
     workspace: workspaceContext,
   });
-  const { onSceneRegenerate, generateCards, generateCardRuns } = useSceneGenerationSubmission({
+  const { onSceneRegenerate, isSceneRegenerating, generateCards, generateCardRuns } = useSceneGenerationSubmission({
     activeScene, workspaceContext, sceneWorkspaceBlock, generationProjectId: generationScope.project_id,
     batchCount, armedFolder, armedAutoTags, flushScenePending, prepareCanvasGenerationBatch, confirmCanvasGeneration,
-    settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash,
+    refreshCanvasGeneration, isCanvasGenerationRemoved, settleCanvasGeneration, discardCanvasGeneration, onRegenerate, flash,
     reportPromptError: (message) => spotlightPromptRef.current?.reportError(message),
     mergeFacetTags, reload, bumpBoard,
   });
+  // 카드의 ↻ 는 아래 셋만 받는다 — 묻고 나서 보낸다. 묻는 동안 공간이 바뀌면(캔버스는 페이지도) 옛 답으로 보내지 않는다.
+  const confirmRegenerate = useConfirmRegenerate(workspaceContext.scope, workspaceContext.id);
+  const confirmSceneRegenerate = useConfirmRegenerate(workspaceContext.scope, workspaceContext.id, activeScene?.id);
+  // Comfy 결과는 힉스필드 모델이 없어 여기서 다시 만들 수 없다 — Comfy 카드와 그 묶음 창의 ↻ 는 SceneBoard 가 카드를 다시 실행한다.
+  //  공유로 받은 것은 generator 가 비고 model 만 남는다.
+  const regenerateBlocked = (generation: Generation) => generation.generator === "comfy" || generation.model === "comfy"
+    ? t("Comfy 결과는 캔버스의 Comfy 카드에서 다시 실행해 주세요.")
+    : isRegenerating(generation.id) || isSceneRegenerating(generation.id) ? t("재생성 처리 중입니다 — 완료 후 다시 누르세요.") : null;
+  const askRegenerate = confirmRegenerate((generation: Generation) => onRegenerate(generation), regenerateBlocked);
+  const askSceneRegenerate = confirmSceneRegenerate(onSceneRegenerate, regenerateBlocked);
+  const askImport = confirmRegenerate(onImport, regenerateBlocked);
   const draftRequests = useDraftRequests(gens);
   // onCanvas = 캔버스 선택바에서 눌렀다 — 결과를 그 카드에 쌓는다. 워크스페이스(라이브러리)에서 누르면 보이지 않는 캔버스에 잇지 않는다(10-22).
   const draftContextKey = JSON.stringify([libraryAuthKey, workspaceContext.scope, workspaceContext.id]);
@@ -2171,9 +2183,10 @@ export default function App() {
     const key = draftRequestKey(generation.id, generation.job_id || "", resolution);
     return draftRequests.pending.has(key) || (draftRequests.uncertain.has(key) ? "uncertain" : false);
   };
-  const finishDraft = async (generation: Generation, resolution: DraftResolution, onCanvas = true) => {
+  const finishDraft = async (generation: Generation, resolution: DraftResolution, target?: CanvasGenerationTarget) => {
     if (!canFinishDraft(generation)) return;
-    const targetPageId = onCanvas ? activeScene?.id : undefined;
+    const targetPageId = target?.sceneId;
+    if (target && target.sceneId !== activeScene?.id) return;
     let pageBlocked = false;
     const pageCurrent = () => {
       if (targetPageId && (isSceneTrashed(listScenes(null), targetPageId) || relationProblem(listScenes(null), targetPageId))) { pageBlocked = true; flash(t(PAGE_RELATION_MESSAGE)); return false; }
@@ -2186,12 +2199,12 @@ export default function App() {
     if (!attempt) return;
     let link: Awaited<ReturnType<typeof prepareCanvasGenerationBatch>>[number] | undefined;
     try {
-      if (onCanvas && activeScene) {
-        flushScenePending(activeScene.id);
-        const scene = listScenes(null).find((item) => item.id === activeScene.id) ?? activeScene;
-        const card = scene.cards.find((item) => variantIds(item).includes(generation.id));
+      if (target) {
+        flushScenePending(target.sceneId);
+        const scene = listScenes(null).find((item) => item.id === target.sceneId);
+        const card = scene && sceneCardFor(scene.cards, generation.id, target.cardId);
         if (!card) throw new Error("Draft 결과를 쌓을 캔버스 카드를 찾지 못했습니다.");
-        link = (await prepareCanvasGenerationBatch(scene.id, [card.id]))[0];
+        link = (await prepareCanvasGenerationBatch(target.sceneId, [card.id]))[0];
         if (!link) throw new Error("캔버스 저장을 확인하지 못했습니다.");
       }
       const prepared = prepareRegenerateSubmission(generation.id, { finish_draft: true, finish_resolution: resolution }, workspaceContext, link,
@@ -2742,7 +2755,7 @@ export default function App() {
         onDelete={bulkDelete}
         onRestore={bulkRestore}
         onPurge={bulkPurge}
-        onFinishDraft={(generation, resolution) => finishDraft(generation, resolution, false)}
+        onFinishDraft={finishDraft}
         draftBusy={(resolution) => selectedGenerations.length === 1 ? draftBusy(selectedGenerations[0], resolution) : false}
         draftContextKey={draftContextKey} draftRevision={draftRequests.revision}
       />
@@ -2767,14 +2780,14 @@ export default function App() {
         ) : sceneSelGens.length > 0 ? (
           <BoardSelectionActionBar
             selected={sceneSelGens}
-            // 캔버스에서 고른 결과의 업스케일은 그 카드에 쌓는다 — 결과를 가진 생성 카드를 찾는다
             upscaleTarget={(g) => {
-              const card = activeScene?.cards.find((c) => c.kind === "generation" && variantIds(c).includes(g.id));
-              return activeScene && card ? { sceneId: activeScene.id, cardId: card.id } : undefined;
+              if (!sceneSelTarget || sceneSelTarget.sceneId !== activeScene.id) return;
+              const scene = listScenes(null).find(item => item.id === sceneSelTarget.sceneId);
+              return scene && sceneCardFor(scene.cards, g.id, sceneSelTarget.cardId) ? sceneSelTarget : undefined;
             }}
-            onFinishDraft={finishDraft}
+            onFinishDraft={sceneSelTarget && ((g, resolution) => finishDraft(g, resolution, sceneSelTarget))}
             draftBusy={(resolution) => sceneSelGens.length === 1 ? draftBusy(sceneSelGens[0], resolution) : false}
-            draftContextKey={draftContextKey} draftRevision={draftRequests.revision}
+            draftContextKey={JSON.stringify([draftContextKey, sceneSelTarget])} draftRevision={draftRequests.revision}
             projects={projects}
             onShare={boardShare}
             onDownload={bulkDownload}
@@ -2943,14 +2956,14 @@ export default function App() {
           onBulkRemoveAutoTags={onBulkRemoveAutoTags}
           onWorkspaceCommand={onWorkspaceCommand}
           onOpenComments={openCardComment}
-          onRegenerate={onRegenerate}
+          onRegenerate={askRegenerate}
           onPublish={onPublish}
           onUnpublish={onUnpublish}
           onFinalize={onFinalize}
           onUnfinalize={onUnfinalize}
           onReview={onReview}
           canFinalize={canFinalize}
-          onImport={onImport}
+          onImport={askImport}
           onRestore={onRestore}
           dimDeleted={!filters.deleted_only}
       onInfo={handleInfo}
@@ -3051,21 +3064,18 @@ export default function App() {
       flushScenePending(sceneId);
       return (await prepareCanvasGenerationBatch(sceneId, [cardId]))[0] ?? null;
     },
-    // 카드의 지금 기록으로 자리 표 상태를 읽는다 — 대기 표식이 있으면 pending, 결과 id 만 남았으면 복구·정산이 붙인 것
-    state: (link) => {
-      const card = listScenes(null).find((scene) => scene.id === link.scene_id)?.cards.find((item) => item.id === link.card_id);
-      if (card?.pendingGenerationAttempts?.some((attempt) => attempt.attemptId === link.attempt_id)) return "pending";
-      return card && variantIds(card).includes(link.generation_id) ? "attached" : "gone";
-    },
-    submit: async (link, body, ws, scope) => {
+    state: canvasGenerationState,
+    isRemoved: isCanvasGenerationRemoved,
+    submit: async (link, body, ws, scope, restoreMissing) => {
       let pageBlocked = false;
       const result = await runSubmission(prepareCreateSubmission(body, ws, link, { ...scope, isCurrent: () => {
         if (scope.isCurrent && !scope.isCurrent()) return false;
         if ((isSceneTrashed(listScenes(null), link.scene_id) || relationProblem(listScenes(null), link.scene_id))) { pageBlocked = true; return false; }
         return true;
       } }), {
-        confirm: () => resultCanvas.accepts(link.scene_id, link.card_id) && confirmCanvasGeneration([link]),
-        apply: (generation) => settleCanvasGeneration(link, generation),
+        confirm: () => resultCanvas.accepts(link.scene_id, link.card_id)
+          && (restoreMissing ? refreshCanvasGeneration(link, true) : confirmCanvasGeneration([link])),
+        apply: (generation) => isCanvasGenerationRemoved(link) ? discardCanvasGeneration(link) : settleCanvasGeneration(link, generation),
       });
       return pageBlocked && result.error ? { ...result, error: new Error(t(PAGE_RELATION_MESSAGE)) } : result;
     },
@@ -3386,7 +3396,7 @@ export default function App() {
                 onInfo={setInfo}
                 onOpenFolder={openCanvasFolder}
                 onItemMenu={openCanvasGenMenu}
-                onRegenerate={onSceneRegenerate}
+                onRegenerate={askSceneRegenerate}
                 onPublish={onPublish}
                 onUnpublish={onUnpublish}
                 onFinalize={onFinalize}
@@ -3407,7 +3417,7 @@ export default function App() {
                   pendingCount: resolveTransfer.pendingCount,
                 }}
                 variantDraft={{
-                  finish: (generation, resolution) => void finishDraft(generation, resolution),
+                  finish: finishDraft,
                   busy: draftBusy,
                   contextKey: draftContextKey,
                   revision: draftRequests.revision,
@@ -3485,7 +3495,7 @@ export default function App() {
               arrangeSignal={boardArrange}
               onPreview={openPreview}
               onInfo={setInfo}
-              onRegenerate={onRegenerate}
+              onRegenerate={askRegenerate}
               onPublish={onPublish}
               onUnpublish={onUnpublish}
               onFinalize={onFinalize}
@@ -3784,7 +3794,8 @@ export default function App() {
         // 크게 보기 Ctrl 카드 단추(시안 ⑩) — 격자 카드와 같은 동작. 정보는 라이브러리 선택(여러 장이면 비교)을 보지 않는다
         previewCardActions={{
           canFinalize, onReview, onPublish, onUnpublish, onFinalize, onUnfinalize, onSetTags, onSetAutoTags,
-          autoTagOptions: facets.auto_tags, onRegenerate, onImport, onInfo: setInfo, onOpenComments: openCardComment,
+          autoTagOptions: facets.auto_tags, onRegenerate: askRegenerate, onSceneRegenerate: askSceneRegenerate, onImport: askImport,
+          onInfo: setInfo, onOpenComments: openCardComment,
           onOpenFolder: openFolderWindow, myCreatorUid: account?.creator_uid ?? null,
         }}
       />
@@ -3826,7 +3837,7 @@ export default function App() {
         canvas={resultCanvas}
         workspace={workspaceContext}
         onQueued={(g) => {
-          setGens((prev) => (prev.some((p) => p.id === g.id) ? prev : [g, ...prev]));
+          mergeLocalGenerations(filtersRef, setGens, [g]);
           flash("부분 수정 생성을 시작했습니다.");
           postLibraryChanged();
         }}
@@ -3837,7 +3848,7 @@ export default function App() {
         workspace={workspaceContext}
         canvas={resultCanvas}
         onQueued={(g) => {
-          setGens((prev) => (prev.some((p) => p.id === g.id) ? prev : [g, ...prev]));
+          mergeLocalGenerations(filtersRef, setGens, [g]);
           flash("업스케일 생성을 시작했습니다 — 결과는 새 카드로 나옵니다.");
           postLibraryChanged();
         }}

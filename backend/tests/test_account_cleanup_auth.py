@@ -65,6 +65,75 @@ def status_of(token, path="/api/auth/me"):
     return client().get(path, headers=bearer(token)).status_code
 
 
+def test_concurrent_password_change_only_one_wins(server, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from app.routers import auth as router
+
+    barrier = threading.Barrier(2, timeout=10)
+    original = auth.hash_password
+
+    def together(password):
+        barrier.wait()
+        return original(password)
+
+    def change(password):
+        request = SimpleNamespace(state=SimpleNamespace(account={"email": ADMIN}))
+        try:
+            router.change_my_password(router.PasswordChangeIn(current=PASSWORD, password=password), request)
+            return 200
+        except HTTPException as exc:
+            return exc.status_code
+
+    monkeypatch.setattr(auth, "hash_password", together)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(change, ["first123", "second123"]))
+    assert sorted(results) == [200, 401]
+    assert repo.authenticate(ADMIN, ["first123", "second123"][results.index(200)])
+
+
+def test_password_rotation_invalidates_previous_token(server):
+    with db.get_connection() as conn:
+        conn.execute("UPDATE account SET password_changed_at='2026-01-01 00:00:00'")
+    old = token_for(ADMIN)
+    assert status_of(old) == 200
+    for current, new in [(PASSWORD, "first123"), ("first123", "second123"), (None, "111111")]:
+        if current:
+            response = client().post("/api/auth/me/password", headers=bearer(old),
+                                     json={"current": current, "password": new})
+            assert response.status_code == 200
+        else:
+            assert repo.set_password(ADMIN, new)
+        assert status_of(old) == 401
+        old = token_for(ADMIN)
+        assert status_of(old) == 200
+        account = repo.authenticate(ADMIN, new)
+        assert "password_hash" not in account
+    assert len(account["password_changed_at"]) == 32
+
+
+def test_password_change_preserves_validation_and_missing_account_status(server):
+    headers = bearer(token_for(ADMIN))
+    api = client()
+    for current, password, status in [("wrong", "another", 401), (PASSWORD, "bad", 400)]:
+        response = api.post("/api/auth/me/password", headers=headers,
+                            json={"current": current, "password": password})
+        assert response.status_code == status
+    assert api.post("/api/auth/accounts/missing@x.test/reset-password", headers=headers).status_code == 404
+    assert api.get("/api/auth/me", headers=headers).status_code == 200
+
+
+def test_login_cannot_adopt_new_password_stamp(server, monkeypatch):
+    original = auth.verify_password
+
+    def rotate_after_verify(password, stored):
+        valid = original(password, stored)
+        assert repo.set_password(ADMIN, "replaced")
+        return valid
+
+    monkeypatch.setattr(auth, "verify_password", rotate_after_verify)
+    assert repo.authenticate(ADMIN, PASSWORD) is None
+
+
 def test_old_tokens_do_not_come_back_after_delete_and_signup_again_http(server):
     signup_approved()
     stamped, unstamped = token_for(GHOST), auth.make_token(GHOST)

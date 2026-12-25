@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover - Resolve의 구형 Python 2 폴백
     from urllib2 import HTTPError, Request, URLError, urlopen
 
 
-PLUGIN_VERSION = "0.3.2"
+PLUGIN_VERSION = "0.3.3"
 WINDOW_ID = "com.millionvolt.mvhub.importer-result"
 MVHUB_METADATA_KEY = "MV Hub"
 # 허브 push 워커가 가져오기 전에 잡는 것과 **같은** 락 파일. 이 스크립트가 참여하지 않으면
@@ -500,6 +500,7 @@ def _requires_claim(manifest):
 
 def _ready_items(manifest):
     result = []
+    missing = 0
     for item in manifest.get("items") or []:
         if not isinstance(item, dict):
             continue
@@ -508,7 +509,9 @@ def _ready_items(manifest):
         path = str(item.get("local_path") or "")
         if path and os.path.isfile(path):
             result.append(item)
-    return result
+        else:
+            missing += 1
+    return result, missing
 
 
 def _post_result(base, manifest, result):
@@ -571,14 +574,14 @@ def _import_media_items(media_pool, sources):
     return imported
 
 
-def _import_manifest_items(media_pool, project_folder, manifest, ready):
+def _import_manifest_items(media_pool, project_folder, manifest, ready, missing_count):
     """전송 하나를 현재 Media Pool 에 가져온다(호출자가 프로젝트 락을 보유한 상태)."""
     result = {
         "status": "failed",
-        "total": len(ready),
+        "total": len(ready) + missing_count,
         "imported": 0,
         "skipped": 0,
-        "error_count": 0,
+        "error_count": missing_count,
         "error": None,
         "metadata_updated": 0,
     }
@@ -639,6 +642,11 @@ def _import_manifest_items(media_pool, project_folder, manifest, ready):
             result["error_count"] += len(missing)
             result["error"] = str(exc)
 
+    if missing_count:
+        missing_error = "원본 파일 없음 {0}개".format(missing_count)
+        if result["error"]:
+            missing_error += ", " + result["error"]
+        result["error"] = missing_error[:1000]
     ok_count = result["imported"] + result["skipped"]
     result["status"] = (
         "complete"
@@ -673,11 +681,32 @@ def _machine_lock_path(hub_base):
     return str(locks.get("machine_lock_path") or "")
 
 
+def _save_import(manager, started, result):
+    """저장 실패를 결과에 남기고, 이전 폴더를 복원해도 되는 같은 프로젝트인지 반환한다."""
+    same = False
+    try:
+        current = manager.GetCurrentProject()
+        current_id, current_name = _project_identity(current) if current else ("", "")
+        started_id, started_name = started
+        same = bool(current) and (
+            current_id == started_id if current_id and started_id else current_name == started_name
+        )
+        if same and manager.SaveProject():
+            return True
+        error = "Resolve 프로젝트 저장 확인 실패" if same else "Resolve 프로젝트가 바뀌어 저장하지 않았습니다"
+    except Exception as exc:
+        error = "Resolve 프로젝트 저장 확인 실패: {0}".format(exc)
+    result.update(status="failed", imported=0, skipped=0, error_count=result["total"],
+                  error_code="save_failed", error=error[:1000])
+    return same
+
+
 def _import_locked(resolve_obj, manifests, hub_base):
     manager = resolve_obj.GetProjectManager()
     project = manager.GetCurrentProject() if manager else None
     if project is None:
         raise ImporterError("Resolve에서 가져올 프로젝트를 먼저 여세요")
+    started = _project_identity(project)
     media_pool = project.GetMediaPool()
     root = media_pool.GetRootFolder() if media_pool else None
     if root is None:
@@ -688,7 +717,8 @@ def _import_locked(resolve_obj, manifests, hub_base):
     total_imported = 0
     total_skipped = 0
     total_errors = 0
-    total_metadata_updated = 0
+    same_project = True
+    stopped = False
     warnings = []
     for manifest in reversed(manifests):
         if _requires_claim(manifest):
@@ -702,7 +732,7 @@ def _import_locked(resolve_obj, manifests, hub_base):
         if not matches:
             warnings.append("다른 프로젝트 전송은 보류했습니다: {0}".format(mismatch))
             continue
-        ready = _ready_items(manifest)
+        ready, missing_count = _ready_items(manifest)
         if not ready:
             warnings.append(
                 "준비된 원본 파일을 찾지 못해 전송을 보류했습니다: {0}".format(
@@ -723,10 +753,11 @@ def _import_locked(resolve_obj, manifests, hub_base):
         try:
             try:
                 project_folder, label, selected_warnings = _select_project_bin(root, manifest)
-                _check_recovery(manifest, _project_identity(project)[0])
+                _check_recovery(manifest, started[0])
             except Exception as exc:
-                result = {"status": "failed", "total": len(ready), "imported": 0, "skipped": 0,
-                          "error_count": len(ready), "metadata_updated": 0, "error": str(exc),
+                total = len(ready) + missing_count
+                result = {"status": "failed", "total": total, "imported": 0, "skipped": 0,
+                          "error_count": total, "metadata_updated": 0, "error": str(exc),
                           "error_code": getattr(exc, "code", "resolve_error"), "warnings": []}
                 warnings.append(str(exc))
             else:
@@ -734,29 +765,34 @@ def _import_locked(resolve_obj, manifests, hub_base):
                 if project_folder is None:
                     hub = _subfolder(media_pool, root, "MV Hub")
                     project_folder = _subfolder(media_pool, hub, label)
-                result = _import_manifest_items(media_pool, project_folder, manifest, ready)
+                result = _import_manifest_items(media_pool, project_folder, manifest, ready, missing_count)
                 result.update(warnings=selected_warnings, target_root="MV Hub/" + label)
                 warnings.extend(selected_warnings)
+                # 다른 전송에서 저장하지 못한 클립도 기존 클립으로 보인다.
+                if result["imported"] or result["skipped"] or result["metadata_updated"]:
+                    same_project = _save_import(manager, started, result)
+                    if result.get("error_code") == "save_failed":
+                        stopped = True
+                        warnings.append(result["error"])
             total_imported += result["imported"]
             total_skipped += result["skipped"]
             total_errors += result["error_count"]
-            total_metadata_updated += result["metadata_updated"]
             try:
                 _post_result(hub_base, manifest, result)
             except Exception as exc:
                 warnings.append("완료 기록 실패: {0}".format(exc))
         finally:
             project_lock.release()
+        if stopped:
+            break
 
-    if mutation_started and previous_folder is not None:
+    if same_project and mutation_started and previous_folder is not None:
         try:
             media_pool.SetCurrentFolder(previous_folder)
         except Exception:
             pass
-    if (total_imported or total_metadata_updated) and not manager.SaveProject():
-        warnings.append("Resolve 프로젝트 저장 확인 실패")
-    message = "가져오기 완료: 새 원본 {0}개, 기존 {1}개".format(
-        total_imported, total_skipped
+    message = "가져오기 {0}: 새 원본 {1}개, 기존 {2}개".format(
+        "중단" if stopped else "완료", total_imported, total_skipped
     )
     if total_errors:
         message += ", 실패 {0}개".format(total_errors)

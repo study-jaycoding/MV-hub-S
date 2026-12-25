@@ -12,7 +12,7 @@ import type { SavedEditState } from "../src/shared/contracts/editState";
 
 const api = vi.hoisted(() => ({
   editHistory: vi.fn(), editState: vi.fn(), getGeneration: vi.fn(), prepareCreate: vi.fn(),
-  uploadCapture: vi.fn(), thumbOrRaw: (url: string) => url, assetThumbUrl: () => "thumb",
+  uploadCapture: vi.fn(), discardCapture: vi.fn(async () => {}), thumbOrRaw: (url: string) => url, assetThumbUrl: () => "thumb",
 }));
 const media = vi.hoisted(() => ({ fetchBlob: vi.fn(), denied: new Set<string>() }));
 vi.mock("../src/api", () => ({ api }));
@@ -175,6 +175,23 @@ it("restores_video_frames_options_and_extra_refs", async () => {
   expect(body.references.map((r: { file_path: string }) => r.file_path)).toEqual(
     ["/parent", "asset:p|frame.png", "asset:p|frame.png", "/extra", "/other"]);
   expect(api.uploadCapture).toHaveBeenCalledTimes(2);
+});
+
+it("restored_extract_unknown_can_recheck", async () => {
+  const { HttpError } = await import("../src/lib/http");
+  await open({ ...image, model: "nano_banana_3", prompt: "", extractRegionN: 2 });
+  api.uploadCapture.mockResolvedValueOnce({ project: "p", path: "new.png", reused: false, discard_token: "capture" });
+  api.prepareCreate.mockReturnValueOnce(async () => { throw new Error("offline"); })
+    .mockReturnValueOnce(async () => { throw new HttpError(422, "invalid"); });
+  const body = await generate();
+  expect(el(".partial-edit-gen").textContent).toContain("접수 확인");
+  expect(await generate()).toBe(body);
+  expect(el(".partial-edit-gen").textContent).toContain("접수 확인");
+  expect(await generate()).toBe(body);
+  expect(api.prepareCreate).toHaveBeenCalledTimes(3);
+  expect(api.uploadCapture).toHaveBeenCalledOnce();
+  expect(api.discardCapture).not.toHaveBeenCalled();
+  expect(el(".partial-edit-gen").textContent).toContain("Generate");
 });
 
 it("restores_extract_without_other_marks", async () => {

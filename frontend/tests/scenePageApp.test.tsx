@@ -21,6 +21,9 @@ import { createHash } from "node:crypto";
 import { effectiveParent } from "../src/lib/scenePages";
 import { PAGE_RELATION_MESSAGE } from "../src/lib/scenePages";
 import { useSceneGenerationSubmission } from "../src/lib/useSceneGenerationSubmission";
+import { useCanvasGenerationLinks } from "../src/lib/useCanvasGenerationLinks";
+import { useGenerationCardActions } from "../src/lib/useGenerationCardActions";
+import { canvasSceneTarget, openSceneWindow } from "../src/lib/popupWindows";
 import { useSceneComfyExecution } from "../src/lib/useSceneComfyExecution";
 import { recoverCanvasComfyRuns } from "../src/lib/useCanvasComfyRuns";
 import { comfySceneFingerprints } from "../src/lib/sceneComfyInputs";
@@ -271,7 +274,38 @@ async function notebookFixture() {
   return state;
 }
 
+it("접수 복구가 필요한 재생성은 예약한 자리를 걷고 창 이동 잠금을 푼다", async () => {
+  const scene: Scene = { ...base, cards: [{ id: "g", kind: "generation", genId: "gen", x: 0, y: 0 }] };
+  await writeScenesStore({ "local::_none": [scene] });
+  const workspace = { scope: "personal", id: null, name: null } as const;
+  const canvasDocument = createCanvasDocumentPort({ flushPending: vi.fn() });
+  const send = vi.spyOn(http, "jsonFetch").mockRejectedValue(Error("unexpected request"));
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  const discard = vi.fn();
+  const common = { armedAutoTags: new Set<string>(), flash: vi.fn(), reload: async () => {}, bumpBoard: vi.fn() };
+  let submission!: ReturnType<typeof useSceneGenerationSubmission>;
+  function Submit() {
+    const links = useCanvasGenerationLinks({ authReady: false, scenes: [scene], canvasDocument, setGens: vi.fn(), filtersRef: { current: { tab: "compose" } } });
+    const { onRegenerate } = useGenerationCardActions({ ...common, workspace, canFinalize: () => true, navTab: vi.fn() });
+    submission = useSceneGenerationSubmission({ ...common, ...links, onRegenerate, activeScene: scene, workspaceContext: workspace,
+      sceneWorkspaceBlock: null, batchCount: 1, armedFolder: null, flushScenePending: vi.fn(), reportPromptError: vi.fn(),
+      mergeFacetTags: vi.fn(), discardCanvasGeneration: discard.mockImplementation(links.discardCanvasGeneration) });
+    return null;
+  }
+  Object.defineProperty(navigator, "locks", { configurable: true, value: { query: async () => ({ held: [] }), request: vi.fn() } });
+  try {
+    await act(async () => root.render(<Submit />));
+    await act(async () => submission.onSceneRegenerate({ id: "gen", model: "test", execution_phase: "recovery_required" } as Generation));
+    expect(send).not.toHaveBeenCalled();
+    expect(discard).toHaveBeenCalledOnce();
+    expect(listScenes(null)[0].cards[0].pendingGenerationAttempts).toBeUndefined();
+    expect(await openSceneWindow(canvasSceneTarget(scene.id))).toEqual({ ok: false, reason: "blocked" });
+    expect(open).toHaveBeenCalledOnce(); // 창 열기 대역까지 도달했다. 잠겨 있으면 busy로 먼저 반환한다.
+  } finally { Reflect.deleteProperty(navigator, "locks"); }
+});
+
 it.each([false, true])("재생성은 부모 관계 이상을 준비 전·최종 제출 전에 검사한다(준비 중 변경=%s)", async late => {
+  const discard = vi.fn();
   const scene: Scene = { ...child, cards: [{ id: "g", kind: "generation", genId: "generation", x: 0, y: 0 }] };
   await writeScenesStore({ "local::_none": late ? [base, scene] : [scene] });
   const submitted = vi.fn(), flash = vi.fn(), prepare = vi.fn(async () => {
@@ -282,12 +316,14 @@ it.each([false, true])("재생성은 부모 관계 이상을 준비 전·최종 
   function Submit() {
     submission = useSceneGenerationSubmission({ activeScene: scene, workspaceContext: { scope: "personal", id: null, name: null }, sceneWorkspaceBlock: null,
       batchCount: 1, armedFolder: null, armedAutoTags: new Set(), flushScenePending: () => {}, prepareCanvasGenerationBatch: prepare, confirmCanvasGeneration: async () => true,
-      settleCanvasGeneration: () => true, discardCanvasGeneration: () => {}, onRegenerate: submitted, flash, reportPromptError: () => {}, mergeFacetTags: () => {}, reload: () => {}, bumpBoard: () => {} });
+      settleCanvasGeneration: () => true, discardCanvasGeneration: discard, onRegenerate: submitted, flash, reportPromptError: () => {}, mergeFacetTags: () => {}, reload: () => {}, bumpBoard: () => {} });
     return null;
   }
   await act(async () => root.render(<Submit />));
   await act(async () => submission.onSceneRegenerate({ id: "generation", model: "test" } as Generation));
   expect(prepare).toHaveBeenCalledTimes(late ? 1 : 0); expect(submitted).not.toHaveBeenCalled(); expect(flash).toHaveBeenCalledWith(PAGE_RELATION_MESSAGE);
+  expect(discard).toHaveBeenCalledTimes(late ? 1 : 0);
+  if (late) expect(discard).toHaveBeenCalledWith(expect.objectContaining({ generation_id: "next" }));
 });
 it("관계가 깨진 페이지는 Comfy 단독 실행도 외부 요청 없이 막는다", async () => {
   const scene: Scene = { ...child, cards: [{ id: "comfy", kind: "comfy", x: 0, y: 0, comfyCfg: { content: '{"1":{"class_type":"Node","inputs":{}}}' } }] };

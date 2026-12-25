@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from app import db, db_migrations, repo
 from app.repo import asset_registry
 from app.repo import gen_requests as gen_requests_repo
+from app.repo.generation_sync import NO_REVIVE_ERROR
 
 
 class TestGenerationStateEngine:
@@ -82,6 +86,39 @@ class TestGenerationStateEngine:
                 ).fetchone()["status"]
                 == "running"
             )
+
+    def test_no_revive_rejects_running_and_anchor(self):
+        rid, gid = self._request()
+        repo.set_status(gid, "failed", NO_REVIVE_ERROR)
+        assert repo.set_status(gid, "running", "late") == "not_applied"
+        assert not repo.apply_local_anchor(gid, rid, "late")
+        assert repo.get_gen_request(rid)["status"] == "pending"
+        assert repo.get_generation(gid)["error"] == NO_REVIVE_ERROR
+        repo.set_status(gid, "failed", "ordinary")
+        assert repo.apply_local_anchor(gid, rid, "paid")
+        assert repo.get_generation(gid)["status"] == "running"
+
+    def test_same_second_resubmission_has_distinct_token(self):
+        rid, _ = self._request()
+        email = "worker@example.com"
+        fp = {"model": "model", "prompt_sha256": "a" * 64}
+        tokens = []
+        for _ in range(2):
+            repo.claim_pending_requests(email, 1, lease_owner="agent", submission_stage_capable=True)
+            assert repo.begin_request_submission(rid, email, "agent", fp)["transitioned"]
+            stored = repo.get_gen_request(rid)["submission_fingerprint"]
+            assert not repo.begin_request_submission(rid, email, "agent", fp)["transitioned"]
+            assert repo.get_gen_request(rid)["submission_fingerprint"] == stored
+            with db.get_connection() as conn:
+                conn.execute("UPDATE gen_request SET submission_started_at='2026-12-25 00:00:00' WHERE id=?", (rid,))
+            repo.mark_request_recovery_required(rid, email)
+            probe = repo.list_recovery_probe_requests(email)[0]
+            assert probe["fingerprint"] == fp
+            tokens.append(probe["submission_token"])
+            assert tokens[-1] and tokens[-1] == json.loads(stored)["submission_token"]
+            repo.record_recovery_probe_result(rid, email, "no_match", 0, submission_token=tokens[-1])
+            assert repo.prepare_recovery_requeue(rid, email)["status"] == "requeued"
+        assert tokens[0] != tokens[1]
 
     def test_anchor_is_tracking_not_done_and_terminal_requires_asset(self):
         rid, gen_id = self._request()
@@ -389,6 +426,51 @@ class TestGenerationStateEngine:
         assert repo.get_gen_request(rid2)["status"] == "pending"
         assert repo.get_generation(gen_id2)["status"] == "pending"
 
+    @pytest.mark.parametrize("requeue", [repo.prepare_recovery_requeue, repo.requeue_recovery_request])
+    def test_requeue_resets_submission_and_card_in_one_transaction(self, requeue):
+        rid, gen_id = self._request()
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE gen_request SET status='recovery_required', error='hold', provider_status='unknown', "
+                "last_checked_at='old', next_check_at='later', check_failures=2, lease_owner='agent', "
+                "lease_expires_at='later', terminal_at='old', submission_fingerprint=?, submission_started_at='old', "
+                "recovery_probe_status='no_match', recovery_probe_at=datetime('now'), "
+                "recovery_probe_matches=?, recovery_probe_job_id='old-job' WHERE id=?",
+                (json.dumps({"submission_token": "old"}), 0 if requeue is repo.prepare_recovery_requeue else 2, rid),
+            )
+            conn.execute("UPDATE generation SET status='failed', error='hold' WHERE id=?", (gen_id,))
+            # 두 번째 쓰기에서 실패시켜 요청 초기화까지 함께 취소되는지 확인한다.
+            conn.execute("""
+                CREATE TRIGGER reject_card BEFORE UPDATE OF status ON generation
+                WHEN NEW.status='pending' AND EXISTS (
+                    SELECT 1 FROM gen_request WHERE gen_id=NEW.id AND status='pending'
+                )
+                BEGIN SELECT RAISE(ABORT, 'card update failed'); END
+            """)
+        before = repo.get_gen_request(rid)
+        with pytest.raises(sqlite3.IntegrityError, match="card update failed"):
+            requeue(rid, "worker@example.com")
+        assert repo.get_gen_request(rid) == before
+
+        with db.get_connection() as conn:
+            conn.execute("DROP TRIGGER reject_card")
+        result = requeue(rid, "worker@example.com")
+        if requeue is repo.prepare_recovery_requeue:
+            assert result == {"status": "requeued", "gen_id": gen_id}
+        else:
+            assert result == gen_id
+        row = repo.get_gen_request(rid)
+        assert row["status"] == "pending"
+        assert row["check_failures"] == row["recovery_probe_matches"] == 0
+        for field in (
+            "error", "provider_status", "last_checked_at", "next_check_at", "lease_owner",
+            "lease_expires_at", "terminal_at", "submission_fingerprint", "submission_started_at",
+            "recovery_probe_status", "recovery_probe_at", "recovery_probe_job_id",
+        ):
+            assert row[field] is None, field
+        card = repo.get_generation(gen_id)
+        assert card["status"] == "pending" and card["error"] is None
+
     def test_recovery_probe_ledger_holds_multiple_candidates_and_allows_fresh_no_match(self):
         rid, _ = self._request()
         repo.claim_pending_requests(
@@ -416,7 +498,7 @@ class TestGenerationStateEngine:
         assert probes[0]["submission_started_at"]
 
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "multiple", 2
+            rid, "worker@example.com", "multiple", 2, submission_token=probes[0]["submission_token"]
         ) == {"outcome": "multiple", "candidate_count": 2, "job_id": None}
         blocked = repo.prepare_recovery_requeue(rid, "worker@example.com")
         assert blocked["status"] == "candidate_found"
@@ -425,7 +507,7 @@ class TestGenerationStateEngine:
 
         # 뒤의 짧은 최신 목록이 비어도 이전 복수 후보 증거를 지우지 않는다.
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "no_match", 0
+            rid, "worker@example.com", "no_match", 0, submission_token=probes[0]["submission_token"]
         ) == {"outcome": "multiple", "candidate_count": 2, "job_id": None}
         assert repo.prepare_recovery_requeue(rid, "worker@example.com")["status"] == (
             "candidate_found"
@@ -444,7 +526,8 @@ class TestGenerationStateEngine:
         )
         repo.mark_request_recovery_required(rid, "worker@example.com")
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "no_match", 0
+            rid, "worker@example.com", "no_match", 0,
+            submission_token=repo.list_recovery_probe_requests("worker@example.com")[0]["submission_token"],
         ) == {"outcome": "no_match", "candidate_count": 0, "job_id": None}
         assert repo.prepare_recovery_requeue(rid, "worker@example.com") == {
             "status": "requeued",
@@ -467,7 +550,9 @@ class TestGenerationStateEngine:
             rid, "worker@example.com", "agent-2", next_fingerprint
         )
         next_request = repo.get_gen_request(rid)
-        assert json.loads(next_request["submission_fingerprint"]) == next_fingerprint
+        stored = json.loads(next_request["submission_fingerprint"])
+        assert stored.pop("submission_token")
+        assert stored == next_fingerprint
         assert next_request["submission_started_at"]
 
     def test_unique_probe_job_is_persisted_for_exact_anchor_retry(self):
@@ -490,17 +575,18 @@ class TestGenerationStateEngine:
         )
         repo.mark_request_recovery_required(rid, "worker@example.com")
 
+        token = repo.list_recovery_probe_requests("worker@example.com")[0]["submission_token"]
         expected = {
             "outcome": "unique",
             "candidate_count": 1,
             "job_id": "job-exact",
         }
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "unique", 1, "job-exact"
+            rid, "worker@example.com", "unique", 1, "job-exact", submission_token=token
         ) == expected
         # 뒤의 no_match가 유일 후보 증거와 정확한 job id를 지우지 못한다.
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "no_match", 0
+            rid, "worker@example.com", "no_match", 0, submission_token=token
         ) == expected
         probes = repo.list_recovery_probe_requests("worker@example.com")
         assert probes[0]["recovery_probe_status"] == "unique"
@@ -533,18 +619,19 @@ class TestGenerationStateEngine:
         )
         repo.mark_request_recovery_required(rid, "worker@example.com")
 
+        token = repo.list_recovery_probe_requests("worker@example.com")[0]["submission_token"]
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "unreachable", 1
+            rid, "worker@example.com", "unreachable", 1, submission_token=token
         ) is None  # 후보 0 일 때만
         unreachable = {"outcome": "unreachable", "candidate_count": 0, "job_id": None}
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "unreachable", 0
+            rid, "worker@example.com", "unreachable", 0, submission_token=token
         ) == unreachable
         assert repo.list_recovery_probe_requests("worker@example.com") == []
 
         # 그전에 받아 둔 목록의 늦은 no_match 는 unreachable 을 덮지 못한다(fresh 재큐 근거 금지).
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "no_match", 0
+            rid, "worker@example.com", "no_match", 0, submission_token=token
         ) == unreachable
         assert repo.prepare_recovery_requeue(rid, "worker@example.com") == {
             "status": "probe_unreachable",
@@ -556,7 +643,7 @@ class TestGenerationStateEngine:
 
         # 후보 증거는 받는다 — 그 뒤로는 기존 unique 규칙(앵커 대기, 재큐 금지)을 따른다.
         assert repo.record_recovery_probe_result(
-            rid, "worker@example.com", "unique", 1, "job-late"
+            rid, "worker@example.com", "unique", 1, "job-late", submission_token=token
         ) == {"outcome": "unique", "candidate_count": 1, "job_id": "job-late"}
         assert repo.prepare_recovery_requeue(rid, "worker@example.com")["status"] == (
             "candidate_found"

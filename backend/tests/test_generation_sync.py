@@ -8,10 +8,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from app import db, repo
+from app import config, db, repo
 from app.repo import asset_registry
 from app.repo import manage
 from app.repo.generation_sync import NO_REVIVE_ERROR
+from app.routers import ingest
+from app.services import media_cache
 
 
 class GenerationSyncTests(unittest.TestCase):
@@ -50,6 +52,268 @@ class GenerationSyncTests(unittest.TestCase):
             else {"type": "image", "file_path": f"https://cdn.example/{job_id}.png"},
             "references": [],
         }
+
+    def authenticated_account(self, *, link=True):
+        email = "artist@x.test"
+        repo.register(email, "example")
+        if link:
+            repo.set_account_hf_creator(email, "user_me")
+        for guard in (patch.object(ingest, "AUTH_ENABLED", True),
+                      patch.object(ingest, "MANAGE_ENABLED", True),
+                      patch.object(repo, "record_account_status"),
+                      patch.object(ingest, "schedule_telemetry_drain")):
+            guard.start()
+            self.addCleanup(guard.stop)
+        return repo.get_account(email)
+
+    def test_authenticated_ingest_skips_foreign_job_and_url(self):
+        acc = self.authenticated_account()
+        foreign = self.parsed("foreign", creator_uid="user_other")
+        url = "https://cdn.example/user_other/result.png"
+        foreign["asset"]["file_path"] = url
+        repo.apply_synced_jobs([foreign, self.parsed("mine", status="running", creator_uid="user_me"),
+                                self.parsed("empty", status="running", creator_uid=None)], "me")
+        with db.get_connection() as conn:
+            def snapshot():
+                return [tuple(row) for row in conn.execute(
+                    "SELECT g.*, a.* FROM generation g JOIN asset a ON a.generation_id=g.id "
+                    "WHERE g.job_id='foreign'")]
+            before = snapshot()
+        jobs = [{"id": "new-anchor", "result_url": url, "status": "completed"},
+                {"id": "foreign", "status": "failed"},
+                {"id": "mine", "result_url": url + "?mine", "status": "completed"},
+                {"id": "empty", "result_url": url + "?empty", "status": "completed"},
+                {"id": "team", "result_url": url + "?team", "status": "completed"}]
+        out = ingest._ingest_core(acc, jobs, None, {"email": acc["email"]})
+        self.assertEqual((out.skipped, out.errors, out.updated, out.inserted), (2, 0, 2, 1))
+        with db.get_connection() as conn:
+            self.assertTrue(before)
+            self.assertEqual(snapshot(), before)
+            self.assertEqual(dict(conn.execute("SELECT job_id, creator_uid FROM generation")),
+                             {"foreign": "user_other", "mine": "user_me", "empty": "user_me", "team": "user_other"})
+            self.assertEqual({r[0] for r in conn.execute(
+                "SELECT job_id FROM generation JOIN telemetry_outbox ON local_gen_id=id")}, {"mine", "empty"})
+
+    def test_authenticated_ingest_isolates_foreign_reference_and_updates_own(self):
+        acc = self.authenticated_account()
+        old, new = "https://cdn.example/old.png", "https://cdn.example/new.mp4"
+        for rid, uid in (("other", "user_other"), ("mine", "user_me")):
+            item = self.parsed(rid, creator_uid=uid)
+            item["references"] = [{"id": rid, "file_path": old, "type": "image",
+                                   "content_sha": "a" * 64, "content_bytes": 7}]
+            repo.upsert_synced_generation(item, "me")
+        with db.get_connection() as conn:
+            before = dict(conn.execute("SELECT * FROM reference WHERE id='other'").fetchone())
+        job = {"id": "fresh", "status": "completed", "params": {"medias": [
+            {"role": role, "data": {"id": rid, "url": new}}
+            for role, rid in (("@Video1", "other"), ("@Video2", "mine"), ("@Video3", "other"))
+        ]}}
+        for attempt in range(2):
+            out = ingest._ingest_core(acc, [job], None, {"email": acc["email"]})
+            self.assertEqual((out.inserted, out.skipped, out.errors), (1 - attempt, 0, 0))
+            with db.get_connection() as conn:
+                self.assertEqual(dict(conn.execute("SELECT * FROM reference WHERE id='other'").fetchone()), before)
+                rows = conn.execute(
+                    "SELECT r.id,r.file_path,r.type,r.content_sha FROM generation g "
+                    "JOIN gen_reference gr ON gr.generation_id=g.id JOIN reference r ON r.id=gr.reference_id "
+                    "WHERE g.job_id='fresh' ORDER BY gr.position").fetchall()
+                self.assertNotEqual(rows[0]["id"], "other")
+                self.assertEqual(tuple(rows[0])[1:], (new, "video", None))
+                self.assertEqual(tuple(rows[1])[:3], ("mine", new, "video"))
+                self.assertEqual(rows[2]["id"], rows[0]["id"])
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM reference").fetchone()[0], 3)
+
+    def test_authenticated_ingest_preserves_trashed_reference_on_restore(self):
+        from app.repo import trash
+
+        acc = self.authenticated_account()
+        old, new = "https://cdn.example/old.png", "https://cdn.example/new.mp4"
+        original = self.parsed("original", creator_uid="user_other")
+        original["references"] = [{"id": "ref", "type": "image", "file_path": old}]
+        repo.upsert_synced_generation(original, "me")
+        with db.get_connection() as conn:
+            gid = conn.execute("SELECT id FROM generation WHERE job_id='original'").fetchone()[0]
+        self.assertTrue(repo.delete_generation(gid))
+        job = {"id": "fresh", "status": "completed", "params": {"medias": [
+            {"role": role, "data": {"id": "ref", "url": new}} for role in ("@Video1", "@Video2")
+        ]}}
+        out = ingest._ingest_core(acc, [job], None, {"email": acc["email"]})
+        self.assertEqual((out.inserted, out.errors), (1, 0))
+        self.assertTrue(trash.restore_from_trash(gid, account_uid="user_other"))
+        with db.get_connection() as conn:
+            refs = {row["job_id"]: tuple(row)[1:] for row in conn.execute(
+                "SELECT g.job_id,r.id,r.file_path,r.type,COUNT(*) FROM generation g "
+                "JOIN gen_reference gr ON gr.generation_id=g.id JOIN reference r ON r.id=gr.reference_id "
+                "GROUP BY g.job_id,r.id")}
+        self.assertEqual(refs["original"], ("ref", old, "image", 1))
+        self.assertNotEqual(refs["fresh"][0], "ref")
+        self.assertEqual(refs["fresh"][1:], (new, "video", 2))
+
+    def _trash_imported_original(self):
+        acc = self.authenticated_account()
+        original = self.parsed("original", creator_uid="user_other")
+        url = "https://cdn.example/old.png"
+        original["references"] = [
+            {"id": "ref", "type": "image", "file_path": url, "role": role, "position": pos,
+             "content_sha": "a" * 64, "content_bytes": 7}
+            for role, pos in (("@Image1", 2), ("@Image2", 5))
+        ]
+        repo.upsert_synced_generation(original, "me")
+        with db.get_connection() as conn:
+            gid = conn.execute("SELECT id FROM generation WHERE job_id='original'").fetchone()[0]
+        repo.publish(gid, "me")
+        child = repo.import_generation(gid, "me", creator_uid=acc["creator_uid"])
+        self.assertEqual([r[0] for r in self._reference_rows(child)], ["ref", "ref"])
+        self.assertEqual(repo.unpublish(gid), 1)
+        self.assertTrue(repo.delete_generation(gid))
+        return acc, gid, child, url
+
+    @staticmethod
+    def _reference_rows(gid):
+        with db.get_connection() as conn:
+            return [tuple(r) for r in conn.execute(
+                "SELECT r.id,r.file_path,r.type,gr.role,gr.position FROM gen_reference gr "
+                "JOIN reference r ON r.id=gr.reference_id WHERE gr.generation_id=? ORDER BY gr.position",
+                (gid,))]
+
+    @patch.object(config, "AUTH_ENABLED", True)
+    def test_restore_isolates_changed_imported_reference(self):
+        acc, gid, child, old = self._trash_imported_original()
+        new = "https://cdn.example/new.mp4"
+        job = {"id": "fresh", "status": "completed", "params": {"medias": [
+            {"role": "@Video1", "data": {"id": "ref", "url": new}}
+        ]}}
+        out = ingest._ingest_core(acc, [job], None, {"email": acc["email"]})
+        self.assertEqual((out.inserted, out.errors), (1, 0))
+        before = self._reference_rows(child)
+        self.assertEqual(before[0][:3], ("ref", new, "video"))
+        self.assertTrue(repo.restore_from_trash(gid, account_uid="user_other"))
+        restored = self._reference_rows(gid)
+        self.assertEqual([r[1:] for r in restored],
+                         [(old, "image", "@Image1", 2), (old, "image", "@Image2", 5)])
+        self.assertNotEqual(restored[0][0], "ref")
+        self.assertEqual(restored[0][0], restored[1][0])
+        self.assertEqual(self._reference_rows(child), before)
+
+    @patch.object(config, "AUTH_ENABLED", True)
+    def test_restore_reuses_unchanged_imported_reference(self):
+        _, gid, child, _ = self._trash_imported_original()
+        self.assertTrue(repo.restore_from_trash(gid, account_uid="user_other"))
+        self.assertEqual(self._reference_rows(gid), self._reference_rows(child))
+        with db.get_connection() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM reference").fetchone()[0], 1)
+
+    @patch.object(config, "AUTH_ENABLED", True)
+    def test_restore_rejects_unrelated_cache_with_stale_source_url(self):
+        _, gid, child, old = self._trash_imported_original()
+        local = media_cache.local_rel_for(old)
+        repo.update_reference_cache("ref", local, local, old)
+        other = media_cache.local_rel_for("https://cdn.example/other.png")
+        repo.update_reference_cache("ref", other, other, "https://cdn.example/other.png")
+        self.assertTrue(repo.restore_from_trash(gid, account_uid="user_other"))
+        self.assertEqual(self._reference_rows(gid)[0][1:3], (old, "image"))
+        self.assertEqual(self._reference_rows(child)[0][:3], ("ref", other, "image"))
+
+    @patch.object(config, "AUTH_ENABLED", True)
+    def test_restore_keeps_preserved_imported_reference(self):
+        _, gid, child, old = self._trash_imported_original()
+        local = media_cache.local_rel_for(old)
+        repo.update_reference_cache("ref", local, local, old)
+        self.assertTrue(repo.restore_from_trash(gid, account_uid="user_other"))
+        self.assertEqual(self._reference_rows(gid), self._reference_rows(child))
+        self.assertEqual(self._reference_rows(gid)[0][:3], ("ref", local, "image"))
+
+    @patch.object(config, "AUTH_ENABLED", False)
+    def test_local_restore_keeps_changed_imported_reference(self):
+        _, gid, child, _ = self._trash_imported_original()
+        item = self.parsed("fresh")
+        item["references"] = [{"id": "ref", "type": "video", "file_path": "https://cdn.example/new.mp4"}]
+        repo.upsert_synced_generation(item, "me")
+        self.assertTrue(repo.restore_from_trash(gid, account_uid="user_other"))
+        self.assertEqual(self._reference_rows(gid), self._reference_rows(child))
+        self.assertEqual(self._reference_rows(gid)[0][:3], ("ref", "https://cdn.example/new.mp4", "video"))
+
+    def test_authenticated_ingest_reuses_first_reference_id_for_team_roles(self):
+        acc = self.authenticated_account()
+        job = {"id": "team", "status": "completed", "result_url": "https://cdn.example/user_other/out.png",
+               "params": {"medias": [{"role": role, "data": {"id": "new-ref", "url": "https://cdn.example/in.png"}}
+                                     for role in ("@Image1", "@Image2")]}}
+        out = ingest._ingest_core(acc, [job], None, {"email": acc["email"]})
+        self.assertEqual((out.inserted, out.errors), (1, 0))
+        with db.get_connection() as conn:
+            self.assertEqual([tuple(row) for row in conn.execute(
+                "SELECT g.creator_uid,gr.role,gr.reference_id FROM generation g "
+                "JOIN gen_reference gr ON gr.generation_id=g.id ORDER BY gr.position")],
+                [("user_other", "@Image1", "new-ref"), ("user_other", "@Image2", "new-ref")])
+
+    def test_local_sync_keeps_unlinked_reference_id(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO reference(id,type,file_path,source) VALUES('ref','image','old.png','uploaded')")
+        item = self.parsed("local")
+        item["references"] = [{"id": "ref", "type": "video", "file_path": "https://cdn.example/new.mp4"}]
+        self.assertEqual(repo.apply_synced_jobs([item], "me")["inserted"], 1)
+        with db.get_connection() as conn:
+            self.assertEqual([tuple(row) for row in conn.execute("SELECT id,type FROM reference")], [("ref", "video")])
+
+    def test_blocked_ingest_preserves_missing_and_outbox(self):
+        acc = self.authenticated_account()
+        repo.apply_synced_jobs([self.parsed("shared", status="running", creator_uid="user_me"),
+                                self.parsed("ok", status="running", creator_uid="user_me")], "me")
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO generation(id,job_id,worker_id,prompt,status,created_at,creator_uid) "
+                         "VALUES('other','shared','me','p','running','2026-01-01','user_other')")
+            conn.execute("UPDATE generation SET hf_missing=1")
+        jobs = [{"id": job, "status": "failed"} for job in ("shared", "ok")]
+        out = ingest._ingest_core(acc, jobs, None, {"email": acc["email"]})
+        with db.get_connection() as conn:
+            self.assertEqual([tuple(r) for r in conn.execute(
+                "SELECT status,hf_missing FROM generation WHERE job_id='shared'")], [("running", 1)] * 2)
+            self.assertEqual([tuple(r) for r in conn.execute(
+                "SELECT job_id,hf_missing FROM generation JOIN telemetry_outbox ON id=local_gen_id")], [("ok", 0)])
+        self.assertEqual((out.skipped, out.errors, out.updated), (1, 0, 1))
+
+    def test_ingest_uses_linked_identity_not_reported_uid(self):
+        acc = self.authenticated_account(link=False)
+        alias = "acct:" + acc["email"]
+        repo.apply_synced_jobs([self.parsed("first", status="running", creator_uid=alias)], "me")
+        status = {"email": acc["email"]}
+        first = ingest._ingest_core(acc, [{"id": "first", "status": "failed"}], "user_me", status)
+        self.assertEqual((first.linked_uid, first.updated), ("user_me", 1))
+        repo.apply_synced_jobs([self.parsed("legacy", status="running", creator_uid=alias),
+                                self.parsed("other", status="running", creator_uid="user_other")], "me")
+        jobs = [{"id": job, "status": "failed"} for job in ("legacy", "other", "new")]
+        out = ingest._ingest_core(repo.get_account(acc["email"]), jobs, "user_other", status)
+        self.assertEqual((out.linked_uid, out.skipped, out.inserted), ("user_me", 1, 1))
+        with db.get_connection() as conn:
+            self.assertEqual(dict(conn.execute(
+                "SELECT job_id,creator_uid FROM generation JOIN telemetry_outbox ON local_gen_id=id")),
+                {"first": "user_me", "legacy": alias, "new": "user_me"})
+
+    def test_mcp_ingest_skips_foreign_generation(self):
+        acc = self.authenticated_account()
+        repo.apply_synced_jobs([self.parsed("other", status="running", creator_uid="user_other")], "me")
+        body = ingest.IngestMcpIn(items=[{"id": "other", "status": "failed"}],
+                                  account_status={"email": acc["email"]})
+        with patch.object(ingest, "_agent_write_acc", return_value=acc):
+            out = ingest.ingest_mcp(body, None)
+        self.assertEqual((out.skipped, out.errors, out.updated), (1, 0, 0))
+        self.assertEqual(repo.known_job_ids("user_other"), ["other"])
+
+    def test_authenticated_batch_reports_only_committed_jobs(self):
+        repo.apply_synced_jobs([self.parsed("other")], "me")
+        broken = self.parsed("broken")
+        del broken["generation"]["prompt"]
+        jobs = [self.parsed("other"), broken, self.parsed("ok", creator_uid="user_me")]
+        accepted, blocked, changed = set(), set(), set()
+        kwargs = dict(author_uids={"user_me"}, successful_job_ids=accepted, blocked_job_ids=blocked,
+                      changed_job_ids=changed, track_telemetry=True)
+        with patch("app.repo.manage_telemetry.track_ingested_in_connection", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                repo.apply_synced_jobs(jobs, "me", **kwargs)
+        self.assertFalse(accepted or blocked or changed)
+        result = repo.apply_synced_jobs(jobs, "me", **kwargs)
+        self.assertEqual((result["errors"], result["blocked"], result["telemetry_dirty"]), (1, 1, 1))
+        self.assertEqual((accepted, blocked, changed), ({"ok"}, {"other"}, {"ok"}))
 
     def test_batch_insert_update_and_known_job_scope(self) -> None:
         running = self.parsed("job-1", status="running")

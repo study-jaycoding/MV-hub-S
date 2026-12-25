@@ -108,6 +108,27 @@ def test_preservation_finishes_with_six_successes_and_one_internal_error(
     assert retry_claim["attempts"] == 2
 
 
+@pytest.mark.parametrize("error,attachment", [
+    (RuntimeError(), "missing"), (RuntimeError(), "other"),
+    (asyncio.CancelledError(), "own"), (db.DatabaseEpochChanged(), "own"),
+])
+def test_preservation_rethrows_unrelated_or_interrupted_results(monkeypatch, error, attachment):
+    if attachment != "missing":
+        source = error if attachment == "own" else RuntimeError("other download")
+        outcome = generation_media_cache._GenerationMediaCacheOutcome({"cached": 1}, source)
+        setattr(error, generation_media_cache._OUTCOME_ERROR_ATTR, outcome)
+
+    async def fail(_generation):
+        raise error
+
+    monkeypatch.setattr(repo, "get_generation", lambda gid: {"id": gid})
+    monkeypatch.setattr(generation_media_cache, "cache_generation_media", fail)
+    monkeypatch.setattr(repo, "finish_media_preservation", lambda *a, **kw: pytest.fail("unexpected finish"))
+    with pytest.raises(type(error)) as raised:
+        asyncio.run(media_preservation._process_claim({"generation_id": "g"}))
+    assert raised.value is error
+
+
 def test_direct_cache_call_rethrows_the_original_exception(monkeypatch):
     original_error = RuntimeError("original unexpected failure")
     applied_updates: list[tuple] = []

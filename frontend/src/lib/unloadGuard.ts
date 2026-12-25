@@ -1,4 +1,5 @@
 import { askConfirm, askNotice } from "./askConfirm";
+import { t } from "./i18n";
 import { CONFIRM_STALE } from "./useScopedConfirm";
 // 저장하지 못한 것이 있는 동안 창을 닫거나 새로고침하면 브라우저가 한 번 묻게 하는 문지기(beforeunload). 묻는 글은 브라우저의 것이다.
 //  · holdUnload(이름, 켬) — 누가 쥐고 있는 동안만 묻는다(편집 탭의 '저장 안 됨' 문서 · 캔버스 저장 실패 · 작업표 설명 초안 · 부분 수정 창 —
@@ -8,6 +9,7 @@ import { CONFIRM_STALE } from "./useScopedConfirm";
 //    Codex 배포 전 재검토 2026-10-13). 그런 길 가운데 사용자가 미리 고를 수 있는 것(로그아웃·업데이트 완료)은 unloadHeld() 로 먼저 묻는다.
 let changes = 0; // 새로 쥔 횟수 — 묻는 동안 사라질 것이 더 생겼으면 그 답을 쓰지 않는다(저장이 끝나 놓은 것은 그대로 나간다)
 const holders = new Set<string>();
+let planningSave: Promise<void> | null = null;
 const PLACES: Record<string, string> = { "edit-docs": "편집 탭", "scene-save": "캔버스", "task-desc": "작업표 설명", "partial-edit": "부분 수정 창",
   "member-planning": "PM 관리 표", "member-credit": "PM 관리 표", comment: "코멘트", "tag-save": "태그" };
 
@@ -23,6 +25,7 @@ const warn = (event: BeforeUnloadEvent) => {
 };
 
 export function holdUnload(name: string, on: boolean): void {
+  if (!on && name === "member-planning") planningSave = null; // 떠난 표의 저장이 다음 표의 보호를 풀지 않게
   const before = holders.size;
   if (on) holders.add(name);
   else holders.delete(name);
@@ -69,11 +72,31 @@ export const confirmLeaveUnsaved = async (ask: Ask = askConfirm, logout = false)
     ? canLeave(`${unsavedPlaces()}에 저장하지 못한 변경이 있습니다. 로그아웃하면 그 변경은 사라집니다. 계속할까요?`, ask, "로그아웃")
     : canLeave(`${unsavedPlaces()}에 저장하지 못한 변경이 있습니다. 옮겨 적으셨나요? 계속하면 그 변경은 사라집니다.`, ask));
 
-/** 관리 표에 모아 둔 크레딧 입력이 있는가([N명 저장]을 누르기 전) */
-export const creditsUnsaved = (): boolean => holders.has("member-credit");
-/** 관리 표를 떠나기 전 — 모아 둔 크레딧 입력이 있으면 묻는다. 떠나도 되면 true. */
-export const confirmLeaveCredits = async (ask: Ask = askConfirm): Promise<boolean> =>
-  !creditsUnsaved() || canLeave("관리 표에 저장하지 않은 크레딧 입력이 있습니다. 나가면 그 입력은 사라집니다. 나갈까요?", ask);
+/** 관리 표의 크레딧 또는 프로젝트 설정이 아직 저장되지 않았는가 */
+export const creditsUnsaved = (): boolean => holders.has("member-credit") || holders.has("member-planning");
+
+// 저장 큐는 순서대로 끝난다. 마지막 저장 뒤 React 효과보다 먼저 이동할 수 있어 최신 초안을 직접 확인한다.
+export function trackPlanningSave(save: Promise<void>, hasEdits: () => boolean): void {
+  planningSave = save;
+  void save.then(() => {
+    if (planningSave !== save) return;
+    planningSave = null;
+    if (!hasEdits()) holdUnload("member-planning", false);
+  });
+}
+
+export const confirmLeaveCredits = async (ask: Ask = askConfirm): Promise<boolean> => {
+  if (planningSave && holders.has("member-planning")) {
+    // 칸을 떠나며 시작한 저장을 잠깐 기다린다. 충돌 창이나 느린 응답은 이탈 확인으로 돌아간다.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([planningSave, new Promise<void>(resolve => { timer = setTimeout(resolve, 800); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return !creditsUnsaved() || canLeave(t("관리 표에 저장하지 않은 크레딧 또는 프로젝트 설정이 있습니다. 나가면 입력이 사라집니다. 나갈까요?"), ask);
+};
 
 /** 묻기 전에 받아 두고 답한 뒤 견준다 — 달라졌으면 묻는 동안 저장하지 못한 것이 더 생긴 것이다 */
 export const unsavedMark = (): number => changes;

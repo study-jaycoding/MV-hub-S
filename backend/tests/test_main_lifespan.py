@@ -571,6 +571,27 @@ def test_read_only_copy_server_starts_nothing_that_reaches_outside_the_copy(tmp_
     assert started["backup"].called
 
 
+def test_read_only_pending_never_claims(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.routers import gen_requests
+
+    monkeypatch.setattr(main, "READ_ONLY", True)
+    monkeypatch.setattr(gen_requests, "_require_account", lambda request: {"email": "local"})
+    monkeypatch.setattr(gen_requests.agent_signals, "touch", MagicMock())
+    monkeypatch.setattr(gen_requests, "update_in_progress", lambda: True)
+    claim = AsyncMock(return_value=[])
+    monkeypatch.setattr(gen_requests, "_pending_for_account", claim)
+    client = TestClient(main.app, client=("127.0.0.1", 50000))
+    for suffix in ("", "/"):
+        response = client.get("/api/gen-requests/pending" + suffix, follow_redirects=False)
+        assert response.status_code == 403 and "읽기 전용" in response.json()["detail"]
+    claim.assert_not_awaited()
+    assert client.get("/api/gen-requests/pending-exists").json() == {"pending": False}
+    monkeypatch.setattr(main, "READ_ONLY", False)
+    assert client.get("/api/gen-requests/pending").status_code == 200
+    claim.assert_awaited_once()
+
+
 def test_read_only_server_refuses_changes_but_lets_people_sign_in(monkeypatch):
     """저장·미러(렌더 폴더 쓰기·이동)·push·설정 변경은 403, 로그인 예외는 정확한 (메서드, 경로) 쌍만."""
     from fastapi.testclient import TestClient

@@ -1323,7 +1323,8 @@ it("U1 생성 카드의 하단 프롬프트·선택 액션바 연결은 GPU 교�
   await act(async () => root.render(<SceneBoard scene={sceneOf([{ id: "node", kind: "generation", x: 0, y: 0, genId: "g", refs: [] }])}
     onChange={onChange} onBindingChange={binding} onSelectionGens={selection} />));
   await key("a", { ctrlKey: true }); await flush();
-  expect(binding).toHaveBeenLastCalledWith({ sceneId: "s1", cardId: "node", refs: [] }); expect(selection).toHaveBeenLastCalledWith([g]);
+  expect(binding).toHaveBeenLastCalledWith({ sceneId: "s1", cardId: "node", refs: [] });
+  expect(selection).toHaveBeenLastCalledWith([g], { sceneId: "s1", cardId: "node" });
   binding.mockClear(); selection.mockClear(); onChange.mockClear();
   await act(async () => saveGpuBoard(true)); await flush(); await atlasReady();
   expect(phase()).toBe("gpu"); expect(binding).not.toHaveBeenCalled(); expect(selection).not.toHaveBeenCalled(); expect(onChange).not.toHaveBeenCalled();

@@ -50,17 +50,11 @@ export const API_PAUSED_MESSAGE = "다른 탭에서 로그아웃해 이 탭의 �
 export class ApiPausedError extends Error {
   name = "ApiPausedError";
 }
-/** 요청이 실행되지 않은 것이 확실한가 — 멈춤으로 보내지 않았거나 서버가 거절했다(4xx, 408·429 제외). 답을 못 받은 것은 모른다.
- *  409 는 서버가 not-started 표식을 붙였을 때만 — 표식 없는 409(같은 열쇠의 기존 요청·캔버스 충돌)는 이미 접수됐을 수 있다(gen_requests NOT_STARTED). */
+/** 이번 전송만 판정한다. 같은 키의 앞선 응답을 잃었다면 이 거절로 앞선 접수까지 부정할 수 없다. */
 export function surelyNotRun(error: unknown): boolean {
-  if (error instanceof ApiPausedError) return true;
+  if (error instanceof ApiPausedError || (error as { notStarted?: boolean })?.notStarted === true) return true;
   const status = Number((error as { status?: number })?.status);
-  if (status === 409) return (error as { notStarted?: boolean }).notStarted === true;
-  if (status === 503) {
-    const e = error as { notStarted?: boolean; detail?: string };
-    return e.notStarted === true && (e.detail === "asset_root_unreachable" || e.detail === "asset_root_check_busy");
-  }
-  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+  return status >= 400 && status < 500 && ![408, 409, 429].includes(status);
 }
 let apiPause: ApiPause = null;
 const pauseSubs = new Set<() => void>();

@@ -104,6 +104,23 @@ def test_creator_counts_match_full_visible_generation_query(catalog, scope, proj
     assert all(row["is_mine"] == (row["uid"] == "viewer") for row in creators)
 
 
+@pytest.mark.parametrize("tab", ["my", "team"])
+@pytest.mark.parametrize("ids,scope,expected", [
+    (["", "  "], None, {"a", "b", "personal", "unknown"}),
+    ([" ws-b ", "", "ws-b", "  "], None, {"b"}),
+    (["ws-b", "ws-a", "ws-b"], "personal", set()),
+])
+def test_workspace_filter_card_ids_and_counts(catalog, tab, ids, scope, expected):
+    catalog("a", owner="viewer")
+    catalog("b", owner="viewer", workspace="ws-b")
+    catalog("personal", owner="viewer", scope="personal")
+    catalog("unknown", owner="viewer", scope="unknown")
+    filters = dict(tab=tab, account_uid="viewer", workspace_ids=ids, workspace_scope=scope)
+    assert {row["id"] for row in repo.list_generations(**filters)} == expected
+    creators = repo.list_creators(**filters, facet_scope="library" if tab == "my" else None)
+    assert counts(creators) == ({"viewer": len(expected)} if expected or tab == "my" else {})
+
+
 def test_personal_includes_other_visible_creators_but_not_unknown(catalog):
     catalog("a", scope="personal")
     catalog("b", owner="b", scope="personal")

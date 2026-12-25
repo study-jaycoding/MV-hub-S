@@ -412,22 +412,25 @@ def update_project(pid: str, body: ProjectUpdate, request: Request):
     if not repo.get_project(pid):
         raise HTTPException(status_code=404, detail="없는 프로젝트")
     try:
-        if body.name is not None or body.archived is not None:
-            # 이름과 보관 상태를 함께 보낸 PATCH 는 최종 상태 기준으로 한 트랜잭션에서 판정한다.
-            repo.update_project_identity(pid, name=body.name, archived=body.archived, changes=team_changes(request),
-                manual_names=() if _proxy.is_shared_team_server() else project_names.manual_names(actor_id(request)))
-        if body.render_root_path is not None:
-            repo.set_render_root(pid, body.render_root_path)  # 팀 공유 렌더 폴더 경로
-        if body.asset_root_path is not None:
-            repo.set_asset_root(pid, body.asset_root_path)
-        if body.workspace is not None:
-            repo.set_project_workspace(pid, _validated_project_workspace(body.workspace, explicit=True),
-                                       changes=team_changes(request))
+        workspace = _validated_project_workspace(body.workspace, explicit=True) if body.workspace is not None else None
+        identity = body.name is not None or body.archived is not None
+        manual_names = project_names.manual_names(actor_id(request)) if identity and not _proxy.is_shared_team_server() else ()
+        saved = True
+        if workspace is not None or body.render_root_path is not None or body.asset_root_path is not None:
+            saved = repo.patch_project(
+                pid, name=body.name, archived=body.archived, manual_names=manual_names, changes=team_changes(request),
+                render_root_path=body.render_root_path, asset_root_path=body.asset_root_path, workspace=workspace,
+            )
+        elif identity:
+            saved = repo.update_project_identity(pid, name=body.name, archived=body.archived, manual_names=manual_names,
+                                                 changes=team_changes(request))
     except repo.ProjectNameConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    updated = repo.get_project(pid)
+    updated = repo.get_project(pid) if saved else None
+    if not updated:
+        raise HTTPException(status_code=404, detail="없는 프로젝트")
     if body.name is not None or body.archived is not None or body.render_root_path is not None:
         # 성공한 이름·보관·루트 변경 뒤에만 끊는다. 실패한 PATCH가 정상 감시를 잃지 않게 하고,
         # 다음 Assets 조회가 새 경로와 라벨로 다시 등록하게 한다.

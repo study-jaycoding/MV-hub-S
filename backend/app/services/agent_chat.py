@@ -816,14 +816,28 @@ class AgentChat:
                 _remove_images(runtime.image_dir)
             if reaped:
                 if runtime.claude_lock:  # 회수(Job 0개)를 확인했으니 clean 을 쓰고 놓는다 — 못 했으면 쥔 채 남아 다른 허브도 막는다
-                    runtime.claude_lock.release()
-                if runtime.cancelled and status not in ("interrupted",):
-                    status = "cancelled"
-                store.finish_turn(runtime.path, runtime.turn_id, status, reason=reason)  # 상태·끝남 사건·unread 한 번에
-                with self._lock:
-                    self._runtimes.pop(runtime.turn_id, None)
-                    if self._by_client.get(runtime.client_id) == runtime.turn_id:
-                        self._by_client.pop(runtime.client_id, None)
+                    try:
+                        runtime.claude_lock.release()
+                    except Exception:  # noqa: BLE001 — 주인 기록은 그대로 두고 회수된 차례는 끝낸다.
+                        _log.exception("agent chat turn %s: Claude lock release failed", runtime.turn_id)
+                with runtime.emit_lock:  # 취소 접수와 종료 저장·등록 해제를 한 줄로 세운다.
+                    if runtime.cancelled and status != "interrupted":
+                        status = "cancelled"
+                    try:
+                        # cancelling 화면에서는 다시 멈출 수 없으므로 한 번 더 저장한다.
+                        attempts = 2 if runtime.cancelled else 1
+                        for attempt in range(attempts):
+                            try:
+                                store.finish_turn(runtime.path, runtime.turn_id, status, reason=reason)
+                                break
+                            except Exception:  # noqa: BLE001
+                                if attempt + 1 == attempts:
+                                    _log.exception("agent chat turn %s: finish failed", runtime.turn_id)
+                    finally:
+                        with self._lock:
+                            self._runtimes.pop(runtime.turn_id, None)
+                            if self._by_client.get(runtime.client_id) == runtime.turn_id:
+                                self._by_client.pop(runtime.client_id, None)
             else:  # 실행 정보를 쥔 채 남긴다 — 차례는 진행 중으로 남아 다음 차례를 막고, 다음 프로세스 시작 때 끝난 것으로 정리된다
                 _log.warning("agent chat turn %s: process tree not reaped", runtime.turn_id)
             self._notify(runtime.turn_id)
@@ -845,14 +859,16 @@ class AgentChat:
             runtime = self._runtimes.get(turn_id)
         if runtime:
             with runtime.emit_lock:  # 칸 실행 선점과 한 구간 — 취소 표시가 먼저면 선점하지 않는다(설계 A2-2c)
+                with self._lock:
+                    runtime = self._runtimes.get(turn_id)
                 # 상태와 그 사건을 한 트랜잭션 — 끝남(finish_turn)·삭제와 엇갈려도 끝남 뒤에 cancelling 사건이 붙지 않는다
-                stopping = runtime.identity == identity and store.mark_cancelling(path, turn_id)
+                stopping = runtime is not None and runtime.identity == identity and store.mark_cancelling(path, turn_id)
                 if stopping:
                     runtime.cancelled = True
             if stopping:
                 self._terminate(runtime)
                 self._notify(turn_id)
-        elif store.finish_turn(path, turn_id, "cancelled", reason="no_runtime"):  # 이 프로세스에 실행이 없는 남은 줄
+        if runtime is None and store.finish_turn(path, turn_id, "cancelled", reason="no_runtime"):  # 이 프로세스에 실행이 없는 남은 줄
             self._notify(turn_id)
         turn = store.get_turn(path, turn_id)
         return turn["status"] if turn else "missing"

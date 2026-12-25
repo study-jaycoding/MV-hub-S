@@ -23,12 +23,14 @@ CLI:
 
 from __future__ import annotations
 
+import filecmp
 import os
 import logging
 import secrets
 import shutil
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import weakref
@@ -84,29 +86,96 @@ def ensure_account_db(email: str, owner_uid: Optional[str] = None) -> Path:
     if legacy.is_file() and owner_uid:
         _recover_hot_database(legacy, "content")
         schema_compat.inspect_database(legacy, "content")
+    old_stages = []
     if legacy.is_file() and owner_uid and _legacy_owner(legacy) == owner_uid:
         schema_compat.inspect_database(legacy, "content")
         legacy_trash = legacy.parent / "content_hub_trash.db"
+        sources = {"content": legacy}
         if legacy_trash.is_file():
             _recover_hot_database(legacy_trash, "trash")
             schema_compat.inspect_database(legacy_trash, "trash")
-        # 레거시 → 계정 DB 통째 이관(WAL 접은 일관 스냅샷). 휴지통도 같은 폴더로 복사.
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _copy_sqlite(legacy, path)
-        legacy_trash = legacy.parent / "content_hub_trash.db"
-        if legacy_trash.is_file():
-            _copy_sqlite(legacy_trash, path.parent / "content_hub_trash.db")
-        # 에셋 마운트(레거시 단일 파일)도 그 주인 계정 폴더로 이관 — 폴더 목록 보존.
-        legacy_mounts = config.DATA_DIR / "asset_mounts.json"
-        if legacy_mounts.is_file():
-            try:
-                shutil.copy2(legacy_mounts, path.parent / "asset_mounts.json")
-            except OSError:
-                pass
+            sources["trash"] = legacy_trash
+        old_stages = list(path.parent.glob(".migrate-*"))
+        _copy_legacy_account(sources, path)
         print(f"[migrate] 레거시 DB → 계정 DB 이관: {legacy} → {path}")
     init_db(path)  # 빈 DB든 이관본이든 현재 스키마로 보강(멱등)
     _seed_default_worker(path)  # ★기본 작업자('me') 시드 — 없으면 첫 적재가 FK 로 깨진다
+    # 강제 종료 잔여물은 이관 성공 후에만 정리한다. Windows 링크·정션은 건드리지 않는다.
+    for stage in old_stages:
+        try:
+            # is_junction 은 파이썬 3.12+ 전용이다(3.11 의 rmtree 는 정션을 스스로 거절한다).
+            junction = getattr(stage, "is_junction", lambda: False)()
+            if not stage.is_symlink() and not junction and stage.is_dir():
+                shutil.rmtree(stage)
+        except OSError:
+            pass
     return path
+
+
+def _copy_legacy_account(sources: dict[str, Path], path: Path) -> None:
+    """계정 폴더에서 사본 전체를 검증하고, 이관 완료 표식인 콘텐츠 DB를 마지막에 공개한다."""
+    from .services import backup_verify, trash_transfer
+    from .services.sqlite_db import read_only_uri, validate_hub_db
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    trash = path.with_name("content_hub_trash.db")
+    mounts = path.with_name("asset_mounts.json")
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".migrate-", ignore_cleanup_errors=True) as tmp:
+        stage = Path(tmp)
+        content_copy = stage / path.name
+        trash_copy = stage / trash.name
+        copies = {"content": content_copy}
+        if "trash" in sources:
+            copies["trash"] = trash_copy
+        backup_verify.snapshot_database_set(
+            [(role, source, "", None) for role, source in sources.items()],
+            [(role, target, target, None) for role, target in copies.items()],
+        )
+        # 닫힌 스냅샷의 본체만 옮기므로 미반영 저널이 있으면 공개하지 않는다.
+        for side in stage.iterdir():
+            if side.name.endswith(("-wal", "-journal")) and side.stat().st_size:
+                raise OSError(f"이관 사본에 미반영 저널이 있습니다: {side.name}")
+        validate_hub_db(content_copy, require_integrity=True)
+        publish = {}
+        if "trash" in copies:
+            schema_compat.inspect_database(trash_copy, "trash")
+            with closing(sqlite3.connect(read_only_uri(trash_copy, immutable=True), uri=True)) as conn:
+                if conn.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                    raise sqlite3.DatabaseError("이관 휴지통 무결성 검사 실패")
+            publish[trash] = trash_copy
+        trash_transfer.validate_pair(content_copy, copies.get("trash"))
+        legacy_mounts = config.DATA_DIR / mounts.name
+        try:
+            legacy_mounts.stat()
+        except FileNotFoundError:
+            pass
+        else:
+            shutil.copy2(legacy_mounts, stage / mounts.name)
+            publish[mounts] = stage / mounts.name
+            publish[mounts].stat()
+
+        # 중단 뒤 원본이 바뀌었을 수 있다. 동일 사본만 재사용하고 나머지는 이름을 바꿔 보존한다.
+        existing = set(path.parent.iterdir())
+        if path in existing:
+            raise FileExistsError(path)
+        stamp = time.time_ns()
+        sides = [Path(str(target) + suffix) for target in (path, trash)
+                 for suffix in ("-wal", "-shm", "-journal")]
+        for target in (*sides, trash, mounts):
+            if target not in existing:
+                continue
+            if not target.is_file() or target.is_symlink():
+                raise FileExistsError(target)
+            if target in publish and filecmp.cmp(target, publish[target], shallow=False):
+                del publish[target]
+                continue
+            archive = target.with_name(f"{target.name}.before-migrate-{stamp}")
+            if archive in existing:
+                raise FileExistsError(archive)
+            target.rename(archive)
+        for target, staged in publish.items():
+            os.replace(staged, target)
+        os.replace(content_copy, path)
 
 
 def _migrate_db_location(path: Path) -> None:

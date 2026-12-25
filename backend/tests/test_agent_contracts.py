@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -83,7 +84,39 @@ def _load_agent():
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # _submit_one 을 직접 부르는 시험이 자격 파일 없음(매번 CLI 확인)에 걸리지 않게 그대로인 파일을 흉내 낸다.
+    module._credentials_stamp = lambda: ("synthetic", 1, 1)
+    module._ACCT_CYCLE["credentials"] = module._credentials_stamp()
     return module
+
+
+@pytest.mark.parametrize("auth", [False, True])
+@pytest.mark.parametrize("failure", ["short", "io", "incomplete", "exact", "compressed", "chunked", "missing", "invalid"])
+def test_download_ref_short_body_and_partial_error_cleanup(tmp_path, monkeypatch, auth, failure):
+    agent = _load_agent()
+    monkeypatch.setattr(agent.tempfile, "tempdir", str(tmp_path))
+    response = io.BytesIO(b"abc")
+    response.headers = {"Content-Length": "4"}
+    if failure == "missing":
+        response.headers.clear()
+    elif failure == "compressed":
+        response.headers["Content-Encoding"] = "gzip"
+    elif failure == "chunked":
+        response.headers["Transfer-Encoding"] = "chunked"
+    elif failure in ("exact", "invalid"):
+        response.headers["Content-Length"] = "3" if failure == "exact" else "bad"
+    elif failure in ("io", "incomplete"):
+        error = OSError() if failure == "io" else http.client.IncompleteRead(b"b", 2)
+        response.read = MagicMock(side_effect=[b"a", error])
+    target, method = (agent._LOCAL_OPENER, "open") if auth else (agent.urllib.request, "urlopen")
+    with patch.object(target, method, return_value=response):
+        path = agent._download_ref("http://hub", "test", "http://hub/item", ".png", auth=auth)
+    assert response.closed
+    if failure in ("short", "io", "incomplete"):
+        assert path is None
+        assert not list(tmp_path.iterdir())
+    else:
+        assert Path(path).read_bytes() == b"abc"
 
 
 def test_agent_parameter_names_refresh_after_ttl_and_preserve_on_empty_schema():
@@ -1011,7 +1044,8 @@ def test_pending_response_contains_every_field_the_agent_executes():
 def test_gen_request_adapter_builds_claim_url_in_one_place():
     agent = _load_agent()
     with patch.object(agent, "_http", return_value=(200, [])) as http:
-        assert agent._claim_pending("http://hub/", "token-1", 16, "agent-1") == (200, [])
+        account = agent._SubmissionAccount("worker@example.invalid")
+        assert agent._claim_pending("http://hub/", "token-1", 16, "agent-1", account) == (200, [])
 
     call = http.call_args
     parsed = urlsplit(call.args[1])
@@ -1023,7 +1057,7 @@ def test_gen_request_adapter_builds_claim_url_in_one_place():
         "capability": ["workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1,kling-45-v2"],
         "agent_id": ["agent-1"],
     }
-    assert call.kwargs == {"token": "token-1"}
+    assert call.kwargs == {"token": "token-1", "hf_email": account.email, "response_headers": {}}
 
 
 def test_agent_pending_exists_uses_read_only_workspace_capable_route():
@@ -1294,6 +1328,16 @@ def test_account_cycle_snapshot_shares_cli_calls_within_one_cycle() -> None:
         assert [c for c in calls if c[:2] == ("account", "status")]
 
 
+@pytest.mark.parametrize("reply", [None, [], {}, {"email": 3}, {"email": " "}, {"email": "wrong"},
+                                  {"email": "a@b\r\nX: unsafe"}])
+def test_hf_bad_response_never_reuses_previous_cycle(reply):
+    agent = _load_agent()
+    with patch.object(agent, "_cli_json", side_effect=[{"email": "a@example.invalid"}, reply]):
+        assert agent._cycle_account_email("cli") == "a@example.invalid"
+        agent._begin_account_cycle()
+        assert agent._cycle_account_email("cli") is None
+
+
 def test_account_cycle_does_not_cache_transient_cli_failure() -> None:
     """코덱스 P2: 일시 CLI 실패(None)를 사이클에 고정하지 않는다 — 다음 호출이 재시도·복구."""
     agent = _load_agent()
@@ -1315,6 +1359,14 @@ def test_account_cycle_does_not_cache_transient_cli_failure() -> None:
         assert "email" not in agent._ACCT_CYCLE  # 실패는 미캐시
         assert agent._cycle_account_email("cli") == "me@x.com"  # 재시도로 복구
         assert agent._ACCT_CYCLE["email"] == "me@x.com"
+        assert "email_failed" not in agent._ACCT_CYCLE
+
+        agent._begin_account_cycle()
+        with patch.object(agent, "_cli_account_email", return_value=None):
+            assert agent._cycle_account_email("cli") is None
+        agent._cycle_collect_account_status("cli")
+        assert agent._ACCT_CYCLE["email"] == "me@x.com"
+        assert "email_failed" not in agent._ACCT_CYCLE
 
     # collect 실패(acct 비-dict)도 캐시하지 않는다.
     with patch.object(agent, "_collect_account_status", return_value=(None, {"scope": "unknown"})):
@@ -1673,7 +1725,7 @@ def test_execute_pending_claims_only_current_submit_worker_capacity(tmp_path, mo
     }
     claim_limits: list[int] = []
 
-    def claim_once(_server, _token, limit, _agent_id):
+    def claim_once(_server, _token, limit, _agent_id, account):
         claim_limits.append(limit)
         return (200, [request] if len(claim_limits) == 1 else [])
 
@@ -2361,7 +2413,7 @@ def test_agent_submission_stage_adapters_match_server_contract():
     assert urlsplit(recovery_call.args[1]).path == (
         "/api/gen-requests/request-1/recovery-required"
     )
-    assert begin_call.kwargs == {"token": "token-1", "timeout": 15}
+    assert begin_call.kwargs == {"token": "token-1", "timeout": 15, "hf_email": "", "response_headers": {}}
     assert release_call.kwargs == {"token": "token-1"}
     assert recovery_call.kwargs == {"token": "token-1", "timeout": 15}
 
@@ -2386,6 +2438,7 @@ def test_recovery_probe_uniquely_matches_and_anchors_without_create():
     request = {
         "id": "request-1",
         "fingerprint": fingerprint,
+        "submission_token": "current",
         "submission_started_at": "2026-08-20 00:00:00",
         "recovery_required_at": "2026-08-20 00:05:00",
     }
@@ -2415,11 +2468,40 @@ def test_recovery_probe_uniquely_matches_and_anchors_without_create():
         "higgsfield", "list", "--size", "100", timeout=120
     )
     report.assert_called_once_with(
-        "http://hub", "token-1", "request-1", "unique", 1, "job-found"
+        "http://hub", "token-1", "request-1", "unique", 1, "job-found", submission_token="current"
     )
     anchor.assert_called_once_with(
-        "http://hub", "token-1", "request-1", "job-found", verifying=True
+        "http://hub", "token-1", "request-1", "job-found", verifying=True, from_probe=True, submission_token="current"
     )
+
+
+def test_stale_probe_report_does_not_anchor():
+    agent = _load_agent()
+    request = {"id": "rid", "submission_token": "old"}
+    stale = {"applied": False, "outcome": "stale", "candidate_count": 0, "job_id": None}
+    with patch.object(agent, "_read_generate_json", return_value=[{"id": "job"}]), \
+         patch.object(agent, "_matches_submission_fingerprint", return_value=True), \
+         patch.object(agent, "_http", return_value=(200, stale)) as http, patch.object(agent, "_anchor") as anchor:
+        assert agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]})) == 0
+        assert http.call_args.kwargs["body"] == {
+            "outcome": "unique", "candidate_count": 1, "job_id": "job", "submission_token": "old",
+        }
+        assert agent._report_recovery_probe("hub", "token", "rid", "unique", 1, "job", submission_token="old") is None
+        anchor.assert_not_called()
+
+
+def test_outbox_replay_preserves_create_provenance():
+    agent = _load_agent()
+    request = {"id": "rid", "submission_token": "current", "recovery_probe_status": "unique",
+               "recovery_probe_job_id": "job"}
+    with patch.object(agent, "_http", return_value=(200, {"applied": True})) as http, \
+         patch.object(agent, "_outbox_load", return_value=[{"rid": "rid", "job_id": "job"}]), \
+         patch.object(agent, "_outbox_remove") as remove:
+        agent.replay_outbox("hub", "token", "me@example.com")
+        remove.assert_called_once()
+        assert "body" not in http.call_args.kwargs
+        assert agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]})) == 1
+        assert http.call_args.kwargs["body"] == {"from_probe": True, "submission_token": "current"}
 
 
 def test_recovery_probe_keeps_multiple_matches_on_hold():
@@ -2457,7 +2539,7 @@ def test_recovery_probe_keeps_multiple_matches_on_hold():
         assert agent.recovery_probe_pass("http://hub", "token-1", "higgsfield") == 0
 
     report.assert_called_once_with(
-        "http://hub", "token-1", "request-1", "multiple", 2, None
+        "http://hub", "token-1", "request-1", "multiple", 2, None, submission_token=None
     )
     anchor.assert_not_called()
 
@@ -2479,7 +2561,7 @@ def test_recovery_probe_retries_only_persisted_unique_job_without_listing():
 
     read_jobs.assert_not_called()
     anchor.assert_called_once_with(
-        "http://hub", "token-1", "request-1", "job-recorded", verifying=True
+        "http://hub", "token-1", "request-1", "job-recorded", verifying=True, from_probe=True, submission_token=None
     )
 
 
@@ -2515,7 +2597,7 @@ def test_recovery_probe_reports_unreachable_not_absence_when_latest_window_is_fu
         assert agent.recovery_probe_pass("http://hub", "token-1", "higgsfield") == 0
 
     report.assert_called_once_with(
-        "http://hub", "token-1", "request-1", "unreachable", 0, None
+        "http://hub", "token-1", "request-1", "unreachable", 0, None, submission_token=None
     )
     anchor.assert_not_called()
 
@@ -3042,7 +3124,7 @@ def test_recovery_probe_confirms_absence_when_full_window_covers_submission():
         assert agent.recovery_probe_pass("http://hub", "token-1", "higgsfield") == 0
 
     report.assert_called_once_with(
-        "http://hub", "token-1", "request-1", "no_match", 0, None
+        "http://hub", "token-1", "request-1", "no_match", 0, None, submission_token=None
     )
     anchor.assert_not_called()
 

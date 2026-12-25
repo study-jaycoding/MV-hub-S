@@ -7,7 +7,7 @@ from fastapi import HTTPException, Request
 from .. import rbac, repo
 from ..config import AUTH_ENABLED
 from ..deps import require_project_role
-from ..services.request_guards import require_loopback_request
+from ..services.request_guards import require_local_browser_context, require_loopback_request
 from ..usecases import project_names
 
 
@@ -45,14 +45,23 @@ def require_mount_manager(request: Request) -> None:
         if getattr(request.state, "account", None) is None:
             raise HTTPException(status_code=401, detail="로그인이 필요합니다")
         require_loopback_request(request, "폴더 등록은 로컬 허브에서만 가능합니다")
-        return
-    require_loopback_request(request, "폴더 등록은 서버 로컬에서만 가능합니다")
+    else:
+        require_loopback_request(request, "폴더 등록은 서버 로컬에서만 가능합니다")
+    require_local_browser_context(request, "폴더 등록은 로컬 허브에서만 가능합니다")
 
 
 def require_local_assets(request: Request) -> None:
     """공유 서버에서 파일 I/O가 원격 서버 디스크를 노출하지 않게 한다."""
     if AUTH_ENABLED:
         require_loopback_request(request, "Assets 파일 기능은 로컬 허브에서만 사용할 수 있습니다")
+        require_local_browser_context(request, "Assets 파일 기능은 로컬 허브에서만 사용할 수 있습니다")
+
+
+def require_asset_upload(request: Request) -> None:
+    if AUTH_ENABLED:
+        require_local_assets(request)
+    else:
+        require_local_browser_context(request, "Assets 파일 기능은 로컬 허브에서만 사용할 수 있습니다")
 
 
 def require_asset_comment_access(

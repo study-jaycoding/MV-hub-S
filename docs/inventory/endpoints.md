@@ -123,7 +123,7 @@
 | 메서드 | 경로 | 핸들러 | 중앙 프록시 분류(위임 모드에서) | Depends |
 | --- | --- | --- | --- | --- |
 | `POST` | `/api/assets/capture-discard` | `discard_capture` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
-| `POST` | `/api/assets/capture` | `upload_capture` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/capture` | `upload_capture` | 로컬 예외 | `_assets_access.project_name_errors` `_assets_access.require_asset_upload` |
 | `POST` | `/api/assets/clipboard-copy` | `clipboard_copy_files` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `GET` | `/api/assets/file` | `get_file` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `POST` | `/api/assets/import-generations` | `import_generations` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
@@ -136,7 +136,7 @@
 | `POST` | `/api/assets/native-drag-generations` | `native_drag_generations` | 로컬 예외 | `_assets_access.project_name_errors` `_require_native_drag_local_assets` |
 | `POST` | `/api/assets/native-drag` | `native_drag` | 로컬 예외 | `_assets_access.project_name_errors` `_require_native_drag_local_assets` |
 | `GET` | `/api/assets/projects` | `list_projects` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
-| `POST` | `/api/assets/reference-import` | `upload_reference_import` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/reference-import` | `upload_reference_import` | 로컬 예외 | `_assets_access.project_name_errors` `_assets_access.require_asset_upload` |
 | `POST` | `/api/assets/resolve-library/connect-dialog` | `open_resolve_library_connect_dialog` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `GET` | `/api/assets/resolve-library/launch-state` | `resolve_launch_state` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `POST` | `/api/assets/resolve-library/launch` | `launch_resolve_for_library` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
@@ -150,7 +150,7 @@
 | `POST` | `/api/assets/sources/relink` | `relink_broken_sources` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `GET` | `/api/assets/thumb` | `get_thumb` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `GET` | `/api/assets/tree` | `project_tree` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
-| `POST` | `/api/assets/upload` | `upload_assets` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/upload` | `upload_assets` | 로컬 예외 | `_assets_access.project_name_errors` `_assets_access.require_asset_upload` |
 | `GET` | `/api/assets/zip` | `export_zip` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 
 ## `backend/app/routers/assets_metadata.py` — 15개

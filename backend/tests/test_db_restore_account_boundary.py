@@ -185,6 +185,20 @@ def invoke(hub, monkeypatch, route, change=lambda: None):
     return db_transfer.server_restore(hub.request)
 
 
+def test_restore_invalidates_query_fts_cache(hub, monkeypatch):
+    from app.repo import generations_query, identity
+
+    monkeypatch.setenv("CONTENT_HUB_DB", str(hub.paths["fixed"]))
+    monkeypatch.setattr(generations_query, "_FTS_READY", False)
+    monkeypatch.setattr(generations_query, "_FTS_READY_PATH", str(hub.paths["fixed"]))
+    monkeypatch.setattr(identity, "_MY_UID_CACHE", [(str(hub.paths["fixed"]), "old")])
+    assert invoke(hub, monkeypatch, "import")["ok"]
+    assert identity._MY_UID_CACHE[0] is None
+    assert generations_query._FTS_READY is None
+    assert generations_query._FTS_READY_PATH is None
+    assert generations_query._fts_ready()
+
+
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("fixed", (False, True))
 @pytest.mark.parametrize("change", ("email", "uid", "logout"))
@@ -1628,7 +1642,7 @@ def test_full_restore_http_entry_returns_relogin_and_restored_members(full_resto
     state = full_restore
     selected_id = backup_manifest.seal(state.manifest)["backup_set_id"]
     route = "/api/db/server-restore" + (f"/{selected_id}" if versioned else "")
-    with TestClient(app, client=("127.0.0.1", 50321)) as client:
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50321)) as client:
         response = client.post(route)
     assert response.status_code == 200, response.text
     assert response.json()["relogin_required"]

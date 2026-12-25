@@ -34,6 +34,26 @@ function submitThroughCommonPath(io: McpExecutionPorts): McpExecutionPorts {
 }
 
 describe("MCP plan execution boundaries", () => {
+  it("오류 없는 준비 중단은 캔버스·승인 카드 확인 안내를 보존한다", async () => {
+    const io = ports();
+    io.submit = async () => ({ outcome: { kind: "prepare_failed", reasonCode: "destination_unconfirmed" } });
+    await executeMcpPlan(record(), io);
+    expect(io.state).toHaveBeenLastCalledWith(expect.anything(), 0, "rejected", "선택 캔버스 또는 승인 카드가 바뀌었거나 저장을 확인하지 못해 제출하지 않았습니다.");
+  });
+  it.each([502, 503])("표식 있는 %i의 상태와 안내 모두 거절이며 오류 원문은 저장하지 않는다", async status => {
+    const io = ports();
+    io.submit = async () => { throw Object.assign(new Error("private"), { status, notStarted: true }); };
+    await executeMcpPlan(record(), io);
+    expect(io.state).toHaveBeenLastCalledWith(expect.anything(), 0, "rejected", expect.stringContaining("거절"));
+    expect(JSON.stringify(vi.mocked(io.state).mock.calls)).not.toContain("private");
+  });
+  it("접수 불명 결과는 뒤의 422로 거절 안내를 하지 않는다", async () => {
+    const io = ports();
+    io.submit = async () => ({ outcome: { kind: "acceptance_unknown", operationId: "op" }, error: { status: 422 } });
+    await expect(executeMcpPlan(record(), io)).rejects.toThrow();
+    expect(io.state).toHaveBeenLastCalledWith(expect.anything(), 0, "uncertain", expect.stringContaining("접수 여부"));
+    expect(io.discard).not.toHaveBeenCalled();
+  });
   it("카드 저장이 실패하면 생성 요청을 보내지 않는다", async () => {
     const io = ports();
     io.persistCards = vi.fn(async () => { throw new Error("storage"); });

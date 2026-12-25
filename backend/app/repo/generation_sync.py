@@ -13,6 +13,7 @@ from ..generation_result import stored_error
 from ..workspace_context import normalize_workspace_context, workspace_columns
 from ._common import _cached_or_remote, new_id
 from . import asset_registry
+from .asset_sync import own_reference, reference_used_by_other
 from .generation_references import _link_reference, _upsert_reference
 
 
@@ -109,6 +110,14 @@ def _upsert_synced(
         result_url = None
 
     if True:
+        # 인증 적재는 아래 LIMIT 1이 고르지 않은 같은 번호의 행도 후처리 전에 확인한다.
+        if author_uids is not None and not share_import and any(
+            row["creator_uid"] and row["creator_uid"] not in author_uids
+            for row in conn.execute(
+                "SELECT creator_uid FROM generation WHERE id=? OR job_id=?", (job_id, job_id)
+            )
+        ):
+            return "blocked"
         # 이미 이 잡을 대표하는 행이 있는가? — 동기화본(id=job_id) 이거나
         # 로컬 생성본(job_id 컬럼=job_id). 있으면 그 행을 갱신해 중복 삽입을 막는다.
         existing = conn.execute(
@@ -176,7 +185,11 @@ def _upsert_synced(
             workspace_filled = (
                 existing["workspace_scope"] == "unknown" and workspace_scope != "unknown"
             )
-            creator_filled = not existing["creator_uid"] and bool(g.get("creator_uid"))
+            creator_uid = g.get("creator_uid")
+            if author_uids is not None and not share_import and not existing["creator_uid"]:
+                # 계정의 실제 UID를 우선하고, 첫 연결 전에는 acct: 별칭만 있을 수 있다.
+                creator_uid = min(author_uids, key=lambda uid: uid.startswith("acct:"), default=None)
+            creator_filled = not existing["creator_uid"] and bool(creator_uid)
             model_filled = not existing["model"] and bool(g.get("model"))
             # 아래 UPDATE 와 같은 값을 쓴다 — 사유가 바뀌었는지 판정에도 써야 하기 때문이다.
             # (규칙 설명은 UPDATE 바로 위 주석에 있다)
@@ -198,7 +211,7 @@ def _upsert_synced(
             # adopt(URL 매칭)면 job_id 를 권위값으로 덮어씀, 아니면 기존 보존(COALESCE).
             # sort_ts 는 힉스필드 정밀 epoch 으로 갱신 → 로컬 생성본도 힉스필드 순서에 정렬(있을 때만).
             job_id_set = "job_id=?" if adopt else "job_id=COALESCE(job_id, ?)"
-            # 작성자: 동기화·ingest 는 새 값 우선(종전). 공유 서버 인증 발행(author_uids)은 번들의 작성자가 주장일 뿐이라
+            # 작성자: 일반 동기화는 새 값 우선. 인증 발행·적재(author_uids)는 입력의 작성자가 주장일 뿐이라
             # 기존의 비어 있지 않은 작성자를 지키고 빈 칸만 채운다 — 덮으면 B 가 자기 행을 A 의 것으로 넘길 수 있었다.
             creator_set = (
                 "creator_uid=COALESCE(NULLIF(creator_uid, ''), ?)" if author_uids is not None
@@ -220,7 +233,7 @@ def _upsert_synced(
                     g["model"],
                     json.dumps(merged_params, ensure_ascii=False),
                     g.get("sort_ts"),
-                    g.get("creator_uid"),
+                    creator_uid,
                     workspace_scope,
                     workspace_id,
                     workspace_name,
@@ -348,13 +361,26 @@ def _upsert_synced(
             "SELECT 1 FROM gen_reference WHERE generation_id=? LIMIT 1", (target_id,)
         ).fetchone()
         if not has_refs:
+            isolated_ids = {}
             for position, ref in enumerate(parsed.get("references", [])):
                 is_img = ref["type"] == "image"
                 fp, thumb, src = _cached_or_remote(ref["file_path"], is_img)
+                ref_id = None if redacted_import and not server else ref.get("id")
+                # 남의 행은 지문·경로도 복사하지 않는다. 한 카드의 여러 역할은 같은 새 ID를 쓴다.
+                if ref_id and author_uids is not None:
+                    if ref_id not in isolated_ids:
+                        # 연결이 끊긴 기존 행도 휴지통에서 복원할 카드가 쓸 수 있다.
+                        unlinked = conn.execute(
+                            "SELECT 1 FROM reference r WHERE r.id=? AND NOT EXISTS "
+                            "(SELECT 1 FROM gen_reference gr WHERE gr.reference_id=r.id)",
+                            (ref_id,),
+                        ).fetchone() is not None
+                        isolate = unlinked or reference_used_by_other(conn, ref_id, author_uids)
+                        isolated_ids[ref_id] = new_id() if isolate else ref_id
+                    ref_id = isolated_ids[ref_id]
                 rid = _upsert_reference(
                     conn,
-                    # A received public reference must not overwrite a shared reference row of a local original.
-                    ref_id=None if redacted_import and not server else ref.get("id"),
+                    ref_id=ref_id,
                     type_=ref["type"],
                     file_path=fp,
                     # 번들이 실어 온 @소스명 보존(없으면 'uploaded') — create_local_generation 과 동일 규칙.
@@ -370,12 +396,15 @@ def _upsert_synced(
 
         if redacted_import and server:
             rows = [dict(row) for row in conn.execute(
-                "SELECT r.* FROM reference r JOIN gen_reference gr ON gr.reference_id=r.id WHERE gr.generation_id=?",
+                "SELECT DISTINCT r.* FROM reference r JOIN gen_reference gr ON gr.reference_id=r.id WHERE gr.generation_id=?",
                 (target_id,))]
             _, safe_rows = public_comfy_copy(merged_params, rows, is_comfy=True)
             for row in safe_rows:
+                rid = row["id"]
+                if has_refs and author_uids is not None:
+                    rid = own_reference(conn, target_id, rid, author_uids)
                 conn.execute("UPDATE reference SET file_path=?, source=?, source_url=?, thumbnail_path=? WHERE id=?",
-                             (row["file_path"], row["source"], row["source_url"], row["thumbnail_path"], row["id"]))
+                             (row["file_path"], row["source"], row["source_url"], row["thumbnail_path"], rid))
 
         # ★공유 전용 share_url 백필 — 로컬 토큰 레퍼런스(asset:캡쳐 등)에도 힉스필드 공개 URL 을 보관해
         # 두면, 팀에 공유했을 때 받는 쪽이 내 PC 파일 없이도 그 소스를 쓸 수 있다. 로컬 동작(file_path/
@@ -389,18 +418,21 @@ def _upsert_synced(
         }
         if synced_urls:
             local_refs = conn.execute(
-                "SELECT gr.reference_id,r.file_path,r.source_url FROM gen_reference gr "
+                "SELECT DISTINCT gr.reference_id,r.file_path,r.source_url FROM gen_reference gr "
                 "JOIN reference r ON r.id=gr.reference_id WHERE gr.generation_id=? "
-                "ORDER BY gr.rowid",
+                "AND r.share_url IS NULL",
                 (target_id,),
             ).fetchall()
             for lr in local_refs:
                 identified = synced_urls.intersection({lr["file_path"], lr["source_url"]})
                 if len(identified) == 1:
                     url = identified.pop()
+                    rid = lr["reference_id"]
+                    if has_refs and author_uids is not None:
+                        rid = own_reference(conn, target_id, rid, author_uids)
                     conn.execute(
                         "UPDATE reference SET share_url=COALESCE(share_url, ?) WHERE id=?",
-                        (url, lr["reference_id"]),
+                        (url, rid),
                     )
 
     return result
@@ -505,6 +537,9 @@ def apply_synced_jobs(
     changed_job_ids: Optional[set[str]] = None,
     track_telemetry: bool = False,
     adopt_owner_uid: Optional[str] = None,
+    author_uids: Optional[set[str]] = None,
+    successful_job_ids: Optional[set[str]] = None,
+    blocked_job_ids: Optional[set[str]] = None,
 ) -> dict[str, int]:
     """동기화 잡 묶음을 **한 커넥션·한 트랜잭션**으로 업서트 + hf_missing 해제. 카운트 반환.
 
@@ -518,6 +553,11 @@ def apply_synced_jobs(
         counts.update(telemetry_dirty=0, telemetry_backfilled=0)
     committed_changes: set[str] = set()
     processed_job_ids: set[str] = set()
+    blocked: set[str] = set()
+    author_options = {}
+    if author_uids is not None:
+        counts["blocked"] = 0
+        author_options["author_uids"] = author_uids
     job_ids = [
         p["generation"]["id"]
         for p in jobs
@@ -548,22 +588,32 @@ def apply_synced_jobs(
                             tombstoned,
                             workspace,
                             adopt_owner_uid,
+                            **author_options,
                         )
                         counts[result] += 1
-                        if result in {"inserted", "updated"}:
-                            job_id = (parsed.get("generation") or {}).get("id")
-                            if job_id:
-                                committed_changes.add(str(job_id))
                         job_id = (parsed.get("generation") or {}).get("id")
+                        if result == "blocked":
+                            blocked.add(str(job_id))
+                            continue
                         if job_id:
                             processed_job_ids.add(str(job_id))
+                            if result in {"inserted", "updated"}:
+                                committed_changes.add(str(job_id))
                     except Exception as e:  # noqa: BLE001 — 잡 1건 실패가 전체 동기화를 막지 않게
                         conn.execute("ROLLBACK TO j")
                         counts["errors"] += 1
                         print(f"[sync] 잡 1건 건너뜀: {e}")
                     finally:
                         conn.execute("RELEASE j")
-                if job_ids:
+                if author_uids is not None:
+                    if processed_job_ids and author_uids:
+                        ph = ",".join("?" * len(processed_job_ids))
+                        owners = ",".join("?" * len(author_uids))
+                        conn.execute(
+                            f"UPDATE generation SET hf_missing=0 WHERE job_id IN ({ph}) "
+                            f"AND creator_uid IN ({owners})", [*processed_job_ids, *author_uids]
+                        )
+                elif job_ids:
                     ph = ",".join("?" * len(job_ids))
                     conn.execute(
                         f"UPDATE generation SET hf_missing=0 WHERE job_id IN ({ph})", job_ids
@@ -576,6 +626,7 @@ def apply_synced_jobs(
                         sorted(processed_job_ids),
                         committed_changes,
                         None,
+                        **author_options,
                     )
                     counts["telemetry_dirty"] = dirty_count
                     counts["telemetry_backfilled"] = backfilled_count
@@ -589,4 +640,8 @@ def apply_synced_jobs(
     # 앞서 dirty 처리되는 것을 막는다.
     if changed_job_ids is not None:
         changed_job_ids.update(committed_changes)
+    if successful_job_ids is not None:
+        successful_job_ids.update(processed_job_ids)
+    if blocked_job_ids is not None:
+        blocked_job_ids.update(blocked)
     return counts

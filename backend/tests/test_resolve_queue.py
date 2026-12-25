@@ -108,6 +108,7 @@ class AcceptContractTests(ResolveQueueTestBase):
         generations = [self._generation(1)]
         manifest = {
             "transfer_id": "direct-1",
+            "resolve_target": {"project_id": "resolve-1", "project_name": "EP01_EDIT"},
             "project_id": "p1",
             "project_name": "테스트 프로젝트",
             "total": 1,
@@ -125,8 +126,8 @@ class AcceptContractTests(ResolveQueueTestBase):
         }
         body = resolve_integration.ResolveTransferIn(
             gen_ids=["generation-01"],
-            resolve_project_id="resolve-1",
-            resolve_project_name="EP01_EDIT",
+            resolve_project_id=" resolve-1 ",
+            resolve_project_name=" EP01_EDIT ",
         )
         with (
             mock.patch.object(
@@ -173,9 +174,48 @@ class AcceptContractTests(ResolveQueueTestBase):
         self.assertEqual(response["transfer_id"], "direct-1")
         self.assertEqual(response["resolve_target"]["project_name"], "EP01_EDIT")
         self.assertEqual(response["resolve_import"], imported)
-        transfer.assert_awaited_once_with("p1", generations)
+        transfer.assert_awaited_once_with("p1", generations, resolve_target=manifest["resolve_target"])
         importer.assert_called_once_with(manifest)
-        self.assertEqual(save.await_count, 2)
+        save.assert_awaited_once_with(manifest)
+
+    async def test_target_present_in_every_manifest_write(self):
+        target = {"project_id": "resolve-1", "project_name": "EP01_EDIT"}
+        writes = []
+
+        def capture(path, manifest):
+            writes.append(manifest.get("resolve_target"))
+
+        with mock.patch.object(resolve_transfer, "_write_manifest", side_effect=capture), \
+                mock.patch.object(resolve_transfer, "_MANIFEST_CHECKPOINT_ITEMS", 1):
+            result = await resolve_transfer.transfer_generations("p1", [self._generation(1)], resolve_target=target)
+        self.assertEqual(writes, [target] * 3)
+        self.assertIsNot(result["resolve_target"], target)
+        empty = resolve_integration.ResolveTransferIn(gen_ids=["generation-01"], resolve_project_name=" ")
+        self.assertNotIn("resolve_target", await resolve_integration._prepare_sources("p1", [self._generation(1)], empty))
+        blank = await resolve_transfer.transfer_generations("p1", [self._generation(1)], resolve_target={"project_id": " "})
+        self.assertNotIn("resolve_target", blank)
+
+    async def test_result_save_failure_preserves_import_and_warns(self):
+        for retry in (False, True):
+            for error in (resolve_transfer.ResolveTransferError("unsafe"), OSError("offline")):
+                imported = {"status": "complete", "imported": 1, "warnings": ["existing"]}
+                with (
+                    self.subTest(retry=retry, error=error),
+                    mock.patch.object(resolve_integration, "_authorized_generations", return_value=("p1", [self._generation(1)])),
+                    mock.patch.object(resolve_integration, "load_manifest", return_value={"transfer_id": "retry"}),
+                    mock.patch.object(resolve_integration, "run_resolve_import_isolated", return_value=imported) as worker,
+                    mock.patch.object(resolve_integration, "save_manifest", side_effect=error),
+                ):
+                    if retry:
+                        body = resolve_integration.ResolveRetryIn(project_id="p1", transfer_id="retry")
+                        response = await resolve_integration.retry_resolve_transfer(body, _local_request())
+                    else:
+                        body = resolve_integration.ResolveTransferIn(gen_ids=["generation-01"])
+                        response = await resolve_integration._create_resolve_transfer_pinned(body, _local_request())
+                    worker.assert_called_once()
+                    result = response["resolve_import"]
+                    self.assertEqual((result["status"], result["imported"]), ("complete", 1))
+                    self.assertEqual(result["warnings"], ["existing", f"전송 기록을 저장하지 못했습니다: {error}"])
 
 
 class ManifestCoexistenceTests(ResolveQueueTestBase):
@@ -515,9 +555,7 @@ class AcceptAccountPinTests(ResolveQueueTestBase):
         body = resolve_integration.ResolveTransferIn(
             gen_ids=["generation-01"], resolve_project_id="resolve-1", resolve_project_name="EP01_EDIT"
         )
-        manifest = {"transfer_id": "t-prep", "project_id": "p1", "items": []}
-        # 원본 준비 안(체크포인트)에서 / 준비 뒤 가져올 대상을 적다가 — 둘 다 Resolve 를 건드리기 전이다.
-        for prepare_error, target_save_error in ((OSError(5, "Input/output error"), None), (None, OSError(28, "No space left on device"))):
+        for prepare_error in (OSError(5, "Input/output error"), OSError(28, "No space left on device")):
             with (
                 mock.patch.object(active_account.config, "AUTH_ENABLED", False),
                 mock.patch.object(resolve_integration, "_capture_account_pin", return_value=("local", None)),
@@ -528,9 +566,8 @@ class AcceptAccountPinTests(ResolveQueueTestBase):
                 mock.patch.object(resolve_integration._proxy, "proxying", return_value=False),
                 mock.patch.object(
                     resolve_integration, "transfer_generations",
-                    new=mock.AsyncMock(return_value=dict(manifest), side_effect=prepare_error),
+                    new=mock.AsyncMock(side_effect=prepare_error),
                 ),
-                mock.patch.object(resolve_integration, "save_manifest", new=mock.AsyncMock(side_effect=target_save_error)),
                 mock.patch.object(resolve_integration, "run_resolve_import_isolated") as import_isolated,
             ):
                 with self.assertRaises(resolve_integration.HTTPException) as caught:

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkspaceConsole } from "../src/components/manage/console/WorkspaceConsole";
 import type { ManageCaps } from "../src/lib/useManageCaps";
 import type { ConsoleOverview } from "../src/lib/workspaceConsole";
+import { getLang, setLang } from "../src/lib/i18n";
 
 const overview = vi.hoisted(() => vi.fn());
 const plan = vi.hoisted(() => vi.fn());
@@ -75,6 +76,7 @@ it("풀 카드는 확인 시각을 KST로 표시하고 불완전한 합계의 �
   await act(async () => { root.render(<PoolCard data={data} canEdit={false} onChanged={() => {}} />); });
   expect(host.textContent).toContain("잔액은 11/17 09:30 확인 (10분 전)");
   expect(host.textContent).toContain("확인 안 된 서브 3곳");
+  expect(host.querySelectorAll(".wc-pool-legend .wc-chip")).toHaveLength(1);
   expect(host.textContent).toContain("계산할 수 없음");
   expect(host.querySelector(".wc-pool-bar")).toBeNull();
   expect(host.textContent).not.toMatch(/관측|precision|legacy|API/);
@@ -82,6 +84,24 @@ it("풀 카드는 확인 시각을 KST로 표시하고 불완전한 합계의 �
   const complete = { ...data, allocation: { ...data.allocation, complete: true, allocated: 70, spent: 50 } };
   await act(async () => { root.render(<PoolCard data={complete} canEdit={false} onChanged={() => {}} />); });
   expect(host.querySelector(".wc-pool-bar")).not.toBeNull();
+  const showArchived = async (count: number) => {
+    const value = { ...complete, totals: { ...data.totals, archived_workspace_count: count } };
+    await act(async () => { root.render(<PoolCard data={value} canEdit={false} onChanged={() => {}} />); });
+  };
+  const original = host.innerHTML;
+  await showArchived(0);
+  expect(host.innerHTML).toBe(original);
+  await showArchived(2);
+  const labels = () => [...host.querySelectorAll(".unused + b ~ .wc-chip")].map(chip => chip.textContent);
+  expect(labels()).toContain("내린 서브 2곳 포함");
+  expect(labels()).toContain("확인 안 된 서브 3곳");
+  const language = getLang();
+  try {
+    await act(async () => { setLang("en"); });
+    expect(labels()).toContain("Archived subspaces included (2)");
+  } finally {
+    await act(async () => { setLang(language); });
+  }
 });
 
 it("서브 잔액은 공간·권한 문맥이 바뀐 뒤 도착한 이전 응답을 버린다", async () => {

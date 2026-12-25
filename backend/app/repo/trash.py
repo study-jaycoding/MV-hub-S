@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from typing import Any, Iterator, Optional
 
 from ..db import get_connection, get_db_path, open_transfer_connections, maintenance_gate, flush_pool
-from .. import schema_compat
+from .. import config, schema_compat
 from ..services.schema_backup import backup_before_baseline
 from ..emailnorm import norm_email
 from ..services import media_cache
@@ -34,7 +34,7 @@ from ..services import trash_transfer
 from . import manage_telemetry as _manage_telemetry
 from . import comment_drawings
 from . import tags
-from ._common import VERIFYING_NOTE
+from ._common import VERIFYING_NOTE, new_id
 from .event_journal import has_anchored_job_event
 from .generation_delete import delete_generation_rows as _delete_generation
 # 텔레메트리 표식은 전체 manage facade 가 아니라 leaf 에 직접 의존한다 — 지연 import 로
@@ -353,6 +353,16 @@ def move_to_trash(gen_id: str) -> bool:
     return _move_to_trash_guarded(gen_id, excluded_statuses=None, account_uid=None)
 
 
+class GenerationSharedError(Exception):
+    """단건 삭제 직전에도 팀에 공유 중인 카드."""
+
+
+def move_to_trash_if_unshared(gen_id: str, creator_uid: Optional[str]) -> bool:
+    return _move_to_trash_guarded(
+        gen_id, excluded_statuses=None, account_uid=creator_uid, require_unshared=True,
+    )
+
+
 def move_to_trash_if_failed(gen_id: str, account_uid: Optional[str] = None) -> bool:
     """실패 정리 전용 이동(R6 2-0, 코덱스 승격) — BEGIN 안에서 '여전히 성공/진행중이
     아님'과 소유자를 재검증한 뒤에만 이동한다. 종전 delete_failed_orphans 는 실패 ID
@@ -421,6 +431,7 @@ def _move_to_trash_guarded(
     *,
     excluded_statuses: Optional[tuple[str, ...]],
     account_uid: Optional[str],
+    require_unshared: bool = False,
     workspace=None,
     check=None,
     expected_location=None,
@@ -432,8 +443,11 @@ def _move_to_trash_guarded(
         gen = conn.execute("SELECT * FROM generation WHERE id=?", (gen_id,)).fetchone()
         if not gen or (excluded_statuses and gen["status"] in excluded_statuses):
             return None
-        if account_uid is not None and gen["creator_uid"] != account_uid:
+        # 단건 삭제에서는 소유자 미지정(None)도 권한 검사 당시와 같아야 한다.
+        if (require_unshared or account_uid is not None) and gen["creator_uid"] != account_uid:
             return None
+        if require_unshared and conn.execute("SELECT 1 FROM share WHERE generation_id=?", (gen_id,)).fetchone():
+            raise GenerationSharedError
         if workspace is not None:
             if (expected_location != (gen["project_id"], gen["folder_path"])
                     or not expected_status or expected_status != gen["status"]):
@@ -677,6 +691,23 @@ def _restore_retired_request(conn: sqlite3.Connection, gen_id: str, payload: dic
     return True
 
 
+def _reference_changed(saved, current):
+    # 지문·대장 정보의 정상 보강은 허용하되, 이미 보관한 파일의 식별값은 지킨다.
+    if any(saved.get(key) is not None and saved[key] != current[key]
+           for key in ("type", "content_sha", "content_bytes", "asset_content_id", "source_url")):
+        return True
+    path = saved["file_path"]
+    if path == current["file_path"]:
+        return False
+    # 팀 서버도 원본을 보존하거나 누락된 캐시를 다시 채운다. source_url은 갱신 후에도
+    # 남을 수 있으므로 실제 경로까지 원본 URL의 캐시(기존 평면 경로 포함)와 맞아야 한다.
+    url = saved.get("source_url") if path.startswith("/media/") else path
+    if not url or not url.startswith(("https://", "http://")) or current["source_url"] != url:
+        return True
+    local = media_cache.local_rel_for(url)
+    return current["file_path"] not in (local, f"/media/{local.rsplit('/', 1)[-1]}")
+
+
 def _restore_payload(conn, gen_id, p, telemetry_enabled):
     # payload 안 stale acct: 신원을 user_ 로 치환(재유입 차단) — admin·단독 복원 포함 항상.
     _rewrite_payload_identities(p, _acct_remap(conn))
@@ -701,9 +732,19 @@ def _restore_payload(conn, gen_id, p, telemetry_enabled):
         )
     for a in p.get("assets", []):
         _insert_row(conn, "asset", a)
-    for r in p.get("references", []):  # 공유 가능 → 이미 있으면 무시
+    # 가져온 카드가 휴지통에 있는 원본과 같은 입력을 쓰다가 바꿨으면 복원할 카드만 분리한다.
+    restored_ids = {}
+    for r in p.get("references", []):
+        if config.AUTH_ENABLED:
+            rid = r["id"]
+            current = conn.execute("SELECT * FROM reference WHERE id=?", (rid,)).fetchone()
+            if current is not None and _reference_changed(r, current):
+                restored_ids[rid] = new_id()
+                r = {**r, "id": restored_ids[rid]}
         _insert_row(conn, "reference", r, or_ignore=True)
     for gr in p.get("gen_references", []):
+        if gr["reference_id"] in restored_ids:
+            gr = {**gr, "reference_id": restored_ids[gr["reference_id"]]}
         _insert_row(conn, "gen_reference", gr, or_ignore=True)
     # 태그·자동태그는 이름으로 재연결(전역 tag/auto_tag 가 그새 바뀌어도 안전)
     tags._set_tags(conn, gen_id, p.get("tags", []))
