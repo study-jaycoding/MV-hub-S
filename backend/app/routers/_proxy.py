@@ -56,6 +56,7 @@ from ..services.shared_connection import (  # noqa: E402
     base_url as _stored_base_url,
     elevation_token,
     is_shared_team_server,
+    stored_connection as _stored_connection,
     token as _stored_token,
 )
 from ..services.async_tools import to_thread_non_abandon
@@ -968,21 +969,31 @@ async def _forward_stream(request: Request) -> Response:
 
 
 def _relay_connection(request):
-    if not proxying():
-        return None, None
     path = request.url.path
     # FastAPI가 본문을 읽은 뒤 직접 중계하는 쓰기. 로컬 판정·미러도 같은 계정이어야 한다.
     router_write = request.method in ("POST", "PUT", "PATCH", "DELETE") and path.startswith((
         "/api/projects", "/api/assets/comments", "/api/generations/", "/api/generation-comments/",
         "/api/shared-server/backup-replica",
     ))
-    if not router_write and is_local_path(path):
-        return None, None
-    # 계정 전환이 끝나는 동안 위임이 해제될 수 있다. 본문·네트워크 대기는 잠금 밖이다.
-    with active_account.transition_lock:
-        if not proxying():
+    local = not router_write and is_local_path(path)
+    before = None
+    if not local and request.method not in ("GET", "HEAD", "OPTIONS"):
+        # proxying()으로 토큰만 먼저 읽으면 다음 조회 직전에 계정이 바뀔 수 있다.
+        # 첫 조회에서 주소·토큰을 함께 잡고 같은 토큰으로 위임 여부도 판단한다.
+        if not is_worker_hub():
             return None, None
-        return _connection_pair(), active_account.capture_account_pin() if router_write else None
+        before = _stored_connection()
+        if not before[1]:
+            return None, None
+    elif not proxying() or local:
+        return None, None
+    with active_account.transition_lock:
+        connection = _connection_pair() if proxying() else None
+        if before is not None and before != connection:
+            raise HTTPException(409, "계정이나 서버 연결이 바뀌어 보내지 않았습니다. 다시 시도하세요")
+        if connection is None:
+            return None, None
+        return connection, active_account.capture_account_pin() if router_write else None
 
 
 async def data_proxy_middleware(request: Request, call_next):
@@ -1017,7 +1028,11 @@ async def data_proxy_middleware(request: Request, call_next):
             if await asyncio.to_thread(lambda: proxying() and _needs_shared_media_fallback(request)):
                 return await _forward_stream(request)
             return await call_next(request)
-        connection, account_pin = await asyncio.to_thread(_relay_connection, request)
+        try:
+            connection, account_pin = await asyncio.to_thread(_relay_connection, request)
+        except HTTPException as exc:
+            return Response(content=json.dumps({"detail": exc.detail}).encode(),
+                            status_code=exc.status_code, media_type="application/json")
         if account_pin is not None:
             with active_account.pinned_account_scope(account_pin), pinned_connection(connection):
                 return await call_next(request)

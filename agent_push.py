@@ -4677,7 +4677,11 @@ def execute_pending(server: str, token: str, cli: str) -> int:
                 if claim_limit > 0 and now >= next_claim_at:
                     _, pending = _claim_pending(server, token, claim_limit, agent_id, account)
                     claimed = pending if isinstance(pending, list) else []
-                    next_claim_at = now if len(claimed) >= claim_limit else now + 3.0
+                    if claimed and submitting:
+                        # 같은 작업자가 만료된 선점을 갱신했다. 반환·실패 보고도 기존 제출을 끊는다.
+                        submitting_ids = {request["id"] for request in submitting.values()}
+                        claimed = [request for request in claimed if request["id"] not in submitting_ids]
+                    next_claim_at = now if len(claimed) >= claim_limit else time.monotonic() + 3.0
 
                 if claimed:
                     if not printed:

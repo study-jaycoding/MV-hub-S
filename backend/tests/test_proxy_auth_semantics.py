@@ -262,6 +262,101 @@ def test_local_get_does_not_wait_for_account_transition(monkeypatch, tmp_path, p
         lock_holder.result()
 
 
+@pytest.mark.parametrize("method,path,change", [
+    ("POST", "/api/manage/tasks", "account"),
+    ("PATCH", "/api/manage/tasks", "server"),
+    ("DELETE", "/api/manage/tasks", "logout"),
+    ("POST", "/api/projects", "token"),
+    ("GET", "/api/manage/tasks", "account"),
+    ("POST", "/api/manage/tasks", "unchanged"),
+])
+def test_relay_account_switch_while_waiting_for_lock(monkeypatch, method, path, change):
+    from app.services import shared_connection
+
+    current = ["http://first.invalid", "first"]
+    monkeypatch.setattr(_proxy, "is_worker_hub", lambda: True)
+    monkeypatch.setattr(_proxy, "proxying", lambda: bool(current[1]))
+    monkeypatch.setattr(_proxy, "_stored_base_url", lambda: current[0])
+    monkeypatch.setattr(_proxy, "_stored_token", lambda: current[1])
+    monkeypatch.setattr(_proxy.repo, "get_settings", lambda keys: {
+        shared_connection.K_URL: current[0], shared_connection.K_TOKEN: current[1],
+    })
+    waiting = threading.Event()
+    lock = _proxy.active_account.transition_lock
+
+    class ObservedLock:
+        def __enter__(self):
+            waiting.set()
+            return lock.__enter__()
+
+        def __exit__(self, *args):
+            return lock.__exit__(*args)
+
+    monkeypatch.setattr(_proxy.active_account, "transition_lock", ObservedLock())
+    reply = io.BytesIO(b"{}")
+    reply.status, reply.headers = 200, Message()
+    upstream = mock.Mock(return_value=reply)
+    monkeypatch.setattr(_proxy, "_open", upstream)
+    local = mock.AsyncMock(return_value=Response(status_code=200))
+    request = _request(path)
+    request.scope["method"] = method
+    with ThreadPoolExecutor(1) as worker:
+        with lock:
+            pending = worker.submit(asyncio.run, _proxy.data_proxy_middleware(request, local))
+            assert waiting.wait(3)
+            if change in ("account", "server"):
+                current[0] = "http://second.invalid"
+            if change in ("account", "token"):
+                current[1] = "second"
+            if change == "logout":
+                current[1] = None
+        response = pending.result(timeout=5)
+    if method == "GET" or change == "unchanged":
+        assert response.status_code == 200
+        upstream.assert_called_once()
+        sent = upstream.call_args.args[0]
+        assert sent.full_url == current[0] + path
+        assert sent.get_header("Authorization") == "Bearer " + current[1]
+    else:
+        assert response.status_code == 409
+        assert json.loads(response.body) == {"detail": "계정이나 서버 연결이 바뀌어 보내지 않았습니다. 다시 시도하세요"}
+        upstream.assert_not_called()
+    local.assert_not_awaited()
+
+
+def test_write_detects_switch_immediately_after_first_settings_read(monkeypatch):
+    from app.services import shared_connection
+
+    values = {shared_connection.K_URL: "http://first.invalid", shared_connection.K_TOKEN: "first"}
+
+    def read(keys):
+        snapshot = {key: values[key] for key in keys}
+        values[shared_connection.K_TOKEN] = "second"
+        return snapshot
+
+    monkeypatch.setattr(_proxy, "is_worker_hub", lambda: True)
+    monkeypatch.setattr(_proxy, "proxying", lambda: bool(_proxy.token()))
+    monkeypatch.setattr(_proxy.repo, "get_setting", lambda key: read([key])[key])
+    monkeypatch.setattr(_proxy.repo, "get_settings", read)
+    forward = mock.AsyncMock(return_value=Response(status_code=200))
+    monkeypatch.setattr(_proxy, "_forward", forward)
+    request = _request("/api/manage/tasks")
+    request.scope["method"] = "POST"
+    response = asyncio.run(_proxy.data_proxy_middleware(request, mock.AsyncMock()))
+    assert response.status_code == 409
+    forward.assert_not_awaited()
+
+
+def test_local_login_skips_relay_connection_check(monkeypatch):
+    monkeypatch.setattr(_proxy, "is_worker_hub", lambda: True)
+    monkeypatch.setattr(_proxy, "proxying", lambda: True)
+    monkeypatch.setattr(_proxy.repo, "get_settings", mock.Mock(side_effect=AssertionError))
+    request = _request("/api/shared-server/login")
+    request.scope["method"] = "POST"
+    local = mock.AsyncMock(return_value="local")
+    assert asyncio.run(_proxy.data_proxy_middleware(request, local)) == "local"
+
+
 def test_relay_rechecks_delegation_before_pinning(monkeypatch):
     monkeypatch.setattr(_proxy, "proxying", mock.Mock(side_effect=[True, False]))
     pair = mock.Mock(return_value=("http://hub.invalid", "test"))
@@ -301,6 +396,8 @@ def test_relay_keeps_connection_across_switch_and_late_401(monkeypatch, stream):
     monkeypatch.setattr(_proxy, "proxying", lambda: True)
     monkeypatch.setattr(_proxy, "_stored_base_url", lambda: current[0])
     monkeypatch.setattr(_proxy, "_stored_token", lambda: current[1])
+    monkeypatch.setattr(_proxy, "is_worker_hub", lambda: True)
+    monkeypatch.setattr(_proxy, "_stored_connection", lambda: tuple(current))
     monkeypatch.setattr(_proxy.repo, "get_setting", lambda key: current[1])
     clear = mock.Mock()
     monkeypatch.setattr(_proxy.repo, "set_setting", clear)
@@ -328,6 +425,8 @@ def test_router_relay_pins_local_account_and_upstream_before_parsing(monkeypatch
     monkeypatch.setattr(_proxy, "proxying", lambda: True)
     monkeypatch.setattr(_proxy, "_stored_base_url", lambda: "http://" + current[0] + ".invalid")
     monkeypatch.setattr(_proxy, "_stored_token", lambda: current[0])
+    monkeypatch.setattr(_proxy, "is_worker_hub", lambda: True)
+    monkeypatch.setattr(_proxy, "_stored_connection", lambda: (_proxy._stored_base_url(), current[0]))
     send = mock.Mock(return_value=(200, {}))
     monkeypatch.setattr(_proxy, "raw_request", send)
     request = _request(path)

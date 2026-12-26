@@ -600,6 +600,54 @@ def test_http_decode_failures_are_unconfirmed_for_all_reporters(harness, body, c
         assert status == 0 and h.calls == [caller]
 
 
+def test_reclaimed_request_during_reference_download_creates_once(harness, tmp_path):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    h, agent = harness, harness.agent
+    agent.ThreadPoolExecutor = ThreadPoolExecutor
+    agent._SUBMIT_WORKERS = 2
+    agent._MAX_IN_FLIGHT_JOBS = 2
+    request = h.requests[0]
+    request["references"] = [{"file_path": "ref", "type": "image", "role": "@Image1"}]
+    reference = tmp_path / "ref.png"
+    reference.write_bytes(b"synthetic reference")
+    downloading, resume = threading.Event(), threading.Event()
+    claims, waits = [], []
+
+    def resolve(*args):
+        downloading.set()
+        if not resume.wait(5):
+            raise TimeoutError
+        return str(reference), None
+
+    def claim(server, token, limit, agent_id, account):
+        claims.append((limit, agent_id))
+        if len(claims) == 2:
+            h.clock.now += 4  # 응답이 3초보다 늦어도 중복을 받은 직후 다시 선점하지 않는다.
+        return 200, [dict(request)] if len(claims) <= 2 else []
+
+    def wait_for_submit(futures, timeout, return_when):
+        waits.append(timeout)
+        if len(claims) == 1:
+            assert downloading.wait(2)
+            h.clock.now += 1801  # 첫 선점이 만료된 뒤 같은 agent_id가 다시 선점한다.
+            return
+        resume.set()
+        return wait(futures, timeout=3, return_when=return_when)
+
+    agent._resolve_ref = Mock(side_effect=resolve)
+    agent._claim_pending = claim
+    agent.futures_wait = wait_for_submit
+    total = agent.execute_pending(SERVER, TOKEN, "synthetic-cli")
+    assert len(h.creates) == 1
+    assert total == 1 and agent._resolve_ref.call_count == 1
+    assert "fail" not in h.calls and "release-claim" not in h.calls
+    assert "recovery-required" not in h.calls
+    assert claims == [(2, claims[0][1]), (1, claims[0][1])]
+    assert waits == [3.0, 3.0]
+
+
 @pytest.mark.parametrize("stop", [False, True])
 def test_reference_preparation_never_enters_paid_recovery(harness, stop):
     h, agent = harness, harness.agent
