@@ -93,6 +93,99 @@ def test_project_original_is_fetched_again_per_claim_batch_and_old_batch_keeps_i
     assert cache[CAPTURE] == first_batch[CAPTURE] and cache[URL] == first_batch[URL]
 
 
+def test_failed_capture_retries_only_in_next_batch(tmp_path):
+    agent, hub = _agent(), Hub(tmp_path)
+    requests = [_request(key, {"file_path": CAPTURE}) for key in ("a", "b")]
+    with patch.object(agent, "_resolve_ref", hub.resolve):
+        cache, _ = agent._resolve_refs_for("hub", "token", requests)
+        assert not cache.get(CAPTURE) and hub.calls == [CAPTURE]
+        hub.put(CAPTURE, b"recovered")
+        cache, _ = agent._resolve_refs_for("hub", "token", requests, cache)
+        assert hub.calls == [CAPTURE, CAPTURE]
+        assert Path(cache[CAPTURE]).read_bytes() == b"recovered"
+
+
+def test_slow_reference_allows_unrelated_submissions_and_polling(tmp_path, monkeypatch):
+    import threading
+    agent = _agent()
+    monkeypatch.setattr(agent, "_agent_state_path", lambda: str(tmp_path / "agent.db"))
+    agent._cycle_account_email = lambda cli: "test@example.invalid"
+    agent._load_upload_cache = lambda email: {}
+    agent._SUBMIT_WORKERS = 4
+    agent._JOB_POLL_INTERVAL_SECONDS = 0.01
+    requests = [_request("slow", {"file_path": LIVE}), _request("same", {"file_path": LIVE}),
+                _request("plain"), _request("fast", {"file_path": CAPTURE})]
+    claims, downloads, submitted, cleaned = [], [], [], []
+    polled = threading.Event()
+    released = threading.Event()
+    main = threading.get_ident()
+
+    def claim(server, token, limit, *args):
+        claims.append(limit)
+        return 200, requests if len(claims) == 1 else []
+
+    def resolve(server, token, val):
+        downloads.append((val, threading.get_ident()))
+        if val == LIVE:
+            released.wait(2)
+        return val, val
+
+    def submit(server, token, cli, email, request, cache, *args):
+        assert not cleaned
+        for ref in request["references"]:
+            assert cache[ref["file_path"]] == ref["file_path"]
+        submitted.append(request["id"])
+        return {"job_id": request["id"]}
+
+    def poll(server, token, cli, active, email):
+        if {"plain", "fast"} <= active.keys() and "slow" not in submitted:
+            polled.set()
+            released.set()
+
+    agent._claim_pending = claim
+    agent._resolve_ref = resolve
+    agent._submit_one = submit
+    agent._poll_active_jobs = poll
+    agent._tracked_save_safe = lambda *args: None
+    agent._cleanup = lambda paths: cleaned.append(sorted(paths))
+    agent._require_submission_recovery = lambda *args: pytest.fail("unexpected recovery")
+    assert agent.execute_pending("hub", "token", "cli") == 4
+    assert polled.is_set()
+    assert sorted(submitted) == ["fast", "plain", "same", "slow"]
+    assert sorted(val for val, _ in downloads) == sorted([LIVE, CAPTURE])
+    assert all(worker != main for _, worker in downloads)
+    assert cleaned == [sorted([LIVE, CAPTURE])]
+    assert claims[0] == 4 and all(limit <= 2 for limit in claims[1:])
+
+
+def test_reference_exception_fails_before_paid_call_and_retries_next_claim(tmp_path, monkeypatch):
+    agent = _agent()
+    monkeypatch.setattr(agent, "_agent_state_path", lambda: str(tmp_path / "agent.db"))
+    agent._cycle_account_email = lambda cli: "test@example.invalid"
+    agent._load_upload_cache = lambda email: {}
+    agent._allowed_params = lambda *args: set()
+    agent._SUBMIT_WORKERS = 2
+    batches = iter([[_request(key, {"file_path": CAPTURE}) for key in ("a", "b")],
+                    [_request("c", {"file_path": CAPTURE})], []])
+    agent._claim_pending = lambda *args: (200, next(batches, []))
+    failed, recovered, downloaded = [], [], []
+
+    def broken(*args):
+        downloaded.append(args[-1])
+        raise OSError("offline")
+
+    agent._resolve_ref = broken
+    agent._fail = lambda server, token, rid, reason: failed.append((rid, reason))
+    agent._require_submission_recovery = lambda *args: recovered.append(args)
+    with patch.object(agent, "_run_cli_json") as paid, patch.object(agent, "_begin_submission") as begin:
+        assert agent.execute_pending("hub", "token", "cli") == 3
+    assert downloaded == [CAPTURE, CAPTURE]
+    assert sorted(rid for rid, reason in failed if "레퍼런스를 가져올 수 없습니다" in reason) == ["a", "b", "c"]
+    assert not recovered
+    begin.assert_not_called()
+    paid.assert_not_called()
+
+
 def test_failed_refetch_never_falls_back_to_the_old_copy(tmp_path):
     agent, hub = _agent(), Hub(tmp_path)
     hub.put(LIVE, b'v1')

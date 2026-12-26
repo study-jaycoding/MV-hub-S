@@ -26,6 +26,35 @@ def test_persist_before_send_and_keep_until_matching_ack(agent):
         assert json.loads(conn.execute('SELECT payload_json FROM balance_observation_outbox').fetchone()[0])==item
 
 
+def test_ack_reads_only_receipted_rows(agent, monkeypatch):
+    from contextlib import contextmanager
+    server = "http://localhost"
+    items = agent._persist_balance_collection(server, EMAIL, [
+        {"id": str(index), "credits": 100} for index in range(8)
+    ], NOW-1, NOW, None)["observations"]
+    item = items[3]
+    entry = dict(observation_id=item["observation_id"], payload_sha256=payload_hash(item), received_at_ms=NOW)
+    receipt = dict(version=1, receiver_kind="hub", receiver_database_id="db",
+                   stored=[entry], conflicts=[], rejected=[])
+    state_db, read = agent._state_db, []
+
+    @contextmanager
+    def observed():
+        with state_db() as conn:
+            factory = conn.row_factory
+            def collect(cursor, values):
+                row = factory(cursor, values)
+                read.append(row)
+                return row
+            conn.row_factory = collect
+            yield conn
+
+    monkeypatch.setattr(agent, "_state_db", observed)
+    assert agent._ack_balance_observations_core(server, EMAIL, receipt)
+    assert len(read) == 1
+    assert not agent._ack_balance_observations_core(server, EMAIL, dict(receipt, conflicts=[entry]))
+
+
 def test_no_account_status_probe_and_workspace_list_only(agent,monkeypatch):
     calls=[]
     def cli(_cli,*args,**kwargs):

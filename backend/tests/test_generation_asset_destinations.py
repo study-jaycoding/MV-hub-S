@@ -650,6 +650,24 @@ def queue_uploaded_result(worker):
                      'root_path': str(base / 'assets'), 'relative_dir': 'first'})
 
 
+def test_changed_upload_is_held_until_manual_approval(worker):
+    from app.services import asset_destination
+    _, _, conn, base = worker
+    approve_uploaded_result(worker)
+    (base / "media/one.png").write_bytes(b"changed")
+    assert asset_destination.process_one()
+    row = conn.execute("SELECT * FROM asset_destination_outbox").fetchone()
+    assert (row["state"], row["last_error_code"]) == ("held", "asset_content_changed")
+    conn.execute("UPDATE asset_destination_outbox SET next_retry_at=0")
+    conn.commit()
+    assert not asset_destination.process_one()
+    item, = asset_destination.status(conn, "artist")
+    result, = asset_destination.control(
+        owner="artist", expected_context=asset_destination.context("artist"), action="approve",
+        items=[{"sync_id": item["sync_id"], "revision": item["revision"]}])
+    assert (result["result"], result["state"]) == ("approved", "queued")
+
+
 def approve_uploaded_result(worker):
     from app.services import asset_destination
     receipt = queue_uploaded_result(worker)

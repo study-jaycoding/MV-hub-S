@@ -234,6 +234,189 @@ def test_parallel_401_does_not_wait_for_slow_auth_probe():
     raw.assert_called_once()
 
 
+@pytest.mark.parametrize("path,delegating", [
+    ("/api/assets/tree", True), ("/media/here.jpg", True), ("/api/manage/tasks", False),
+])
+def test_local_get_does_not_wait_for_account_transition(monkeypatch, tmp_path, path, delegating):
+    (tmp_path / "here.jpg").write_bytes(b"local")
+    monkeypatch.setattr(_proxy, "MEDIA_DIR", tmp_path)
+    monkeypatch.setattr(_proxy, "proxying", lambda: delegating)
+    held, release = threading.Event(), threading.Event()
+
+    def transition():
+        with _proxy.active_account.transition_lock:
+            held.set()
+            release.wait(5)
+
+    async def get():
+        try:
+            local = mock.AsyncMock(return_value="local")
+            return await asyncio.wait_for(_proxy.data_proxy_middleware(_request(path), local), 1)
+        finally:
+            release.set()
+
+    with ThreadPoolExecutor(1) as worker:
+        lock_holder = worker.submit(transition)
+        assert held.wait(2)
+        assert asyncio.run(get()) == "local"
+        lock_holder.result()
+
+
+def test_relay_rechecks_delegation_before_pinning(monkeypatch):
+    monkeypatch.setattr(_proxy, "proxying", mock.Mock(side_effect=[True, False]))
+    pair = mock.Mock(return_value=("http://hub.invalid", "test"))
+    monkeypatch.setattr(_proxy, "_connection_pair", pair)
+    monkeypatch.setattr(_proxy, "_forward", mock.AsyncMock(return_value="forwarded"))
+    local = mock.AsyncMock(return_value="local")
+    assert asyncio.run(_proxy.data_proxy_middleware(_request(), local)) == "local"
+    pair.assert_not_called()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_relay_keeps_connection_across_switch_and_late_401(monkeypatch, stream):
+    from urllib.error import HTTPError
+
+    current = ["http://first.invalid", "first"]
+    request = _request("/api/manage/save-finals/content/id" if stream else "/api/manage/tasks")
+    if not stream:
+        request.scope["method"] = "POST"
+
+    def switch(*_args):
+        current[:] = ["http://second.invalid", "second"]
+        return False
+
+    async def receive():
+        switch()
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    request._receive = receive
+    if stream:
+        forward = _proxy._forward_stream
+
+        async def switch_before_stream(req):
+            switch()
+            return await forward(req)
+
+        monkeypatch.setattr(_proxy, "_forward_stream", switch_before_stream)
+    monkeypatch.setattr(_proxy, "proxying", lambda: True)
+    monkeypatch.setattr(_proxy, "_stored_base_url", lambda: current[0])
+    monkeypatch.setattr(_proxy, "_stored_token", lambda: current[1])
+    monkeypatch.setattr(_proxy.repo, "get_setting", lambda key: current[1])
+    clear = mock.Mock()
+    monkeypatch.setattr(_proxy.repo, "set_setting", clear)
+    probe = mock.Mock(return_value=_proxy.AUTH_STATE_INVALID)
+    monkeypatch.setattr(_proxy, "_probe_token_state", probe)
+    upstream = mock.Mock(side_effect=HTTPError("unused", 401, "", Message(), io.BytesIO(b"{}")))
+    monkeypatch.setattr(_proxy, "_open", upstream)
+    response = asyncio.run(_proxy.data_proxy_middleware(request, mock.AsyncMock()))
+    sent = upstream.call_args.args[0]
+    assert sent.full_url == "http://first.invalid" + request.url.path
+    assert sent.get_header("Authorization") == "Bearer first"
+    probe.assert_called_once_with("first", "http://first.invalid")
+    clear.assert_not_called()
+    assert response.status_code == 401
+    assert response.headers[_proxy.AUTH_STATE_HEADER] == _proxy.AUTH_STATE_PRESERVED
+
+
+@pytest.mark.parametrize("path", ["/api/projects", "/api/assets/comments", "/api/generations/g/comments",
+                                  "/api/generation-comments/c/seen", "/api/shared-server/backup-replica/run"])
+def test_router_relay_pins_local_account_and_upstream_before_parsing(monkeypatch, path):
+    current = ["first"]
+    account = _proxy.active_account
+    monkeypatch.setattr(account.config, "AUTH_ENABLED", False)
+    monkeypatch.setattr(account, "_read_pointer", lambda: {"email": current[0], "uid": "uid-" + current[0]})
+    monkeypatch.setattr(_proxy, "proxying", lambda: True)
+    monkeypatch.setattr(_proxy, "_stored_base_url", lambda: "http://" + current[0] + ".invalid")
+    monkeypatch.setattr(_proxy, "_stored_token", lambda: current[0])
+    send = mock.Mock(return_value=(200, {}))
+    monkeypatch.setattr(_proxy, "raw_request", send)
+    request = _request(path)
+    request.scope["method"] = "POST"
+
+    async def call_next(req):
+        current[0] = "second"
+        await req.body()
+        await asyncio.to_thread(_proxy.proxy_json, "POST", path, body={})
+        return account.account_key(), account.active_uid()
+
+    result = asyncio.run(_proxy.data_proxy_middleware(request, call_next))
+    assert send.call_args.args[1] == "http://first.invalid" + path
+    assert send.call_args.kwargs["token"] == "first"
+    assert result == ("first", "uid-first")
+    assert account.account_key() == "second" and _proxy._PINNED_CONNECTION.get() is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_relay_io_uses_own_pool_and_request_context(monkeypatch, stream):
+    threads = []
+    pin = ("http://first.invalid", "first")
+
+    def record():
+        threads.append((threading.current_thread().name, _proxy._PINNED_CONNECTION.get()))
+
+    class Reply(io.BytesIO):
+        status = 200
+        headers = Message()
+
+        def read(self, *args):
+            record()
+            return super().read(*args)
+
+    def opened(req, timeout):
+        record()
+        return Reply(b"data")
+
+    async def relay():
+        with _proxy.pinned_connection(pin):
+            if stream:
+                response = await _proxy._forward_stream(_request())
+                return b"".join([chunk async for chunk in response.body_iterator])
+            return (await _proxy._forward(_request())).body
+
+    monkeypatch.setattr(_proxy, "_open", opened)
+    assert asyncio.run(relay()) == b"data"
+    assert len(threads) >= 2
+    assert all(name.startswith("proxy-relay") and context == pin for name, context in threads)
+
+
+def test_blocked_stream_does_not_queue_api_relay(monkeypatch):
+    _proxy.stop_relay_executor()
+    monkeypatch.setattr(_proxy, "ThreadPoolExecutor", lambda **kw: ThreadPoolExecutor(1, **kw))
+    release = threading.Event()
+
+    async def relay():
+        loop = asyncio.get_running_loop()
+        reading = asyncio.Event()
+
+        class Reply(io.BytesIO):
+            status = 200
+            headers = Message()
+
+            def read(self, *args):
+                if args:
+                    loop.call_soon_threadsafe(reading.set)
+                    release.wait(5)
+                return super().read(*args)
+
+        monkeypatch.setattr(_proxy, "_open", lambda *a, **kw: Reply(b"data"))
+        with _proxy.pinned_connection(("http://hub.invalid", "test")):
+            stream = await _proxy._forward_stream(_request("/media/slow.mp4"))
+            chunk = asyncio.create_task(anext(stream.body_iterator))
+            try:
+                await asyncio.wait_for(reading.wait(), 2)
+                response = await asyncio.wait_for(_proxy._forward(_request()), 1)
+                assert response.body == b"data"
+            finally:
+                release.set()
+                await chunk
+                await stream.body_iterator.aclose()
+
+    try:
+        asyncio.run(relay())
+    finally:
+        _proxy.stop_relay_executor()
+
+
 def test_forward_marks_request_401_without_clearing_valid_session():
     request = _request()
 
@@ -243,7 +426,7 @@ def test_forward_marks_request_401_without_clearing_valid_session():
         return 401, b'{"detail":"request denied"}', "application/json"
 
     with (
-        mock.patch.object(_proxy.asyncio, "to_thread", side_effect=to_thread),
+        mock.patch.object(_proxy, "_relay_io", side_effect=to_thread),
         mock.patch.object(_proxy, "base_url", return_value="http://server.test"),
         mock.patch.object(_proxy, "token", return_value="token-a"),
     ):

@@ -308,6 +308,8 @@ def test_native_drag_helper_is_started_and_reaped_even_on_lifespan_failure(monke
     monkeypatch.setattr(main, "log_event", lambda *args, **kwargs: None)
     monkeypatch.setattr(windows_drag, "start_background", lambda: events.append("start"))
     monkeypatch.setattr(windows_drag, "stop", lambda: events.append("stop"))
+    relay = main._proxy._relay_executor()
+    stream = main._proxy._relay_executor(stream=True)
 
     async def run():
         async with main.lifespan(main.app):
@@ -320,6 +322,10 @@ def test_native_drag_helper_is_started_and_reaped_even_on_lifespan_failure(monke
     else:
         asyncio.run(run())
     assert events == (["start", "stop"] if failure == "startup" else ["start", "running", "stop"])
+    with pytest.raises(RuntimeError, match="shutdown"):
+        relay.submit(lambda: None)
+    with pytest.raises(RuntimeError, match="shutdown"):
+        stream.submit(lambda: None)
 
 
 def test_worker_backup_bootstrap_leaves_readiness_and_waits_for_copy_on_cancel():

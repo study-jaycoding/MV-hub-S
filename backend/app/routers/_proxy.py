@@ -23,7 +23,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
@@ -57,6 +58,7 @@ from ..services.shared_connection import (  # noqa: E402
     is_shared_team_server,
     token as _stored_token,
 )
+from ..services.async_tools import to_thread_non_abandon
 from ..services.path_safety import safe_join
 from ..services.request_guards import require_local_browser_context
 
@@ -398,11 +400,11 @@ def _handle_auth_failure(setting_key: str, sent_token: Optional[str], path: str,
         return AUTH_STATE_PRESERVED
     if sent_token:
         try:
-            if repo.get_setting(setting_key) != sent_token:
-                # 확인하는 사이 계정 전환·재로그인이 끝났다. 늦은 옛 응답은 새 세션의
-                # UI 상태까지 만료로 바꾸면 안 된다.
-                return AUTH_STATE_PRESERVED
-            repo.set_setting(setting_key, None)
+            with active_account.transition_lock:
+                if repo.get_setting(setting_key) != sent_token:
+                    # 늦은 옛 응답이 새 세션을 지우거나 UI까지 만료로 바꾸면 안 된다.
+                    return AUTH_STATE_PRESERVED
+                repo.set_setting(setting_key, None)
         except Exception:  # noqa: BLE001 — 판정 응답은 보존하고 다음 요청에서 다시 확인한다.
             return AUTH_STATE_PRESERVED
     return AUTH_STATE_INVALID
@@ -715,8 +717,37 @@ def is_local_path(path: str) -> bool:
     return path.startswith(_LOCAL_PREFIXES)
 
 
+_relay_pools = {}
+_relay_pool_lock = threading.Lock()
+
+
+def _relay_executor(*, stream=False):
+    # 느린 영상의 연결·읽기가 일반 API의 작업자까지 점유하지 않게 한다.
+    name = "proxy-relay-stream" if stream else "proxy-relay"
+    with _relay_pool_lock:
+        if name not in _relay_pools:
+            _relay_pools[name] = ThreadPoolExecutor(thread_name_prefix=name)
+        return _relay_pools[name]
+
+
+def stop_relay_executor():
+    with _relay_pool_lock:
+        pools = list(_relay_pools.values())
+        _relay_pools.clear()
+    for pool in pools:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+async def _relay_io(func, *args, stream=False):
+    # to_thread처럼 취소된 대기열의 요청은 전송하지 않고 요청별 문맥을 전달한다.
+    return await asyncio.get_running_loop().run_in_executor(
+        _relay_executor(stream=stream), copy_context().run, func, *args
+    )
+
+
 async def _forward(request: Request) -> Response:
     """원 요청(메서드·경로·쿼리·바디)을 공유 서버로 그대로 중계하고 응답을 verbatim 반환."""
+    server, tok = _PINNED_CONNECTION.get() or await asyncio.to_thread(_connection_pair)
     try:
         body = await request.body()
     except ClientDisconnect:
@@ -736,8 +767,6 @@ async def _forward(request: Request) -> Response:
     relayed: dict[str, str] = {}
     # 일반 API는 항상 현재 로그인 계정으로 수행한다. 슈퍼 관리자 토큰은 일반 로그인 토큰을
     # 대체하지 않으며 workspace 전용 명시 경로에서만 별도 헤더로 전달한다.
-    tok: Optional[str] = None
-    server = None
 
     def _relay(headers) -> None:
         for name in ("ETag", "Cache-Control", "Vary", "Content-Encoding"):
@@ -746,9 +775,6 @@ async def _forward(request: Request) -> Response:
                 relayed[name] = value
 
     def _do() -> tuple[int, bytes, str]:
-        nonlocal tok, server
-        # 설정(주소·토큰)은 DB 를 읽는다 — DB 유지보수 대기에 걸려도 이벤트 루프가 서지 않게 이 스레드에서(2-13).
-        server, tok = _connection_pair()
         url = server + path + (("?" + qs) if qs else "")
         req = urllib.request.Request(url, data=body if body else None, method=method)
         req.add_header(HUB_RELAY_HEADER, "1")
@@ -779,10 +805,10 @@ async def _forward(request: Request) -> Response:
             payload = json.dumps({"detail": f"공유 서버 연결 실패: {e}"}).encode()
             return 502, payload, "application/json"
 
-    status, raw, resp_ctype = await asyncio.to_thread(_do)
+    status, raw, resp_ctype = await _relay_io(_do)
     auth_state = None
     if status == 401:
-        auth_state = await asyncio.to_thread(
+        auth_state = await _relay_io(
             _handle_auth_failure,
             _K_TOKEN,
             tok,
@@ -851,14 +877,14 @@ def _needs_shared_media_fallback(request: Request) -> bool:
 
 async def _forward_stream(request: Request) -> Response:
     """GET/HEAD 스트리밍 중계 — 서버 응답을 1MiB 청크로 그대로 흘려보낸다(허브 메모리 상주 없음).
-    Starlette 가 동기 제너레이터를 threadpool 에서 돌리므로 blocking read 여도 이벤트 루프 안전."""
+    본문도 전용 풀에서 읽어 AnyIO의 동기 라우터 스레드를 점유하지 않는다."""
     from fastapi.responses import StreamingResponse
 
     raw = request.scope.get("raw_path")
     path = raw.decode("latin-1") if raw else request.url.path
     qs = request.url.query
     # 설정 DB 읽기는 스레드에서 — DB 유지보수 대기에 걸려도 이벤트 루프가 서지 않게(2026-11-07 2-13).
-    base, tok = await asyncio.to_thread(_connection_pair)
+    base, tok = _PINNED_CONNECTION.get() or await asyncio.to_thread(_connection_pair)
     url = base + path + (("?" + qs) if qs else "")
     req = urllib.request.Request(url, method=request.method)
     if tok:
@@ -892,12 +918,15 @@ async def _forward_stream(request: Request) -> Response:
         return headers
 
     try:
-        upstream = await asyncio.to_thread(lambda: _open(req, timeout=300))
+        upstream = await _relay_io(lambda: _open(req, timeout=300), stream=True)
     except urllib.error.HTTPError as e:
         ct = e.headers.get_content_type() if e.headers else "application/json"
         # 오류 본문 e.read() 는 소켓 동기 읽기(timeout 300초) — 헤더 뒤 본문이 늦게 오면 이 허브의
         # 이벤트 루프가 서서 API·WS·롱폴이 함께 지연된다(코덱스 레인A P2-3). 읽기만 스레드로.
-        body = await asyncio.to_thread(e.read) if request.method != "HEAD" else b""
+        try:
+            body = await to_thread_non_abandon(e.read, executor=_relay_executor(stream=True)) if request.method != "HEAD" else b""
+        finally:
+            e.close()
         response = Response(
             content=body,
             status_code=e.code,
@@ -905,8 +934,8 @@ async def _forward_stream(request: Request) -> Response:
             headers=_response_headers(e.headers),
         )
         if e.code == 401:
-            response.headers[AUTH_STATE_HEADER] = await asyncio.to_thread(
-                _handle_auth_failure, _K_TOKEN, tok, request.url.path
+            response.headers[AUTH_STATE_HEADER] = await _relay_io(
+                _handle_auth_failure, _K_TOKEN, tok, request.url.path, base, stream=True
             )
         return response
     except (urllib.error.URLError, TimeoutError, OSError) as e:
@@ -916,10 +945,10 @@ async def _forward_stream(request: Request) -> Response:
             media_type="application/json",
         )
 
-    def _iter():
+    async def _iter():
         try:
             while True:
-                chunk = upstream.read(1024 * 1024)
+                chunk = await to_thread_non_abandon(upstream.read, 1024 * 1024, executor=_relay_executor(stream=True))
                 if not chunk:
                     break
                 yield chunk
@@ -936,6 +965,24 @@ async def _forward_stream(request: Request) -> Response:
             headers=headers,
         )
     return StreamingResponse(_iter(), status_code=upstream.status, media_type=media_type, headers=headers)
+
+
+def _relay_connection(request):
+    if not proxying():
+        return None, None
+    path = request.url.path
+    # FastAPI가 본문을 읽은 뒤 직접 중계하는 쓰기. 로컬 판정·미러도 같은 계정이어야 한다.
+    router_write = request.method in ("POST", "PUT", "PATCH", "DELETE") and path.startswith((
+        "/api/projects", "/api/assets/comments", "/api/generations/", "/api/generation-comments/",
+        "/api/shared-server/backup-replica",
+    ))
+    if not router_write and is_local_path(path):
+        return None, None
+    # 계정 전환이 끝나는 동안 위임이 해제될 수 있다. 본문·네트워크 대기는 잠금 밖이다.
+    with active_account.transition_lock:
+        if not proxying():
+            return None, None
+        return _connection_pair(), active_account.capture_account_pin() if router_write else None
 
 
 async def data_proxy_middleware(request: Request, call_next):
@@ -964,14 +1011,21 @@ async def data_proxy_middleware(request: Request, call_next):
         #  **막히는 동안 서버가 응답을 이어 가게** 하기 위해서다.
         #  ★서버 본체(AUTH on)는 `proxying()` 이 DB 를 보기 전에 짧게 끝난다 — 이 스레드 왕복은
         #   사실상 로컬 허브에서만 일어난다.
-        if await asyncio.to_thread(proxying):
-            # `/media`와 `/api/media-thumb`는 원래 로컬 경로다. 다만 서버 보존본만 있고 이 PC에는
-            # 없을 때는 인증 토큰을 숨긴 채 공유 서버에서 중계한다.
-            if _needs_shared_media_fallback(request):
+        path = request.url.path
+        if path.startswith(_MEDIA_PREFIX) or path in ("/api/media-thumb", "/api/media-picture"):
+            # 로컬 파일은 전환 잠금을 기다리지 않는다. 서버 보존본만 스트림에서 연결을 잡는다.
+            if await asyncio.to_thread(lambda: proxying() and _needs_shared_media_fallback(request)):
                 return await _forward_stream(request)
+            return await call_next(request)
+        connection, account_pin = await asyncio.to_thread(_relay_connection, request)
+        if account_pin is not None:
+            with active_account.pinned_account_scope(account_pin), pinned_connection(connection):
+                return await call_next(request)
+        if connection:
             if not is_local_path(request.url.path):
                 if request.method in ("GET", "HEAD") and request.url.path.startswith(_STREAM_PREFIX):
-                    return await _forward_stream(request)
+                    with pinned_connection(connection):
+                        return await _forward_stream(request)
                 if request.method not in ("GET", "HEAD", "OPTIONS"):
                     # 쓰기는 저장 토큰을 붙여 중계하므로, 다른 사이트 페이지가 보낸 단순 POST(CSRF)를 여기서 막는다
                     # (2026-10-02 Codex main 검토 P1 — 본문 없는 관리자 POST 가 닿았다). 통과: 같은 출처 앱 화면·
@@ -988,7 +1042,8 @@ async def data_proxy_middleware(request: Request, call_next):
                             status_code=exc.status_code,
                             media_type="application/json",
                         )
-                return await _forward(request)
+                with pinned_connection(connection):
+                    return await _forward(request)
         return await call_next(request)
     finally:
         _REQUEST_MUTATION_ORIGIN.reset(context_token)

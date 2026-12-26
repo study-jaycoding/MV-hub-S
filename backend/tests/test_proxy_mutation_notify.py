@@ -51,8 +51,8 @@ def _request(path: str, *, with_origin: bool = False) -> Request:
 def _forward(request: Request):
     with (
         mock.patch.object(
-            _proxy.asyncio,
-            "to_thread",
+            _proxy,
+            "_relay_io",
             new=mock.AsyncMock(return_value=(200, b"{}", "application/json")),
         ),
         mock.patch.object(_proxy, "base_url", return_value="http://server.test"),

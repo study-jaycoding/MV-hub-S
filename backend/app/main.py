@@ -883,7 +883,10 @@ async def lifespan(app: FastAPI):
                 await asyncio.to_thread(windows_drag.stop)
             finally:
                 try:
-                    await async_tools.to_thread_non_abandon(async_tools.stop_native_drag_executor)
+                    try:
+                        await async_tools.to_thread_non_abandon(_proxy.stop_relay_executor)
+                    finally:
+                        await async_tools.to_thread_non_abandon(async_tools.stop_native_drag_executor)
                 finally:
                     from .services import media_cache, thumbs
                     try:

@@ -287,10 +287,11 @@ def process_one():
             error = "asset_destination_not_found"
         except Exception as exc:
             error = str(exc) if isinstance(exc, ValueError) else "asset_destination_unavailable"
+        state = "held" if error == "asset_content_changed" else "retrying" if error else "ready"
         with db.get_connection() as conn:
             conn.execute("UPDATE asset_destination_outbox SET state=?,last_error_code=?,lease_token=NULL,lease_until=NULL,"
                          "next_retry_at=?,updated_at=? WHERE sync_id=? AND lease_token=?",
-                         ("retrying" if error else "ready", error, time.time() + min(300, 2 ** min(row["attempts"] + 1, 8)),
+                         (state, error, time.time() + min(300, 2 ** min(row["attempts"] + 1, 8)),
                           time.time(), row["sync_id"], token))
         return True
 
