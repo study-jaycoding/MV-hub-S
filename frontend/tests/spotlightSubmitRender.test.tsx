@@ -11,12 +11,14 @@ import type { HistEntry } from "../src/lib/promptEditor";
 import { restoreParts } from "../src/lib/promptEditor";
 import { setLang } from "../src/lib/i18n";
 import { HttpError } from "../src/lib/http";
+import { STORAGE_KEYS } from "../src/lib/storageKeys";
+import * as aspectAuto from "../src/lib/aspectAuto";
 import type { Generation } from "../src/types";
 import type { Scene } from "../src/lib/scenes";
 import { PAGE_RELATION_MESSAGE } from "../src/lib/scenePages";
 import { setHubFeatures, ASSET_DESTINATIONS_FEATURE } from "../src/lib/hubFeatures";
 
-const pageFixture = vi.hoisted(() => ({ scenes: [] as Scene[], current: undefined as (() => boolean) | undefined }));
+const pageFixture = vi.hoisted(() => ({ scenes: [] as Scene[], keys: [] as Array<string | undefined>, current: undefined as (() => boolean) | undefined }));
 vi.mock("../src/lib/scenes", async original => ({ ...await original<typeof import("../src/lib/scenes")>(), listScenes: () => pageFixture.scenes }));
 
 // 실제 제출 훅·contentEditable 직렬화·Seedance 빌더·비율 처리·히스토리 저장을 실행한다.
@@ -148,7 +150,8 @@ beforeEach(() => {
   fetchGuard = vi.fn(() => { throw new Error("시험 중 실제 네트워크 호출 금지"); });
   vi.stubGlobal("fetch", fetchGuard);
   localStorage.clear();
-  pageFixture.scenes = [{ id: "scene-fixture", name: "canvas", created_at: 1, cards: [], edges: [] }];
+  pageFixture.keys = [];
+  pageFixture.scenes =[{ id: "scene-fixture", name: "canvas", created_at: 1, cards: [], edges: [] }];
   errors = [];
   linkNumber = 0;
   host = document.createElement("div");
@@ -429,12 +432,122 @@ describe("실제 프롬프트 제출: 캔버스 연속 생성과 응답 후 편�
     expect(onCreated).not.toHaveBeenCalled();
     expect(reload).toHaveBeenCalledTimes(1);
     expect(errors.at(-1)).toBe(lang === "ko"
-      ? "1장 요청의 접수 여부를 확인하지 못했습니다. 다시 제출하지 말고 생성 목록에서 기존 요청을 확인하세요."
-      : "Could not confirm acceptance of 1 requests. Do not submit again; check existing requests in the generation list.");
+      ? "1장 요청의 접수 여부를 확인하지 못했습니다. 같은 내용으로 다시 누르면 새로 만들지 않고 그 요청부터 확인합니다."
+      : "Could not confirm acceptance of 1 requests. Clicking again with the same input checks those requests instead of creating new ones.");
     await run();
     expect(prepareCreate).toHaveBeenCalledTimes(2);
     expect(editor.innerHTML).toBe("");
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  describe("답을 못 받은 일반 생성은 새로 만들지 않고 앞 요청부터 확인한다", () => {
+    const library: Props = { inCompose: false, canvasTarget: null, promptContextKey: null };
+    const saved = () => JSON.parse(localStorage.getItem(STORAGE_KEYS.createPending) ?? "{}") as Record<string, string>;
+    const lost = () => async () => { throw new TypeError("Failed to fetch"); };
+
+    it("저장소에만 남은 번호(새로 고친 뒤)도 다시 쓴다", async () => {
+      const id = "11111111-2222-4333-8444-555555555555";
+      prepareCreate.mockImplementationOnce(lost);
+      await mount(library, "지문 얻기");
+      await run(); await run(); // 확인을 마쳐 메모리의 번호를 비운다
+      expect(saved()).toEqual({});
+      const written = vi.spyOn(Storage.prototype, "setItem");
+      await run();
+      const key = Object.keys(JSON.parse(written.mock.calls[0][1]))[0];
+      written.mockRestore();
+      localStorage.setItem(STORAGE_KEYS.createPending, JSON.stringify({ [key]: id }));
+      await run();
+      expect(pageFixture.keys.at(-1)).toBe(id);
+      expect(saved()).toEqual({});
+    });
+
+    it("보내기 전에 번호를 남기고, 답을 못 받으면 같은 번호를 쓰며, 답을 받으면 새 번호로 만든다", async () => {
+      let beforeSend: string[] = [];
+      prepareCreate.mockImplementationOnce(() => async () => { beforeSend = Object.values(saved()); throw new TypeError("Failed to fetch"); });
+      await mount(library, "새로 고침");
+      await run();
+      const [first] = pageFixture.keys;
+      expect(first).toBeTruthy();
+      expect(beforeSend).toEqual([first]);
+      await run();
+      expect(pageFixture.keys[1]).toBe(first);
+      expect(errors.at(-1)).toContain("앞서 답을 받지 못한 1장 요청이 접수된 것을 확인했습니다");
+      expect(saved()).toEqual({});
+      await run();
+      expect(pageFixture.keys[2]).not.toBe(first);
+      expect(errors.at(-1)).toBeNull();
+    });
+
+    it("자동 비율이 누를 때마다 다르게 재져도 같은 번호를 쓴다", async () => {
+      const resolve = vi.spyOn(aspectAuto, "resolveAutoAspectRatio")
+        .mockResolvedValueOnce({ aspect_ratio: "1:1" }).mockResolvedValueOnce({ aspect_ratio: "16:9" });
+      prepareCreate.mockImplementationOnce(lost);
+      await mount(library, "자동 비율");
+      await run(); await run();
+      resolve.mockRestore();
+      expect(prepareCreate.mock.calls.map(call => call[0].params?.aspect_ratio)).toEqual(["1:1", "16:9"]);
+      expect(pageFixture.keys[1]).toBe(pageFixture.keys[0]);
+    });
+
+    it("재생성의 번호 칸은 건드리지 않는다", async () => {
+      const other = JSON.stringify({ regen: "11111111-1111-4111-8111-111111111111" });
+      localStorage.setItem(STORAGE_KEYS.generationPending, other);
+      prepareCreate.mockImplementationOnce(lost);
+      await mount(library, "따로 저장");
+      await run(); await run();
+      expect(localStorage.getItem(STORAGE_KEYS.generationPending)).toBe(other);
+      localStorage.removeItem(STORAGE_KEYS.generationPending);
+    });
+
+    it("번호를 저장하지 못했으면 다시 누르라고 하지 않는다", async () => {
+      const real = Storage.prototype.setItem;
+      const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key === STORAGE_KEYS.createPending) throw new DOMException("full", "QuotaExceededError");
+        real.call(this, key, value);
+      });
+      prepareCreate.mockImplementationOnce(lost);
+      await mount(library, "저장 공간 부족");
+      await run();
+      expect(errors.at(-1)).toContain("다시 제출하지 말고");
+      await run(); // 새로 고치지 않았으면 이 탭의 번호로 같은 요청을 확인한다
+      full.mockRestore();
+      expect(pageFixture.keys[1]).toBe(pageFixture.keys[0]);
+    });
+
+    it("여러 장이면 답을 못 받은 장만 다시 확인하고 그 누름에서 새 장을 만들지 않는다", async () => {
+      prepareCreate.mockImplementationOnce(() => async () => generation("a")).mockImplementationOnce(lost).mockImplementationOnce(() => async () => generation("c"));
+      await mount(library, "여러 장");
+      await run(3);
+      expect(new Set(pageFixture.keys).size).toBe(3);
+      await run(3);
+      expect(pageFixture.keys).toHaveLength(4);
+      expect(pageFixture.keys[3]).toBe(pageFixture.keys[1]);
+      await run(3);
+      expect(new Set(pageFixture.keys).size).toBe(6);
+    });
+
+    it("확실히 거절된 요청은 번호를 놓고, 다시 확인하다 거절되면 번호를 남긴다", async () => {
+      const reject = () => async () => { throw Object.assign(new Error("rejected"), { status: 400 }); };
+      prepareCreate.mockImplementationOnce(reject);
+      await mount(library, "거절");
+      await run();
+      expect(saved()).toEqual({});
+      prepareCreate.mockImplementationOnce(lost).mockImplementationOnce(reject);
+      await run(); await run();
+      expect(errors.at(-1)).toContain("접수 여부를 확인하지 못했습니다");
+      expect(Object.values(saved())).toEqual([pageFixture.keys[1]]);
+      expect(pageFixture.keys[2]).toBe(pageFixture.keys[1]);
+    });
+
+    it("같은 번호를 서버가 이미 다른 내용으로 받았으면 안내하고 번호를 놓는다", async () => {
+      prepareCreate.mockImplementationOnce(lost).mockImplementationOnce(() => async () => { throw new HttpError(409, "used", "used"); });
+      await mount({ ...library, preservePromptAfterSubmit: false }, "충돌");
+      const before = editor.innerHTML;
+      await run(); await run();
+      expect(errors.at(-1)).toContain("앞서 보낸 같은 요청을 서버가 이미 받았습니다");
+      expect(editor.innerHTML).toBe(before);
+      expect(saved()).toEqual({});
+    });
   });
 
   it.each([false, true])("영어 부분 실패 안내는 성공 유무를 구분한다(성공=%s)", async (accepted) => {
@@ -633,7 +746,7 @@ describe("실제 프롬프트 제출: 캔버스 연속 생성과 응답 후 편�
 
 vi.mock("../src/features/generation/api", async (original) => ({
   ...await original<typeof import("../src/features/generation/api")>(),
-  prepareCreateSubmission: (...args: Parameters<typeof import("../src/features/generation/api").prepareCreateSubmission>) => { pageFixture.current = args[3]?.isCurrent; return preparedFixture(api.prepareCreate(args[0], args[1], args[2]), args[1], args[2], args[3]); },
+  prepareCreateSubmission: (...args: Parameters<typeof import("../src/features/generation/api").prepareCreateSubmission>) => { pageFixture.current = args[3]?.isCurrent; pageFixture.keys.push(args[4]); return preparedFixture(api.prepareCreate(args[0], args[1], args[2]), args[1], args[2], args[3]); },
   prepareRegenerateSubmission: (...args: Parameters<typeof import("../src/features/generation/api").prepareRegenerateSubmission>) => preparedFixture(api.prepareRegenerate(args[0], args[1], args[2], args[3]), args[2], args[3], args[4]),
 }));
 

@@ -1943,6 +1943,8 @@ const EN: Record<string, string> = {
   "접수된 요청 중 {count}장 화면 반영 실패 — 다시 제출하지 마세요. 재시작 시 자동 복구됩니다.": "The view could not be updated for {count} accepted requests. Do not submit again. Recovery runs after restart.",
   "{total}장 중 {failed}장 제출 실패 — 성공한 요청은 계속 진행됩니다.": "{failed} of {total} requests failed to submit — accepted requests will continue.",
   "{total}장 중 {failed}장 제출 실패.": "{failed} of {total} requests failed to submit.",
+  "앞서 답을 받지 못한 {count}장 요청이 접수된 것을 확인했습니다. 같은 요청이라 겹쳐 만들지 않습니다.": "Confirmed that {count} earlier requests with no response were accepted. They are not created twice.",
+  "{count}장 요청의 접수 여부를 확인하지 못했습니다. 같은 내용으로 다시 누르면 새로 만들지 않고 그 요청부터 확인합니다.": "Could not confirm acceptance of {count} requests. Clicking again with the same input checks those requests instead of creating new ones.",
   "{count}장 요청의 접수 여부를 확인하지 못했습니다. 다시 제출하지 말고 생성 목록에서 기존 요청을 확인하세요.": "Could not confirm acceptance of {count} requests. Do not submit again; check existing requests in the generation list.",
   "생성 요청은 성공했지만 카드 연결에 실패했습니다. 다시 생성하지 말고 기존 요청을 확인하세요.": "The generation request succeeded, but linking it to the card failed. Check the existing request instead of generating again.",
   "설정": "Settings",

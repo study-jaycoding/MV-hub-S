@@ -387,7 +387,8 @@ export function useResolvePanel() {
     if (!valid(selection)) return;
     check(result);
     if (force && result.state === "not_seen" && itemIds?.length && itemIds.every(item => result.missing_record_ids?.includes(item))) return result;
-    if (result.state !== "in_bin") throw new Error(itemName(id) + ": " + panelFailure(result.state));
+    if (result.state !== "in_bin") throw new Error(itemName(id) + ": " + panelFailure(result.state)
+      + (result.state === "rebuild_recovery_pending" && typeof result.details === "string" ? " — " + result.details : ""));
     adopted.current.add(key); setMoved(value => value + 1); setNas(previous => new Set(previous).add(id));
     return result;
     } catch (error) { failedAdoptions.current.set(key, errorText(error)); throw error; }

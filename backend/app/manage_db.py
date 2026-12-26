@@ -472,7 +472,8 @@ def task_activity_facts(
         return []
     try:
         conn = sqlite3.connect(f"{MANAGE_DB_PATH.resolve().as_uri()}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
+        # 바로 dict 로 받는다 — sqlite3.Row 를 거친 dict(row) 는 칸마다 이름을 다시 찾아 1만 건 넘게 읽을 때 절반이 그 비용이었다
+        conn.row_factory = lambda cursor, row: dict(zip([column[0] for column in cursor.description], row))
         try:
             found: dict[str, dict[str, Any]] = {}
             for start in range(0, len(projects), 800):
@@ -481,7 +482,7 @@ def task_activity_facts(
                     "SELECT * FROM team_generation_fact WHERE project_id IN ("
                     + ",".join("?" * len(batch)) + ")", batch,
                 ):
-                    found[row["id"]] = dict(row)
+                    found[row["id"]] = row
 
             refs = [*(content_refs or []), *found.values()]
             wanted: dict[str, set[tuple[str, str]]] = {}
@@ -508,7 +509,7 @@ def task_activity_facts(
                     + ",".join("?" * len(batch)) + ")", batch,
                 ):
                     if (row["creator_uid"], row["job_id"]) in wanted["job_id"]:
-                        found[row["id"]] = dict(row)
+                        found[row["id"]] = row
             locals_by_uid: dict[str, list[str]] = {}
             for uid, anchor in wanted["local_gen_id"]:
                 locals_by_uid.setdefault(uid, []).append(anchor)
@@ -521,7 +522,7 @@ def task_activity_facts(
                         + ",".join("?" * len(batch)) + ")", [uid, *batch],
                     ):
                         if (row["creator_uid"], row["local_gen_id"]) in wanted["local_gen_id"]:
-                            found[row["id"]] = dict(row)
+                            found[row["id"]] = row
             return list(found.values())
         finally:
             conn.close()

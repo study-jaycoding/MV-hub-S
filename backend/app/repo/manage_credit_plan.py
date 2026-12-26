@@ -361,13 +361,6 @@ def _day_from_for(groups: list[dict], today: str, anchor: int) -> str:
     return min([period_start(today, _group_period(g), anchor) for g in groups] + [period_start(today, "month", anchor)])
 
 
-def _workspace_row(conn, workspace_id: str) -> Optional[dict]:
-    row = conn.execute(
-        "SELECT id, name, credits, last_seen_at FROM workspace_registry WHERE id=?", (workspace_id,)
-    ).fetchone()
-    return dict(row) if row else None
-
-
 def _topup_summary(topups: list[dict], cycle_start: str, cycle_end: str) -> dict[str, Any]:
     mine = [t for t in topups if cycle_start <= str(t["day"]) <= cycle_end]
     return {"count": len(mine), "credits": int(sum(int(t["credits"] or 0) for t in mine))}

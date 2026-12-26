@@ -3724,6 +3724,7 @@ class FastBinSortTests(unittest.TestCase):
         self.pool.fail.clear()
         blocked = self._send("ep001/c0050")  # 정렬이 필요 없는 보내기도 막힌다
         self.assertEqual(blocked["error_code"], "rebuild_recovery_pending")
+        self.assertRegex(blocked["error"], rf"{self._staging()[0].name}' 안의 Bin 을 '[^']+ / {self.episode.name}' 안으로 옮기고")
         self.assertNotIn("c0050", self._names())
         self.assertEqual(self.pool.import_calls, [])
 
@@ -3762,7 +3763,9 @@ class FastBinSortTests(unittest.TestCase):
         with self.assertRaises(Crash):
             self._send()
         self.pool.fail.clear()
-        self.assertEqual(self._send()["error_code"], "rebuild_recovery_pending")  # 빈 임시 Bin 이 남았다
+        left = self._send()
+        self.assertEqual(left["error_code"], "rebuild_recovery_pending")  # 빈 임시 Bin 이 남았다
+        self.assertIn("그 임시 Bin 을 지우고 다시 보내세요", left["error"])
         self.pool.root.children.remove(self._staging()[0])
         self._assert_sorted_and_clean(self._send())  # (나) — 정렬은 이미 끝나 있다
         self.assertEqual(len(self.pool.move_calls), 2)
@@ -3880,6 +3883,7 @@ class FastBinSortTests(unittest.TestCase):
         self.assertEqual(result["error_code"], "rebuild_recovery_needed")
         delete.assert_not_called()
         self.assertEqual([f.name for f in self._staging()[0].children], ["c0020", "c0030", "c0040"])
+        self.assertIn("다른 곳에 없는 Bin 이나 영상이 있으면 원래 자리로 옮긴 뒤", result["error"])  # 영상이 든 임시 Bin 을 그냥 지우라고 하지 않는다
 
     def test_same_bins_in_both_places_with_copies_are_not_deleted(self):
         self._empty_tails()

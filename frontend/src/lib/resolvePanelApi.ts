@@ -95,7 +95,7 @@ export function targetView(result: TargetResult): { action: "set" | "ignore" | "
     case "missing": return { action: "set", ready: false, message: t("리졸브 빈을 먼저 확인해 주세요") };
     case "other_window": return { action: "set", ready: false, message: t("다른 MV 창이 리졸브를 맡고 있습니다") };
     case "busy": return { action: "set", ready: false, message: t("확인 중") };
-    case "rebuild_recovery_pending": return { action: "set", ready: false, message: t(RECOVERY_PENDING) };
+    case "rebuild_recovery_pending": return { action: "set", ready: false, message: typeof result.details === "string" ? result.details : t(RECOVERY_PENDING) };
     default: return { action: "set", ready: false, message: typeof result.details === "string" ? result.details : t("리졸브에 연결하지 못했습니다") };
   }
 }

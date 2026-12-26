@@ -127,7 +127,7 @@ export function useGenerationCardActions({
         const reason = result.error && (result.outcome.kind === "rejected" || conflict) ? errorDetail(result.error) : "";
         const message = canvasLink
           ? t("접수됐는지 확인하지 못했습니다 — 잠시 뒤 자동으로 확인합니다. 바로 확인하려면 결과 창에서 원본을 다시 누르세요.")
-          : request?.reused ? t("앞서 보낸 요청이 접수됐는지 확인하지 못했습니다 — 라이브러리에서 기존 요청을 먼저 확인해 주세요.")
+          : request && (request.reused || !request.kept) ? t("앞서 보낸 요청이 접수됐는지 확인하지 못했습니다 — 라이브러리에서 기존 요청을 먼저 확인해 주세요.")
           : t("재생성 요청이 접수됐는지 확인하지 못했습니다 — 다시 누르면 같은 요청으로 확인합니다.");
         flash(message + (reason ? " " + reason : ""));
         return null;

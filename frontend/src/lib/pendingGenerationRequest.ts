@@ -14,7 +14,7 @@ const uncleared = new Map<string, string>();
 
 export function libraryRequestKey(
   { accountNamespace, serverOrigin, authority }: OperationContext, workspace: WorkspaceContext,
-  kind: "regenerate" | "partial_edit", sourceId: string, body: GenerationCreateBody | RegenerateBody,
+  kind: "regenerate" | "partial_edit" | "create", sourceId: string, body: GenerationCreateBody | RegenerateBody,
 ): string {
   const identity = [accountNamespace, serverOrigin, authority, workspace.scope, workspace.id, kind, sourceId, body];
   return sha256Js(new TextEncoder().encode(JSON.stringify(identity)));
@@ -49,15 +49,28 @@ function saveKeys(storageKey: string, next: Record<string, string>) {
   } catch { return false; }
 }
 
+function knownKey(key: string, saved: Record<string, string> | null): string | undefined {
+  const stored = saved?.[key];
+  return typeof stored === "string" && UUID_RE.test(stored) && stored !== uncleared.get(key) ? stored : undefined;
+}
+
+/** 답을 받지 못한 번호가 남아 있는가 — 새 번호를 만들지 않고 본다. 찾은 번호는 붙잡아, 바로 뒤에 다른 탭이 지워도 새로 만들지 않는다. */
+export function hasPendingRequestKey(key: string, storageKey: string): boolean {
+  const id = pendingKeys.get(key) ?? knownKey(key, savedKeys(storageKey));
+  if (id) pendingKeys.set(key, id);
+  return !!id;
+}
+
+/** kept=false 면 번호를 저장하지 못했다 — 새로 고치면 같은 요청인지 알 수 없다. */
 export function pendingRequestKey(key: string, storageKey: string = STORAGE_KEYS.generationPending) {
   const saved = savedKeys(storageKey);
-  const stored = saved?.[key];
-  const known = typeof stored === "string" && UUID_RE.test(stored) && stored !== uncleared.get(key) ? stored : undefined;
+  const known = knownKey(key, saved);
   const previous = pendingKeys.get(key) ?? known;
   const id = previous ?? newGenerationRequestKey();
   pendingKeys.set(key, id);
-  if (saved && !known && saveKeys(storageKey, { ...saved, [key]: id })) uncleared.delete(key);
-  return { id, reused: !!previous };
+  const stored = !!saved && !known && saveKeys(storageKey, { ...saved, [key]: id });
+  if (stored) uncleared.delete(key);
+  return { id, reused: !!previous, kept: !!known || stored };
 }
 
 export function forgetRequestKey(key: string, id: string, storageKey: string = STORAGE_KEYS.generationPending) {
@@ -68,5 +81,5 @@ export function forgetRequestKey(key: string, id: string, storageKey: string = S
     delete saved[key];
     if (saveKeys(storageKey, saved)) return;
   }
-  if (storageKey === STORAGE_KEYS.generationPending) uncleared.set(key, id);
+  if (storageKey !== STORAGE_KEYS.upscalePending) uncleared.set(key, id);
 }

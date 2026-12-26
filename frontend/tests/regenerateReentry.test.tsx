@@ -323,6 +323,15 @@ it("깨진 JSON은 새 키로 복구하고 재사용한 요청의 접수는 새 
   expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("큐에 등록"));
 });
 
+it("번호를 저장하지 못했으면 다시 누르라고 하지 않는다", async () => {
+  const { run, flash } = mountActions();
+  const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
+  mocks.prepareRegenerate.mockReturnValueOnce(async () => { throw new Error("lost"); });
+  await run(generation("full-storage"));
+  full.mockRestore();
+  expect(flash).toHaveBeenLastCalledWith(expect.stringContaining("기존 요청을 먼저 확인"));
+});
+
 it("accepted_reload_error_never_discards", async () => {
   const { run, reload, reject, flash } = mountActions();
   mocks.prepareRegenerate.mockReturnValue(async () => generation("accepted"));

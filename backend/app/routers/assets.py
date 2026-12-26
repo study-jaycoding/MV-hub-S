@@ -369,16 +369,6 @@ def _auto_project_mounts(
     return out
 
 
-def _auto_mount_dir(name: str, request: Request) -> Optional[tuple[Path, str]]:
-    state = _restore_state()
-    for m in _auto_project_mounts(request):
-        if m["name"] == name and _allowed_mount(state, m, actor_id(request)):
-            directory = _resolve_mount_path(m["path"])
-            if directory is not None:
-                return directory, m["project_id"]
-    return None
-
-
 def _project_dir_info(project: str, request: Request) -> Optional[tuple[Path, bool, str]]:
     """프로젝트 이름 → 실제 폴더 + 자동 PM 경로 여부 + watcher 등록 ID.
 

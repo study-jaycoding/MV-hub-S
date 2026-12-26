@@ -1427,6 +1427,39 @@ def _find_by_uid(folder: Any, uid: str) -> Any | None:
     return None
 
 
+def _bins_down_to(folder: Any, uid: str) -> list[Any]:
+    """folder 에서 그 고유 ID 의 Bin 까지 거치는 Bin 들. 없으면 빈 목록."""
+    if _uid(folder) == uid:
+        return [folder]
+    for child in _strict_list(folder.GetSubFolderList):
+        if below := _bins_down_to(child, uid):
+            return [folder, *below]
+    return []
+
+
+def _recovery_steps(root: Any, record: dict[str, Any]) -> str:
+    """멈춘 정렬을 사람이 푸는 순서. 푸는 조건(_restored·_finished)은 그대로이고 글만 고른다 — 못 읽으면 자리 이름 없이 적는다."""
+    staging, backup = record["staging"], record["backup"]
+    place, present, home = "원래 있던 Bin", True, False
+    try:
+        present = any(identity == _folder_identity(staging) for _uid_, identity, _folder in _children_of(root))
+        bins = [root]
+        for name in record["managed_identity"]:  # 관리 Bin 안에서만 찾는다 — 해제 검사가 훑는 범위와 같다
+            bins.append(next(folder for _uid_, identity, folder in _children_of(bins[-1]) if identity == name))
+        if below := _bins_down_to(bins[-1], record["parent_uid"]):
+            place = f"'{' / '.join(str(folder.GetName() or '') for folder in [*bins, *below[1:]])}'"
+            home = _originals_home(below[-1], record["tails"])
+    except Exception:  # noqa: BLE001 - 안내를 고르다 실패해도 멈춘 사실은 알린다.
+        pass
+    if not present:
+        return f"임시 Bin 은 없지만 Bin 구성이 정렬 전과 다릅니다. 백업({backup})을 불러온 뒤 다시 보내세요"
+    if home:  # 임시 Bin 에 사본·따로 옮긴 Bin 이 있을 수 있다 — 자동 복구도 이때는 지우지 않으므로 보고 지우게 한다
+        return (f"정렬하던 Bin 은 제자리에 있습니다. 임시 Bin '{staging}' 안에 다른 곳에 없는 Bin 이나 영상이 있으면 원래 자리로 옮긴 뒤,"
+                f" 그 임시 Bin 을 지우고 다시 보내세요. 그래도 막히면 백업({backup})을 불러오세요")
+    return (f"임시 Bin '{staging}' 안의 Bin 을 {place} 안으로 옮기고, 비워진 임시 Bin 을 지운 뒤 다시 보내세요. 안의 Bin 과 영상은"
+            f" 지우지 마세요. 그래도 막히면 백업({backup})을 불러오세요")
+
+
 def _recovery_record_names(manifest: dict[str, Any]) -> set[str]:
     raw = str(manifest.get("manifest_root") or "").strip()
     if not raw:
@@ -1497,8 +1530,7 @@ def _settle_recovery_record(
         ) from exc
     if not settled:
         raise _RebuildRecoveryNeeded(
-            f"Resolve Bin 정렬이 앞서 멈춘 채 남아 있습니다 — 임시 Bin '{record['staging']}' 의 Bin 을 원래 자리로 옮기거나"
-            f" 백업({record['backup']})을 불러온 뒤 다시 보내세요(임시 Bin 이 비어 있으면 지우면 됩니다)",
+            f"Resolve Bin 정렬이 앞서 멈춘 채 남아 있습니다 — {_recovery_steps(root, record)}",
             code="rebuild_recovery_pending", leftover=leftover,
         )
     try:
@@ -1777,7 +1809,7 @@ def _sort_by_moving_bins(
                 _note_after_restore(record_path, record, failure, recovery, staging, parent)
             raise _RebuildRecoveryNeeded(
                 f"Resolve Bin 정렬이 실패했고({failure}) 처음 상태로 되돌린 것을 확인하지 못했습니다({recovery}). 가져오기를"
-                f" 멈췄습니다 — 임시 Bin '{record['staging']}' 의 Bin 을 원래 자리로 옮기거나 백업({record['backup']})을 불러오세요",
+                f" 멈췄습니다 — {_recovery_steps(root, record)}",
                 code="rebuild_recovery_needed", leftover=leftover,
             ) from failure
         return False
