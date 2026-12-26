@@ -2,12 +2,14 @@
 /* 항상 떠 있는 하단 도크 — 화면을 가리지 않게 pointer-events 는 도크에만. */
 .sl-dockbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
-  display: flex; justify-content: center;
+  display: flex;
   padding: 0 24px 18px;
   pointer-events: none;
 }
 .sl-dock {
   width: 100%; max-width: 1200px; /* PV(millionvolt) 프롬프트 바와 동일 너비 */
+  /* 가운데 — 창이 좁아 왼쪽 칸(--dock-left = 사이드바 폭)에 걸치면 그 오른쪽에서 시작한다(칸의 색·태그를 누를 수 있게). */
+  margin-left: max(0px, (100% - 1200px) / 2, var(--dock-left, 0px));
   display: flex; flex-direction: column; gap: 8px;
   pointer-events: auto;
 }
@@ -16,7 +18,7 @@
    캔버스를 볼 때도 계속 보여야 한다(Jay 2026-09-15).
    가로 폭을 내용만큼으로 줄이고 상태줄에만 pointer-events 를 켜 캔버스 클릭을 막지 않는다. */
 .sl-dockbar.sl-hidden { justify-content: flex-end; }
-.sl-dockbar.sl-hidden .sl-dock { width: auto; max-width: none; pointer-events: none; }
+.sl-dockbar.sl-hidden .sl-dock { width: auto; max-width: none; margin-left: 0; pointer-events: none; }
 .sl-dockbar.sl-hidden .sl-dock > *:not(.sl-status-row) { display: none; }
 .sl-dockbar.sl-hidden .sl-status-row { pointer-events: auto; }
 

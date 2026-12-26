@@ -532,6 +532,7 @@ export function useModels(
   //  종전에는 실패해도 `paramsModel=model` 로 두어 "정합" 으로 보였고, 그대로 저장하면
   //  옵션이 `{}` 로 덮였다. 이제 실패면 정합을 깨고(저장 차단) 이 깃발로 안내한다.
   const [paramsError, setParamsError] = useState(false);
+  const [paramsAttempt, setParamsAttempt] = useState(0);
   const [paramsLoading, setParamsLoading] = useState(false);
   const optionValuesRef = useRef(optionValues);
   const onErrorRef = useRef(onError);
@@ -659,6 +660,8 @@ export function useModels(
     loadModelParams(model)
       .then(async (r) => {
         if (!alive) return;
+        // 서버가 CLI 출력을 못 읽었을 때의 대체 응답(빈 목록·stale) — 옵션 없는 모델로 보면 옵션이 빠진 채 유료 생성이 나간다
+        if (!applied && r.stale && !r.params.length) throw new Error("모델 옵션을 읽지 못했습니다");
         apply(r);
         if (r.params.length && !cacheFresh(r, PARAMS_TTL_SECONDS)) {
           const fresh = await loadModelParams(model, true);
@@ -686,7 +689,16 @@ export function useModels(
     return () => {
       alive = false;
     };
-  }, [model]);
+  }, [model, paramsAttempt]);
+  // 옵션 목록을 **받지 못한** 때만 다시 읽는다. 받았는데 고른 값이 안 맞는 것(paramsError 는 같다)은 다시 읽으면 고른 값이 기본값으로 덮인다.
+  const retryParams = (): boolean => {
+    if (loadedParamsRef.current.model === model) return false;
+    // 못 받은 사이에 고른 값(음성·변형, 같은 모델 재사용)이 앞서 예약한 값보다 나중 것이다
+    const waiting = pendingOptsRef.current?.model === model ? pendingOptsRef.current.opts : {};
+    pendingOptsRef.current = { model, opts: { ...waiting, ...optionValuesRef.current } };
+    setParamsAttempt((n) => n + 1);
+    return true;
+  };
 
   useEffect(() => {
     if (validateRefreshedModel.current !== model) return;
@@ -827,6 +839,6 @@ export function useModels(
 
   return { models, type, setType, model, setModel, markModelSelection, modelPickedByUser, firstAllowed, currentModel, loadedParams,
            params, tunable, constraints,
-           typeModels, modelName, optionValues, setOptionValues, setOpt, cost, costLoading, paramsModel, paramsLoading, paramsError,
+           typeModels, modelName, optionValues, setOptionValues, setOpt, cost, costLoading, paramsModel, paramsLoading, paramsError, retryParams,
            pendingOptsRef, setOpenRef, selectedBlocked, typeFullyBlocked };
 }

@@ -232,6 +232,21 @@ it("마퀴를 놓는 순간의 마지막 움직임을 버리지 않고, 창을 �
   expect(selected.size).toBe(0);
 });
 
+it("고른 카드를 누른 채 Esc 로 풀면, 마우스를 떼도 다시 골라지지 않는다 — 고르지 않은 카드를 누른 때도", () => {
+  selected = new Set(["g1"]);
+  draw();
+  flushFrames();
+  mouse("mousedown", cell("g1"));
+  key("Escape", grid());
+  mouse("mouseup", window);
+  expect(selected.size).toBe(0);
+  selected = new Set(["g1", "g2"]); draw();
+  mouse("mousedown", cell("g4")); // 누르는 순간 g4 하나로 바뀐다
+  key("Escape", grid());
+  mouse("mouseup", window);
+  expect(selected.size).toBe(0);
+});
+
 it("태그 입력이 키로 끝나면 초점이 격자로 돌아온다 · 체크박스에 초점이어도 방향키가 먹는다 · 카드 안 단추의 Enter 는 그 단추의 것", () => {
   draw({ patch: { layout: "list" } });
   flushFrames();

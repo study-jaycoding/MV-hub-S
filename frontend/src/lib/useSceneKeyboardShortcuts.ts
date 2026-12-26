@@ -121,7 +121,7 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
       // 단 '생성 결과' 창이 **화면에 떠 있으면** 쉰다(붙여넣기와 같다 — lib/useSceneClipboardDrop): 보드는 창에 가려져 있고 그 Ctrl+C 는
       //  창 안을 보고 누른 것이다. 전엔 뒤 보드의 고른 노드를 복사해 시스템 클립보드까지 표식으로 덮었다. 상태(isPopupOpen)가 아니라
       //  화면의 창을 본다 — 창 없이 상태만 남은 경우에는 위 약속대로 복사가 막히지 않는다.
-      if (!document.querySelector(".scene-varwin") && sceneCopyShortcut(event, current.selectionCount())) {
+      if (!document.querySelector(".scene-varwin, .scene-nodepick") && sceneCopyShortcut(event, current.selectionCount())) {
         event.preventDefault();
         current.onCopy();
         return;
@@ -168,6 +168,11 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
         matchShortcut,
       );
       if (!intent) return;
+      // 노드 고르기 창이 떠 있으면 고르는 키만 — 뒤에 골라 둔 카드가 지워지거나 되돌려지지 않게
+      if (current.isPickerOpen() && !["toggle-picker", "create-node", "select-all"].includes(intent.type)) {
+        event.preventDefault();
+        return;
+      }
 
       switch (intent.type) {
         case "toggle-picker":

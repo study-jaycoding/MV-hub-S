@@ -31,6 +31,7 @@ vi.mock("../src/lib/mediaCapture", () => ({ videoFramePng: vi.fn(async () => { t
 import { CommentDrawModal } from "../src/components/comment/CommentDrawModal";
 import { CommentDrawingStrip } from "../src/components/GenCommentPanel";
 import { HttpError } from "../src/lib/http";
+import { closeLayer, nextLayerSeq, openLayer } from "../src/lib/keyGate";
 import type { GenComment } from "../src/types";
 
 let host: HTMLDivElement;
@@ -141,6 +142,45 @@ describe("코멘트 모드 — 이미지", () => {
     expect(second.drawings[0].id).toBe(first.drawings[0].id);
     expect(second.drawings[0].content_hash).toBe(first.drawings[0].content_hash);
     expect(hasInk()).toBe(false);
+  });
+
+  it("보내는 동안 닫으려 하면 전송은 취소되지 않는다고 묻는다 — '삭제할까요?'가 이미 나간 전송을 취소하는 것처럼 보였다", async () => {
+    let finish!: (value: unknown) => void;
+    calls.v1.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }) as never);
+    showImage();
+    type("보내는 중");
+    await act(async () => { sendButton().click(); });
+    act(() => document.querySelector<HTMLButtonElement>(".partial-edit-head .assets-x")!.click());
+    expect(document.body.textContent).toContain("전송은 취소되지 않습니다");
+    expect(document.body.textContent).not.toContain("삭제할까요");
+    await act(async () => { finish({ id: "c1" }); }); // 다 보냈으면 물음도 사라진다
+    await settle();
+    expect(document.body.textContent).not.toContain("닫을까요");
+    expect(document.body.textContent).not.toContain("삭제할까요");
+  });
+
+  it("닫을지 묻는 사이 전송이 실패하면 물음을 거두고 글과 안내를 남긴다 — '닫기'가 '삭제'로 바뀌어 초안이 지워지지 않게", async () => {
+    let fail!: (error: unknown) => void;
+    calls.v1.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }) as never);
+    showImage();
+    type("보내는 중");
+    await act(async () => { sendButton().click(); });
+    act(() => document.querySelector<HTMLButtonElement>(".partial-edit-head .assets-x")!.click());
+    expect(document.body.textContent).toContain("전송은 취소되지 않습니다");
+    await act(async () => { fail(new HttpError(502, "서버 연결 실패")); });
+    await settle();
+    expect(document.body.textContent).not.toContain("삭제할까요");
+    expect(textarea().value).toBe("보내는 중");
+  });
+
+  it("위에 다른 창이 떠 있으면 그리기 단축키가 쉰다", async () => {
+    showImage();
+    const press = () => { const event = new KeyboardEvent("keydown", { key: "v", bubbles: true, cancelable: true }); act(() => { document.body.dispatchEvent(event); }); return event.defaultPrevented; };
+    expect(press()).toBe(true);
+    const above = {};
+    openLayer(above, nextLayerSeq());
+    try { expect(press()).toBe(false); } finally { closeLayer(above); }
+    expect(press()).toBe(true);
   });
 
   it("앞서 보낸 것이 이미 저장된 뒤 고쳐 보내 409 가 나면, 다음엔 코멘트 id 와 그림 id 를 함께 새로 뽑는다", async () => {

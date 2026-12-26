@@ -477,8 +477,13 @@ export function SettingsPanel({
 
   const clearDir = async () => {
     const request = ++dirRequest.current;
-    await clearDownloadDir().catch(() => {});
-    if (request === dirRequest.current) setDirectory({ key: dirKey, name: null });
+    setDlErr("");
+    try {
+      await clearDownloadDir();
+      if (request === dirRequest.current) setDirectory({ key: dirKey, name: null });
+    } catch {
+      if (request === dirRequest.current) setDlErr("다운로드 폴더를 해제하지 못했습니다 — 다시 시도하세요");
+    }
   };
 
   // 'HF 생성물 체크' — 내 에이전트를 깨워 허브 밖(HF 웹·CLI)에서 만든 결과물을 push.

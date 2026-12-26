@@ -771,6 +771,7 @@ export function ThumbnailGrid(props: Props) {
       // 위에 떠 있던 창이 이미 쓴 Esc 면 손대지 않는다 — 그 Esc 로 창이 닫히며 게이트는 이미 풀려 있다(Codex 코드 리뷰: 비교 창을
       //  닫은 Esc 가 초점이 남은 격자에 닿아 선택까지 지웠다).
       if (isKeyHandled(e)) return;
+      onDragUp(e); // 누르고 있던 카드·마퀴도 '놓친 끝'으로 — 안 그러면 마우스를 뗄 때 푼 카드가 다시 골라진다
       // 선택을 푼 Esc 는 '쓴 것'으로 표시한다 — 같은 키로 뒤의 창까지 닫히지 않게(씬 단축키가 이 표시를 본다, lib/keyHandled).
       if (selectedIds.size > 0) markKeyHandled(e);
       setFocusedGenerationId(null);

@@ -32,6 +32,22 @@ it("설정이 열린 채 계정이 달라지면 이전 폴더명을 지운다", 
   } finally { read.mockRestore(); }
 });
 
+it("다운로드 폴더 해제가 저장되지 않으면 이름을 남기고 알린다", async () => {
+  const read = vi.spyOn(downloadDir, "downloadDirName").mockResolvedValue("folder-A");
+  const clear = vi.spyOn(downloadDir, "clearDownloadDir").mockRejectedValueOnce(new Error("blocked")).mockResolvedValueOnce(undefined);
+  const supported = vi.spyOn(downloadDir, "fsaSupported").mockReturnValue(true);
+  try {
+    await act(async () => root.render(<SettingsPanel onClose={() => {}} onOpenMcp={() => {}} />));
+    const release = () => [...document.querySelectorAll("button")].find((button) => button.textContent === "해제")!;
+    await act(async () => release().click());
+    expect(float().textContent).toContain("folder-A");
+    expect(document.body.textContent).toContain("해제하지 못했습니다");
+    await act(async () => release().click());
+    expect(float().textContent).not.toContain("folder-A");
+    expect(document.body.textContent).not.toContain("해제하지 못했습니다");
+  } finally { read.mockRestore(); clear.mockRestore(); supported.mockRestore(); }
+});
+
 let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {

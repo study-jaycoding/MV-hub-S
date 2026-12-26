@@ -58,6 +58,17 @@ it("읽을 때 겹쳐서 걷어 낸 지정은 창을 열 때 알린다 — 무�
   expect(warn()).toBe('저장돼 있던 "히스토리 (어떻게 만들었나 노드로)" 의 지정 "C" 은(는) "코멘트 열기"와(과) 겹쳐 기본값으로 돌렸습니다.');
 });
 
+it("방향키·Enter·Space 는 수식키가 붙어도 지정되지 않고, 저장돼 있던 것은 기본값으로 돌아간다", async () => {
+  const shortcuts = await open({ colorRed: "mod+arrowdown" });
+  expect(shortcuts.getBinding("colorRed")).toBe("r");
+  for (const init of [{ key: "ArrowDown", ctrlKey: true }, { key: "Enter", shiftKey: true }, { key: " ", ctrlKey: true }]) {
+    act(() => row("컬러 — 빨강").querySelector<HTMLElement>(".sc-edit")!.click());
+    press(init);
+    expect(shortcuts.getBinding("colorRed"), JSON.stringify(init)).toBe("r");
+    press({ key: "Escape" });
+  }
+});
+
 it("걷어 낸 것이 없으면 창은 안내 없이 열린다", async () => {
   await open({ colorRed: "1" });
   expect(host.querySelector(".sc-warn")).toBeNull();

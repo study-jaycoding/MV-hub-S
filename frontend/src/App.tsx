@@ -1215,7 +1215,8 @@ export default function App() {
     filtersRef,
     flash,
     gensRef,
-    reload,
+    // "panel" = 다른 탭의 목록도 다음에 갈 때 다시 받게 — 칠한 탭을 떠난 뒤 저장이 실패하면 그 탭에 저장되지 않은 색이 남았다
+    reload: (silent, light) => autoReload(silent, light, "check", "panel"),
     selectedRef,
     setGens,
     composeGridActiveRef: folderPeekOpenRef, // 캔버스 '폴더 보기' 창이 떠 있으면 compose 에서도 r/g/b/d

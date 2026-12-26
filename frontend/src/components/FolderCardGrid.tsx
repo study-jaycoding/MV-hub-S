@@ -298,6 +298,10 @@ export function FolderCardGrid({
     if (inCardAction(e.target) && (e.key === "Enter" || e.key === " ")) return;
     const { folders: list, selected: chosen, onSelect: select } = opsRef.current;
     if (!list.length) return;
+    if (e.key === "Escape") { // 선택은 밖에서 푼다 — 여기서는 누르고 있던 것만 '놓친 끝'으로(뗄 때 다시 골라지지 않게)
+      onDragEnd(e);
+      return;
+    }
     if (matchShortcut(e, "selectAll")) {
       e.preventDefault();
       select(new Set(list.map((folder) => folder.path)));

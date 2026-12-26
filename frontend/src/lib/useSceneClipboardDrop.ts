@@ -151,8 +151,8 @@ const clipboardImage = (event: ClipboardEvent): File | null => {
 };
 
 // 폴더 창·'생성 결과' 창이 떠 있나 — 그동안 보드는 가려져 있다. 붙여넣기는 초점과 무관하게(Ctrl+V 는 창 안에서 눌러도 여기까지 온다)
-//  가려진 보드에 노드를 붙였다(Codex 상의에서 코드로 확인). 창이 떠 있으면 보드에 붙이지 않는다.
-const gridWindowOpen = (): boolean => !!document.querySelector(".folder-peek, .scene-varwin");
+//  가려진 보드에 노드를 붙였다(Codex 상의에서 코드로 확인). 창이 떠 있으면 보드에 붙이지 않는다. 노드 고르기 창(.scene-nodepick)도 같다.
+const gridWindowOpen = (): boolean => !!document.querySelector(".folder-peek, .scene-varwin, .scene-nodepick");
 // 보드 안에 뜬 창(모델·Comfy 설정·생성 결과·타임라인 재생·글·복구) 위의 끌기는 보드의 것이 아니다 — 창은 보드의 자식이라 놓기가 보드까지
 //  올라오고, 받으면 창 뒤의 씬에 카드가 생겨 저장된다. 받지 않으면 전역 지킴이(lib/media installFileDropGuard)가 '놓을 수 없음'으로 돌린다.
 //  창 안에서 따로 받는 자리(Comfy 설정 창의 파일 칸)는 거기서 전파를 멈춘다.

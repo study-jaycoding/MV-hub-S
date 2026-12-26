@@ -7,8 +7,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const seen = vi.hoisted(() => [] as (string | undefined)[]);
 const account = vi.hoisted(() => ({ key: "a" }));
+const authConfig = vi.hoisted(() => vi.fn(() => Promise.resolve({ manage_enabled: true })));
 vi.mock("../src/api", () => ({
-  api: { authConfig: () => Promise.resolve({ manage_enabled: true }), workspaceOptions: () => Promise.resolve({ workspaces: [] }) },
+  api: { authConfig, workspaceOptions: () => Promise.resolve({ workspaces: [] }) },
 }));
 vi.mock("../src/lib/useManageCaps", () => ({ useManageCaps: () => ({
   loaded: true, contextKey: account.key, exportSessionKey: account.key, identityVerified: true,
@@ -67,6 +68,15 @@ it("멈춘 관리 창은 다른 탭이 지운 워크스페이스 범위를 따�
   setApiPause(null);
   await act(async () => changeWorkspace({ scope: "team", id: "ws2", name: "다른 팀" }));
   expect(seen.at(-1)).toBe("ws2");
+});
+
+it("관리 기능 확인에 실패하면 '비활성화'라고 하지 않고 다시 확인할 수 있다", async () => {
+  authConfig.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => root.render(<ManageWindow />));
+  expect(host.textContent).toContain("확인하지 못했습니다");
+  expect(host.textContent).not.toContain("비활성화");
+  await act(async () => host.querySelector<HTMLButtonElement>(".manage-empty button")!.click());
+  expect(host.querySelector(".manage-tabs")).toBeTruthy();
 });
 
 it("완료 탭은 계정 변경과 로그아웃 일시정지 때 이전 작업 결과를 폐기한다", async () => {

@@ -17,7 +17,7 @@ interface UseGenerationKeyboardActionsArgs {
   filtersRef: MutableRefObject<Filters>;
   flash: (message: string) => void;
   gensRef: MutableRefObject<Generation[]>;
-  reload: (silent?: boolean, light?: boolean) => void | Promise<void>;
+  reload: (silent?: boolean, light?: boolean) => void | Promise<unknown>;
   selectedRef: MutableRefObject<Set<string>>;
   setGens: Dispatch<SetStateAction<Generation[]>>;
   // compose 탭에서도 라이브러리 격자가 떠 있는 동안(캔버스 '폴더 보기' 창)은 색·비활성 단축키를 살린다.
@@ -54,7 +54,8 @@ export function useGenerationKeyboardActions({
         (sum, error) => sum + (error instanceof ColorSaveError ? error.failed : 1),
         0,
       );
-      latest.flash(`컬러 적용 ${failed}건 실패 — 서버 상태로 되돌렸습니다`);
+      // '되돌렸다'고 하지 않는다 — 다시 받기가 실패했거나 칠한 화면을 떠났으면 틀린 말이 된다(2026-12-26 Jay)
+      latest.flash(`색 ${failed}건을 저장하지 못했습니다. 화면의 색이 다르면 새로 고침해 주세요`);
     });
   }
 

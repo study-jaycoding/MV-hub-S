@@ -250,7 +250,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   const [handoff] = useState(() => takeCanvasHandoff()?.prompt ?? null);
   const { type, setType, model, setModel, markModelSelection, modelPickedByUser, firstAllowed,
           currentModel: readSelectedModel, loadedParams, tunable, constraints, typeModels, modelName,
-          optionValues, setOptionValues, setOpt, cost, costLoading, paramsModel, paramsLoading,
+          optionValues, setOptionValues, setOpt, cost, costLoading, paramsModel, paramsLoading, paramsError, retryParams,
           pendingOptsRef, setOpenRef, params: schemaParams, selectedBlocked, typeFullyBlocked } =
     useModels((msg) => setError(msg), { allowed: modelPolicy.allowed, ready: modelPolicy.status !== "loading", costPrompt, costContext,
       initialType: handoff?.type as "image" | "video" | "audio" | undefined, initialModel: handoff?.model, initialOpts: handoff?.params });
@@ -789,6 +789,8 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
       // 같은 모델이면 params effect 가 안 돌아 기본값 병합이 없다 — 실효 기본값 위에 얹는다(mode 등 빈 키 방지).
       // 값은 그대로여도 '이 모델을 쓰기로 한 출처'는 남겨야, 나중에 그 모델이 제한돼도 작업 중에 안 바뀐다.
       markModelSelection(explicit);
+      // 옵션을 아직 못 받았으면 받은 뒤 이 값이 들어가야 한다 — 앞 카드의 예약값이 남으면 그 값(길이 등)으로 생성된다
+      if (!loadedParams(m)) pendingOptsRef.current = { model: m, opts };
       setOptionValues(withEffectiveDefaults(schemaParams, m, opts));
     } else {
       pendingOptsRef.current = { model: m, opts };
@@ -1597,6 +1599,8 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
     costContext,
     paramsLoading,
     paramsModel,
+    paramsError,
+    retryParams,
     trayRefs,
     trayReady,
     importingRefs,
@@ -1996,7 +2000,8 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
                 blockedNote={selectedBlocked ? modelBlockedMessage : null}
                 typeFullyBlocked={typeFullyBlocked}
                 policyNote={policyNote(modelPolicy)}
-                tunable={optionsMatchModel(type, model, paramsModel) ? tunable : []}
+                // 옵션은 받았는데 고른 값이 거기 없는 때(paramsError)도 보인다 — 다시 골라야 풀린다
+                tunable={optionsMatchModel(type, model, paramsError && loadedParams(model) ? model : paramsModel) ? tunable : []}
                 constraints={withSvgReferenceConstraint(constraints, model, tunable, imageRefCount)}
                 optionValues={optionValues}
                 setOptionValues={setOptionValues}

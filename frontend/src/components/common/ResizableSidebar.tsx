@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useT } from "../../lib/i18n";
 import { loadJSON, saveJSON } from "../../lib/storage";
 
@@ -76,6 +76,14 @@ export function ResizableSidebar({
       finishDrag(true, true);
     };
   }, [finishDrag, maxVisibleWidth]);
+
+  // 창이 좁을 때 아래 프롬프트 칸이 비켜 설 자리(styles/prompt-dock.css). 끄는 동안은 옮기지 않는다 — 놓을 때 한 번.
+  useLayoutEffect(() => {
+    if (widthKey !== WIDTH_KEY) return;
+    const page = document.documentElement.style;
+    page.setProperty("--dock-left", `${width}px`);
+    return () => { page.removeProperty("--dock-left"); };
+  }, [widthKey, width]);
 
   const commitWidth = (next: number) => {
     finishDrag(true);

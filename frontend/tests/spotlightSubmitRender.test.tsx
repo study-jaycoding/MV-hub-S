@@ -290,6 +290,18 @@ describe("실제 프롬프트 제출: 캔버스 연속 생성과 응답 후 편�
     expect(prepareCreate).toHaveBeenCalledTimes(1);
   });
 
+  it("모델 옵션을 못 받았으면 '불러오는 중'이라고 하지 않고 다시 받는다 — 고른 값이 안 맞는 것은 다시 고르라고 한다. 둘 다 나가지 않는다", async () => {
+    const retryParams = vi.fn(() => true);
+    await mount({ paramsModel: "", paramsError: true, retryParams });
+    await run();
+    expect(retryParams).toHaveBeenCalledTimes(1);
+    expect(errors.at(-1)).toContain("불러오지 못해 다시 불러옵니다");
+    retryParams.mockReturnValue(false);
+    await run();
+    expect(errors.at(-1)).toContain("다시 고른 뒤");
+    expect(prepareCreate).not.toHaveBeenCalled();
+  });
+
   it("라이브러리는 정상 성공하면 기존대로 입력창을 비운다", async () => {
     await mount({ inCompose: false, canvasTarget: null, preservePromptAfterSubmit: false, promptContextKey: null });
     await run();
