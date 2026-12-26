@@ -1465,6 +1465,44 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.adopt())["state"], "in_bin")
         self.assertEqual(bridge._panel_raw_mark(clip)["job_id"], "updated")
 
+    async def test_panel_filesystem_checks_run_off_loop(self):
+        import threading
+        await self.target()
+        main = threading.get_ident()
+        checks = []
+
+        def record(name):
+            original = getattr(panel, name)
+            def checked(*args, **kwargs):
+                checks.append((name, threading.get_ident()))
+                return original(*args, **kwargs)
+            return checked
+
+        with patch.object(panel, "records", record("records")), \
+                patch.object(panel, "validate_media_root", record("validate_media_root")):
+            await route._inventory(self.ctx, self.request, include_recovery=True)
+            await route.post_stage(self.body(route.StageIn, seq=2, gen_ids=["g"]), self.request)
+        self.assertGreaterEqual(sum(name == "records" for name, _ in checks), 2)
+        self.assertEqual(sum(name == "validate_media_root" for name, _ in checks), 2)
+        self.assertTrue(all(worker != main for _, worker in checks))
+
+    async def test_panel_identity_discards_expired_context_only(self):
+        current = panel.context_key(self.ctx)
+        other = (current[0], "other", current[2])
+        expired = (current[0], current[1], current[2] - 1)
+        for context in (current, other, expired):
+            panel._prepared[(*context, "p", "folder", "g")] = {}
+            panel._sequences[(*context, "window", "stage:p:folder")] = 7
+        with patch.object(panel.config, "AUTH_ENABLED", True):
+            await route.get_identity(self.request)
+            for cache in (panel._prepared, panel._sequences):
+                self.assertEqual({key[:3] for key in cache}, {current, other})
+        with patch.object(panel.config, "AUTH_ENABLED", False):
+            await route.get_identity(self.request)
+            for cache in (panel._prepared, panel._sequences):
+                self.assertEqual({key[:3] for key in cache}, {current})
+        self.assertTrue(panel.stale(self.ctx, 6, "stage:p:folder", "window"))
+
     async def test_stage_authorized_cached_source_and_cut_sequence(self):
         await self.target()
         body = self.body(route.StageIn, seq=2, gen_ids=["g"])

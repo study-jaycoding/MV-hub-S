@@ -70,7 +70,7 @@ def harness(tmp_path, monkeypatch):
     agent._ensure_request_workspace = lambda cli, workspace: ("synthetic-workspace", None)
     agent._retry_pause = Mock()
     agent._print_cli_issue = Mock()
-    agent._resolve_refs_for = lambda server, token, requests, cache: (cache, [])
+    agent._resolve_ref = Mock(side_effect=AssertionError("Unmocked reference"))
     agent._poll_active_jobs_original = agent._poll_active_jobs
     agent._poll_active_jobs = Mock(return_value=0)
     agent._cli_json = Mock(side_effect=AssertionError("Unmocked CLI boundary"))
@@ -217,7 +217,7 @@ def test_cancelled_claim_refills_slot_before_other_submit_finishes(harness, monk
 
     class BusyExecutor(InlineExecutor):
         def submit(self, function, *args):
-            if args[4] is h.requests[1]:
+            if args[0] is h.requests[1]:
                 return slow
             return super().submit(function, *args)
 
@@ -246,8 +246,8 @@ def test_hf_missing_credentials_rechecks_before_each_call(harness, tmp_path, sta
             {"file_path": "ref", "type": "image", "role": "@Image1"}])
         def resolve(*args):
             agent._cli_account_email.return_value = new_email
-            return {"ref": "resolved"}, []
-        agent._resolve_refs_for = resolve
+            return "resolved", None
+        agent._resolve_ref = resolve
     else:
         original = agent._begin_submission
         def begin(*args):
@@ -325,8 +325,8 @@ def test_hf_switch_before_upload_or_create_releases_claim(harness, tmp_path, sta
             {"file_path": "ref", "type": "image", "role": "@Image1"}])
         def resolve(*args):
             path.write_bytes(b"second")
-            return {"ref": "resolved"}, []
-        agent._resolve_refs_for = resolve
+            return "resolved", None
+        agent._resolve_ref = resolve
     original = agent._begin_submission
     def begin(*args, **kwargs):
         result = original(*args, **kwargs)
@@ -598,6 +598,92 @@ def test_http_decode_failures_are_unconfirmed_for_all_reporters(harness, body, c
     else:
         status, _ = agent._report_reconcile(SERVER, TOKEN, "rid-0", {"id": JOB_IDS[0]})
         assert status == 0 and h.calls == [caller]
+
+
+def test_reclaimed_request_during_reference_download_creates_once(harness, tmp_path):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    h, agent = harness, harness.agent
+    agent.ThreadPoolExecutor = ThreadPoolExecutor
+    agent._SUBMIT_WORKERS = 2
+    agent._MAX_IN_FLIGHT_JOBS = 2
+    request = h.requests[0]
+    request["references"] = [{"file_path": "ref", "type": "image", "role": "@Image1"}]
+    reference = tmp_path / "ref.png"
+    reference.write_bytes(b"synthetic reference")
+    downloading, resume = threading.Event(), threading.Event()
+    claims, waits = [], []
+
+    def resolve(*args):
+        downloading.set()
+        if not resume.wait(5):
+            raise TimeoutError
+        return str(reference), None
+
+    def claim(server, token, limit, agent_id, account):
+        claims.append((limit, agent_id))
+        if len(claims) == 2:
+            h.clock.now += 4  # 응답이 3초보다 늦어도 중복을 받은 직후 다시 선점하지 않는다.
+        return 200, [dict(request)] if len(claims) <= 2 else []
+
+    def wait_for_submit(futures, timeout, return_when):
+        waits.append(timeout)
+        if len(claims) == 1:
+            assert downloading.wait(2)
+            h.clock.now += 1801  # 첫 선점이 만료된 뒤 같은 agent_id가 다시 선점한다.
+            return
+        resume.set()
+        return wait(futures, timeout=3, return_when=return_when)
+
+    agent._resolve_ref = Mock(side_effect=resolve)
+    agent._claim_pending = claim
+    agent.futures_wait = wait_for_submit
+    total = agent.execute_pending(SERVER, TOKEN, "synthetic-cli")
+    assert len(h.creates) == 1
+    assert total == 1 and agent._resolve_ref.call_count == 1
+    assert "fail" not in h.calls and "release-claim" not in h.calls
+    assert "recovery-required" not in h.calls
+    assert claims == [(2, claims[0][1]), (1, claims[0][1])]
+    assert waits == [3.0, 3.0]
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_reference_preparation_never_enters_paid_recovery(harness, stop):
+    h, agent = harness, harness.agent
+    h.requests[0]["references"] = [{"file_path": "ref", "type": "image", "role": "@Image1"}]
+
+    def prepare(*args, **kwargs):
+        if stop:
+            agent._claim_pending.call_args.args[-1].hold("mismatch")
+            return {"ref": "resolved"}, []
+        raise OSError("preparation failed")
+
+    agent._resolve_refs_for = prepare
+    assert h.execute() == 1
+    assert h.calls == (["release-claim"] if stop else ["fail"])
+    assert not h.creates and not h.active()
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_pre_submit_report_exception_does_not_require_recovery(harness, stop):
+    h, agent = harness, harness.agent
+
+    def prepare(*args, **kwargs):
+        if stop:
+            agent._claim_pending.call_args.args[-1].hold("mismatch")
+        raise OSError("preparation failed")
+
+    agent._resolve_refs_for = prepare
+    report = Mock(side_effect=OSError("report failed"))
+    if stop:
+        agent._release_claim = report
+    else:
+        agent._fail = report
+    assert h.execute() == 1
+    report.assert_called_once()
+    assert not h.creates and not h.active()
+    assert "recovery-required" not in h.calls
 
 
 @pytest.mark.parametrize("stage", ["known_pre_submit", "future_before_create", "future_during_create", "missing_job_id"])

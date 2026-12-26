@@ -204,7 +204,7 @@ class TaskActivityProxyTests(unittest.IsolatedAsyncioTestCase):
             local = AsyncMock(return_value=Response("local private data"))
             with (
                 self.subTest(path=path),
-                patch.object(manage._proxy, "proxying", return_value=True),
+                patch.object(manage._proxy, "_relay_connection", return_value=(("http://hub.invalid", "test"), None)),
                 patch.object(manage._proxy, "_forward", new=AsyncMock(return_value=Response("unavailable", 503))) as forward,
             ):
                 response = await manage._proxy.data_proxy_middleware(req, local)

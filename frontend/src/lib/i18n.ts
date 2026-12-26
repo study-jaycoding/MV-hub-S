@@ -72,6 +72,7 @@ const EN: Record<string, string> = {
   "로컬 사용 가능 · 폴더 보관 대기 {n}건 · {m}개 고름": "Available locally · {n} awaiting folder storage · {m} selected",
   "로컬 보관 중인 파일": "Locally stored files",
   "올리기 대기": "Awaiting approval",
+  "보관한 파일이 바뀌어 멈춤": "Stopped · Stored file changed",
   "보냄 ✓": "Sent ✓",
   "올리기 실패 · 다시 올리기": "Storage failed · Retry",
   "보관 등록 실패 · 다시 놓으세요": "Registration failed · Drop again",

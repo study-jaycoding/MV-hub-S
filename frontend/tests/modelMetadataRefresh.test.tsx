@@ -137,9 +137,31 @@ describe("model metadata refresh", () => {
     expect(hook.paramsError).toBe(true);
     expect(hook.paramsModel).toBe("");
     expect(onError).toHaveBeenCalledTimes(1);
+    expect(hook.retryParams()).toBe(false); // 받은 옵션에 고른 값이 없는 것 — 다시 받으면 고른 값이 기본값으로 덮인다
     await act(async () => { hook.setOpt("resolution", "1k"); });
     expect(hook.paramsError).toBe(false);
     expect(hook.paramsModel).toBe(MODEL);
+  });
+
+  it("retryParams reads the options again after a failed load and applies the waiting choice", async () => {
+    mocks.modelParams.mockRejectedValueOnce(new Error("offline"));
+    await mount(vi.fn(), { resolution: "2k" });
+    expect(hook.paramsError).toBe(true);
+    await act(async () => { expect(hook.retryParams()).toBe(true); });
+    expect(hook.paramsError).toBe(false);
+    expect(hook.paramsModel).toBe(MODEL);
+    expect(hook.optionValues.resolution).toBe("2k");
+  });
+
+  it("treats the server's empty fallback as a failed load, and keeps a choice made while waiting", async () => {
+    mocks.modelParams.mockResolvedValueOnce({ job_set_type: MODEL, type: "image", params: [], saved_at: null, stale: true });
+    await mount(vi.fn(), { resolution: "1k" });
+    expect(hook.paramsError).toBe(true);
+    expect(hook.paramsModel).toBe("");
+    await act(async () => { hook.setOpt("resolution", "2k"); });
+    await act(async () => { hook.retryParams(); });
+    expect(hook.paramsModel).toBe(MODEL);
+    expect(hook.optionValues.resolution).toBe("2k");
   });
 
   it("displays a server stale schema before fresh lookup and preserves edits made during that lookup", async () => {

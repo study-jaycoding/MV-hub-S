@@ -57,6 +57,7 @@ def owner_state(ctx, window):
 
 async def window_identity(request, window, claim=False):
     ctx = identity(request)
+    discard_expired_contexts(ctx)
     if claim:
         async with mutation_scope():
             check_context(ctx, request)
@@ -177,7 +178,7 @@ async def stage_items(ctx, generations, request=None):
     from .resolve_bridge import _panel_under
     if generations:
         source_root, _ = await asyncio.to_thread(transfer.resolve_transfer_roots, generations[0]["project_id"])
-        validate_media_root(source_root)
+        await asyncio.to_thread(validate_media_root, source_root)
     items = []
     for gen in sorted(generations, key=lambda row: (str(row.get("created_at") or ""), row["id"]))[:200]:
         check_context(ctx, request)
@@ -227,12 +228,18 @@ def check_context(ctx: dict, request=None) -> None:
         raise AccountChanged("허브 또는 계정이 바뀌었습니다. 패널을 새로 여세요")
 
 
+def discard_expired_contexts(ctx: dict) -> None:
+    # 이벤트 루프에서 현재 문맥을 확인한 직후에만 호출한다. AUTH-on은 여러 계정이 동시에 쓴다.
+    context = context_key(ctx)
+    for cache in (_prepared, _sequences):
+        for old in list(cache):
+            if (old[0], old[2]) != (context[0], context[2]) or (not config.AUTH_ENABLED and old[1] != context[1]):
+                del cache[old]
+
+
 def note_sequence(ctx: dict, seq: int, channel: str, window: str = "") -> None:
     context = context_key(ctx)
-    # AUTH-on의 동시 로그인은 서로 지우지 않고, 끝난 허브·epoch와 오래된 창만 비운다.
-    for old in list(_sequences):
-        if (old[0], old[2]) != (context[0], context[2]) or (not config.AUTH_ENABLED and old[1] != context[1]):
-            del _sequences[old]
+    discard_expired_contexts(ctx)
     key = (*context, window, channel)
     _sequences[key] = max(seq, _sequences.get(key, -1))
     # 한 채널만 뒤로 보내면 같은 창의 다른 채널 때문에 오래된 창으로 오인한다.
@@ -251,7 +258,7 @@ def stale(ctx: dict, seq: int, channel: str, window: str = "") -> bool:
 
 def project_names(ctx: dict, project_id: str, fallback: str = "") -> dict:
     """빈 이름과 복구 관문의 이름 원천을 맞춘다 — 생성물 카드의 옛 이름이 남을 수 있다."""
-    fallback = fallback or next((ready["project_name"] for key, ready in _prepared.items()
+    fallback = fallback or next((ready["project_name"] for key, ready in _prepared.copy().items()
                                 if key[:3] == context_key(ctx) and key[3] == project_id), "")
     return transfer.project_name_fields(project_id, fallback)
 

@@ -205,7 +205,7 @@ export function LocalImportCards({ items, workspaceId, onPreview, onInfo, onCont
     <div className="asset-local-cards" role="listbox" aria-label={t("로컬 보관 중인 파일")} aria-multiselectable>{visible.map(item => {
       const missing = item.destinationValid === false;
       const connection = ["asset_root_unreachable", "asset_root_check_busy"].includes(item.errorCode ?? "");
-      const label = item.state === "held" ? t("올리기 대기") : item.state === "ready" ? t("보냄 ✓") : item.state === "removed" ? t("삭제")
+      const label = item.state === "held" ? t(item.errorCode === "asset_content_changed" ? "보관한 파일이 바뀌어 멈춤" : "올리기 대기") : item.state === "ready" ? t("보냄 ✓") : item.state === "removed" ? t("삭제")
         : connection ? t("폴더 연결을 확인하세요") : item.state === "retrying" ? t("올리기 실패 · 다시 올리기")
         : item.state === "registration_failed" ? t("보관 등록 실패 · 다시 놓으세요") : t("올리는 중");
       return <article key={item.id} role="option" tabIndex={-1} aria-selected={picked.has(item.id)} aria-disabled={!!item.doneAt} aria-label={item.name}

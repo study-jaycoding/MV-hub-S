@@ -33,6 +33,29 @@ export function useAssetCommentActions({
   // 늦은 응답이 통과한다. 그 코멘트를 고치거나 지우면 앞 프로젝트의 코멘트 id 로 요청이 나간다.
   const openTargetRef = useRef<string | null>(null);
   const targetOf = (path: string) => JSON.stringify([project, path]);
+  // 같은 파일의 조회끼리도 순서가 뒤집힌다 — 코멘트를 단 뒤 받은 새 목록을 처음 연 조회의 늦은 응답이 덮지 않게, 나중에 나간 것만 이긴다.
+  const askedRef = useRef(0);
+  const shownRef = useRef(0); // 이 번호까지의 응답은 버린다(보여 준 것·창을 새로 열기 전에 나간 것)
+  const unreadRef = useRef(false); // 창을 연 뒤 아직 목록을 못 보여 줬다 — 처음 보여 줄 때 한 번만 읽음 표시(못 본 코멘트가 읽음이 되지 않게)
+  useLayoutEffect(() => {
+    if (!commentPath) openTargetRef.current = null; // 닫은 창의 늦은 응답·실패는 버린다
+  }, [commentPath]);
+  const load = async (path: string) => {
+    const target = targetOf(path);
+    const asked = ++askedRef.current;
+    const newest = () => openTargetRef.current === target && asked > shownRef.current;
+    try {
+      const comments = await api.assetComments(project, path);
+      if (!newest()) return;
+      shownRef.current = asked;
+      setComments(comments);
+      if (!unreadRef.current) return;
+      unreadRef.current = false;
+      void api.markCommentsRead(project, path).then(reconcile).catch(() => {});
+    } catch (error) {
+      if (newest()) flashMsg(error instanceof ApiPausedError ? API_PAUSED_MESSAGE : "코멘트를 불러오지 못했습니다 — 다시 열어 주세요");
+    }
+  };
   // 프로젝트를 바꾸면 열려 있던 코멘트 패널을 닫는다 — 열어 둔 채면 앞 프로젝트 파일의 코멘트가 보이는 채로 남고,
   // 거기에 쓴 새 코멘트는 새 프로젝트의 같은 경로에 달렸다(경로는 그대로고 프로젝트만 바뀐 요청이 나간다).
   // 그리기 전에 닫는다(useLayoutEffect — 조작 규칙 45): 그린 뒤에 닫으면 새 프로젝트는 그려졌는데 패널은 아직 앞 프로젝트의 파일을 쥔
@@ -51,29 +74,16 @@ export function useAssetCommentActions({
     setCommentPath(path);
     setComments([]);
     openTargetRef.current = target;
-    api
-      .assetComments(project, path)
-      .then((c) => {
-        if (openTargetRef.current === target) setComments(c);
-      })
-      // 실패해도 비우지 않는다(조작 규칙 41) — 열 때 이미 비웠다. 여기서 또 비우면, 닫았다 같은 파일을 다시 열어 받은 코멘트를
-      //  앞서 연 조회의 늦은 실패가 지운다(대상이 같아 위의 가드를 지난다 — Codex 코드 리뷰).
-      .catch(() => {});
-    api
-      .markCommentsRead(project, path)
-      .then(reconcile)
-      .catch(() => {});
+    shownRef.current = askedRef.current;
+    unreadRef.current = true;
+    void load(path); // 실패해도 비우지 않는다(조작 규칙 41) — 열 때 이미 비웠다
   };
 
   // 전송/수정/삭제 후 재조회. 호출 시점 파일(commentPath)을 고정해 두고, 응답이 왔을 때
   // 열려 있는 파일이 그 사이 바뀌었으면 버린다 — 새 제목 아래 옛 파일 코멘트가 붙는 것 방지.
   // (여기엔 WS 로 덮어써 주는 자가 회복 경로가 없어 한 번 어긋나면 그대로 남는다.)
-  const refreshComments = () => {
-    if (!commentPath) return Promise.resolve();
-    const target = targetOf(commentPath);
-    return api.assetComments(project, commentPath).then((c) => {
-      if (openTargetRef.current === target) setComments(c);
-    });
+  const refreshComments = async () => {
+    if (commentPath) await load(commentPath);
   };
 
   // 저장됐는지를 돌려준다(조작 규칙 41) — 패널은 저장된 뒤에야 입력을 비운다. 저장은 됐는데 그 뒤의 다시 읽기가 실패한 것은

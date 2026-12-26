@@ -78,6 +78,55 @@ it("Assets 코멘트 — 대상은 프로젝트와 경로다: 프로젝트를 �
   expect(panel.comments.map((item) => item.id)).toEqual(["b1"]);
 });
 
+// 2026-12-26 전체 점검: 같은 파일의 조회끼리도 뒤집힌다 — 코멘트를 단 뒤 받은 새 목록을 처음 연 조회의 늦은 응답이 덮었고, 목록을 못
+//  받았는데도 읽음 표시가 나갔다.
+it("Assets 코멘트 — 새로 받은 목록을 처음 연 조회의 늦은 응답이 덮지 않고, 읽음 표시는 목록을 받은 뒤에만 나간다", async () => {
+  const lookups = held<AssetComment[]>();
+  mocks.assetComments.mockImplementation(() => lookups.next());
+  mocks.addAssetComment.mockResolvedValue(undefined);
+  let panel!: { comments: AssetComment[]; close: () => void } & ReturnType<typeof useAssetCommentActions>;
+  function Host() {
+    const [path, setPath] = useState<string | null>(null);
+    const [comments, setComments] = useState<AssetComment[]>([]);
+    panel = { comments, close: () => setPath(null), ...useAssetCommentActions({ project: "A", commentPath: path, setCommentPath: setPath, setComments, reconcile: async () => {} }) };
+    return null;
+  }
+  act(() => root.render(<Host />));
+  await act(async () => panel.openComments("a.png"));
+  expect(mocks.markCommentsRead).not.toHaveBeenCalled();
+  await act(async () => { await panel.sendComment("새 글", null, false); });
+  lookups.waiting[1].resolve([comment("old"), comment("new")]);
+  await settle();
+  lookups.waiting[0].resolve([comment("old")]); // 처음 연 조회가 이제 왔다
+  await settle();
+  expect(panel.comments.map((item) => item.id)).toEqual(["old", "new"]);
+  expect(mocks.markCommentsRead).toHaveBeenCalledTimes(1); // 먼저 온 목록이 무엇이든 처음 보여 줄 때 한 번
+
+  mocks.markCommentsRead.mockClear();
+  await act(async () => panel.openComments("b.png"));
+  lookups.waiting[2].reject(new Error("offline"));
+  await settle();
+  expect(mocks.markCommentsRead).not.toHaveBeenCalled(); // 못 본 코멘트는 읽음이 아니다
+  await act(async () => panel.openComments("b.png"));
+  lookups.waiting[3].resolve([comment("b1")]);
+  await settle();
+  expect(mocks.markCommentsRead).toHaveBeenCalledWith("A", "b.png");
+
+  // 닫은 창의 늦은 응답은 읽음도 안내도 남기지 않고, 같은 파일을 다시 열어도 앞서 나간 조회가 끼어들지 않는다
+  mocks.markCommentsRead.mockClear();
+  await act(async () => panel.openComments("c.png"));
+  act(() => panel.close());
+  await act(async () => panel.openComments("c.png"));
+  lookups.waiting[4].resolve([comment("stale")]);
+  await settle();
+  expect(panel.comments).toEqual([]);
+  expect(mocks.markCommentsRead).not.toHaveBeenCalled();
+  act(() => panel.close());
+  lookups.waiting[5].resolve([comment("c1")]);
+  await settle();
+  expect(mocks.markCommentsRead).not.toHaveBeenCalled();
+});
+
 // 2026-10-12 조작 점검 18회차(Codex 코드 리뷰): 패널을 닫는 일이 '그린 뒤'에 돌면, 새 프로젝트는 그려졌는데 패널은 아직 앞 프로젝트의 파일을
 //  쥔 한 박자가 생긴다 — 그때의 전송이 새 프로젝트의 같은 경로로 나갔다. 닫는 일은 그리기 전에 끝낸다(useLayoutEffect).
 it("Assets 코멘트 — 프로젝트를 바꾼 바로 그 순간의 전송도 새 프로젝트의 같은 경로로 나가지 않는다", async () => {

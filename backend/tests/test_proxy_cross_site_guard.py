@@ -43,7 +43,7 @@ def _run(request: Request):
     async def call_next(_req):
         return "local"
 
-    with patch.object(_proxy, "proxying", return_value=True), patch.object(_proxy, "_forward", fake_forward):
+    with patch.object(_proxy, "_relay_connection", return_value=(("http://hub.invalid", "test"), None)), patch.object(_proxy, "_forward", fake_forward):
         result = asyncio.run(_proxy.data_proxy_middleware(request, call_next))
     return result, forwarded
 

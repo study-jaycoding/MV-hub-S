@@ -35,6 +35,8 @@ export function ManageWindow() {
     return TABS.some((t) => t.v === saved) ? (saved as Tab) : "dashboard";
   });
   const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [checkFailed, setCheckFailed] = useState(false);
+  const [checkAttempt, setCheckAttempt] = useState(0);
   const [workspaceId, setWorkspaceId] = useState<string | undefined>(
     () => loadManageWorkspaceScope().workspaceId,
   );
@@ -86,23 +88,26 @@ export function ManageWindow() {
 
   useEffect(() => {
     let alive = true;
+    setCheckFailed(false);
     api
       .authConfig()
       .then((config) => {
         if (alive) setEnabled(!!config.manage_enabled);
       })
       .catch(() => {
-        if (alive) setEnabled(false);
+        if (alive) setCheckFailed(true); // 확인 실패는 '꺼짐'이 아니다
       });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [checkAttempt]);
 
   if (enabled === null) {
     return (
       <div className="manage-window">
-        <div className="manage-empty">관리 기능 확인 중</div>
+        <div className="manage-empty">{checkFailed
+          ? <>관리 기능을 확인하지 못했습니다. <button type="button" onClick={() => setCheckAttempt((n) => n + 1)}>다시 확인</button></>
+          : "관리 기능 확인 중"}</div>
       </div>
     );
   }

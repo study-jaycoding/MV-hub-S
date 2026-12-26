@@ -154,7 +154,7 @@ async def _inventory(ctx, request, after=None, *, include_recovery=False):
         return {"state": "busy"} if monitor._held() else None
     return await asyncio.to_thread(runner.run_resolve_panel_isolated,
                                    {**_base_payload("inventory", ctx), "after": after,
-                                    "recovery_records": panel.records("adopt", ctx) if include_recovery else []}, before_start=before_read)
+                                    "recovery_records": await asyncio.to_thread(panel.records, "adopt", ctx) if include_recovery else []}, before_start=before_read)
 
 
 async def _authorized(body, request, ids):
@@ -232,7 +232,7 @@ async def _operate(operation, body, request, ctx):
     ready = None
     if operation == "adopt":
         generations = await _authorized(body, request, [body.gen_id])
-        recovery = [row for row in panel.records("adopt", ctx, body.resolve_project_id)
+        recovery = [row for row in await asyncio.to_thread(panel.records, "adopt", ctx, body.resolve_project_id)
                     if row["gen_id"] == body.gen_id and row["project_id"] == body.project_id]
         defer_save = body.defer_save or any(row.get("defer_save") for row in recovery)
         ready = panel.prepared(ctx, body.project_id, body.folder_path, body.gen_id)
@@ -272,7 +272,7 @@ async def _operate(operation, body, request, ctx):
         payload["records"] = recovery
     elif operation in {"stage", "unstage"}:
         source_root, manifest_root = await asyncio.to_thread(resolve_transfer.resolve_transfer_roots, body.project_id)
-        panel.validate_media_root(source_root)
+        await asyncio.to_thread(panel.validate_media_root, source_root)
         generations = await _authorized(body, request, body.gen_ids) if operation == "stage" and body.gen_ids else []
         channel = "stage:" + body.project_id + ":" + body.folder_path
         if operation == "stage" and panel.stale(ctx, body.seq, channel, body.window):
@@ -284,7 +284,8 @@ async def _operate(operation, body, request, ctx):
             return {"state": "active_bin"}
         payload = {"operation": operation, "project_id": body.project_id, "folder_path": body.folder_path,
                    "manifest_root": str(manifest_root), "items": await panel.stage_items(ctx, generations, request),
-                   "capped": getattr(body, "capped", False) or len(generations) > 200, "import_records": panel.records("import", ctx, include_foreign=True)}
+                   "capped": getattr(body, "capped", False) or len(generations) > 200,
+                   "import_records": await asyncio.to_thread(panel.records, "import", ctx, include_foreign=True)}
         if operation == "stage" and body.bin_id:
             payload["bin_id"] = body.bin_id
         if operation == "unstage":
@@ -302,7 +303,7 @@ async def _operate(operation, body, request, ctx):
         payload["same_file_ids"] = list(panel._same_files.get((*panel.context_key(ctx), body.window, body.project_id, body.folder_path), set()))
     elif operation in {"prestage", "rename"}:
         source_root, manifest_root = await asyncio.to_thread(resolve_transfer.resolve_transfer_roots, body.project_id)
-        panel.validate_media_root(source_root)
+        await asyncio.to_thread(panel.validate_media_root, source_root)
         # 이 창이 target 으로 받은 그 에피소드의 컷 빈만 — 모르는 빈 ID 로는 가져오거나 이름을 바꾸지 않는다
         if operation == "prestage" and body.episode_bin_id and not panel.episode_bin(body.episode_bin_id, body.window, body.project_id, body.folder_path):
             return {"state": "not_seen"}
@@ -315,7 +316,7 @@ async def _operate(operation, body, request, ctx):
         payload = {"operation": operation, "project_id": body.project_id, "folder_path": body.folder_path, "manifest_root": str(manifest_root)}
         if operation == "prestage":
             payload.update(episode_bin_id=body.episode_bin_id, borrow=body.borrow, borrow_bin_id=body.borrow_bin_id,
-                           import_records=panel.records("import", ctx, include_foreign=True), cuts=[
+                           import_records=await asyncio.to_thread(panel.records, "import", ctx, include_foreign=True), cuts=[
                 {"folder_path": cut.folder_path, "bin_id": cut.bin_id, "capped": cut.capped or len(gens) > 200,
                  "items": await panel.stage_items(ctx, gens, request),
                  "same_file_ids": list(panel._same_files.get((*panel.context_key(ctx), body.window, body.project_id, cut.folder_path), set()))}
@@ -325,7 +326,7 @@ async def _operate(operation, body, request, ctx):
             payload.update(bin_ids=[cut.bin_id for cut, _gens in cuts], limit=body.limit, after=body.after,
                            labels={gen["id"]: panel.item_label(gen) for _cut, gens in cuts for gen in gens})
     elif operation == "save":
-        recovery = panel.records("adopt", ctx, body.expect_project)
+        recovery = await asyncio.to_thread(panel.records, "adopt", ctx, body.expect_project)
         allowed = {body.project_id}  # 선택한 프로젝트는 위에서 이미 권한을 확인했다.
         for project_id in dict.fromkeys(row["project_id"] for row in recovery):
             if project_id in allowed:
@@ -341,7 +342,7 @@ async def _operate(operation, body, request, ctx):
                    "recovery_records": recovery}
     elif operation == "settle":
         source_root, manifest_root = await asyncio.to_thread(resolve_transfer.resolve_transfer_roots, body.project_id)
-        panel.validate_media_root(source_root)
+        await asyncio.to_thread(panel.validate_media_root, source_root)
         settle_skipped, seen = {}, set()
         payload = {"operation": operation, "project_id": body.project_id, "folder_path": body.folder_path,
                    "manifest_root": str(manifest_root), "bins": []}
@@ -440,7 +441,7 @@ async def _operate(operation, body, request, ctx):
                 for row in [*result.get("import_records", []), *(row for done in done_cuts.values() for row in done.get("import_records", []))]:
                     await asyncio.to_thread(panel.save_record, "import", row)
                 completed = {row["gen_id"] for done in done_cuts.values() for row in done.get("items", []) if row["state"] in {"staged", "present"}}
-                old = [row for row in panel.records("import", ctx, result.get("resolve_project_id"))
+                old = [row for row in await asyncio.to_thread(panel.records, "import", ctx, result.get("resolve_project_id"))
                        if row["project_id"] == body.project_id and row["gen_id"] in completed]
                 cleanup_error = await _remove_recovery_records("import", old, ctx, request)
                 if cleanup_error:
@@ -459,7 +460,7 @@ async def _operate(operation, body, request, ctx):
                     for row in done.get("import_records", []):
                         await asyncio.to_thread(panel.save_record, "import", row)
                     completed = {row["gen_id"] for row in done.get("items", []) if row["state"] in {"staged", "present"}}
-                    old = [row for row in panel.records("import", ctx, result.get("resolve_project_id"))
+                    old = [row for row in await asyncio.to_thread(panel.records, "import", ctx, result.get("resolve_project_id"))
                            if row["project_id"] == body.project_id and row["gen_id"] in completed]
                     cleanup_error = await _remove_recovery_records("import", old, ctx, request)
                     if cleanup_error:

@@ -43,6 +43,12 @@ it.each([null, '"320"', "null", "{}", "broken", "1e999"])("잘못된 저장값 %
 it.each([[320, "320px"], [100, "200px"], [800, "480px"]])("저장 폭 %s를 복원/보정한다", (saved, expected) => {
   localStorage.setItem(key, JSON.stringify(saved)); render(); expect(width()).toBe(expected);
 });
+it("왼쪽 칸의 폭을 아래 프롬프트 칸에 알린다 — 칸이 사라지면 지우고, 편집 탭의 미디어 풀은 알리지 않는다", () => {
+  const dock = () => document.documentElement.style.getPropertyValue("--dock-left");
+  localStorage.setItem(key, "320"); render(); expect(dock()).toBe("320px");
+  act(() => root.render(null)); expect(dock()).toBe("");
+  act(() => root.render(<ResizableSidebar widthKey="ch.editTimeline.poolWidth">x</ResizableSidebar>)); expect(dock()).toBe("");
+});
 it("드래그는 경계만 잡고 이동 중 저장 없이 끝날 때 한 번 저장한다", () => {
   const handle = render(); const save = vi.spyOn(Storage.prototype, "setItem");
   pointer(handle, "pointerdown", 200); expect(handle.setPointerCapture).toHaveBeenCalledWith(1);

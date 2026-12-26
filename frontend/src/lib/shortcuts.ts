@@ -73,7 +73,8 @@ export function isImeBinding(binding: string): boolean {
   return /^(process|dead|unidentified)$/.test(splitBinding(binding).key);
 }
 export function isReservedBinding(binding: string): boolean {
-  return RESERVED.has(binding) || isImeBinding(binding) || /^f\d{1,2}$/.test(splitBinding(binding).key);
+  // 방향키·Enter·Space 는 수식키가 붙어도 고정이다 — 격자가 수식키를 가리지 않고 먼저 쓴다(Ctrl+↓ 로 지정하면 저장만 되고 듣지 않았다)
+  return RESERVED.has(binding) || isImeBinding(binding) || /^(f\d{1,2}|arrow(up|down|left|right)|enter|space)$/.test(splitBinding(binding).key);
 }
 
 // 바인딩 문자열 = 수식키 접두("mod+"·"alt+"·"shift+") + 본 키. 나눠 읽는 곳은 전부 이 함수를 쓴다 — "+" 로 쪼개면 본 키가 "+" 인 값

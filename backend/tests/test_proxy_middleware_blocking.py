@@ -130,7 +130,7 @@ class ProxyDecisionDoesNotStallTests(unittest.IsolatedAsyncioTestCase):
             return "forwarded"
 
         with (
-            patch.object(_proxy, "proxying", return_value=True),
+            patch.object(_proxy, "_relay_connection", return_value=(("http://hub.invalid", "test"), None)),
             patch.object(_proxy, "_needs_shared_media_fallback", return_value=False),
             patch.object(_proxy, "is_local_path", return_value=False),
             patch.object(_proxy, "_forward", side_effect=fake_forward),
@@ -177,7 +177,7 @@ class ProxyDecisionDoesNotStallTests(unittest.IsolatedAsyncioTestCase):
             sent.append(message)
 
         self.assertFalse(_proxy.is_local_path(scope["path"]))
-        with patch.object(_proxy, "proxying", return_value=True), patch.object(_proxy, "_open") as upstream:
+        with patch.object(_proxy, "_relay_connection", return_value=(("http://hub.invalid", "test"), None)), patch.object(_proxy, "_open") as upstream:
             await asyncio.wait_for(app(scope, receive, send), 10)
         upstream.assert_not_called()
         self.assertEqual([m["status"] for m in sent if m["type"] == "http.response.start"], [499])

@@ -4348,12 +4348,13 @@ def _is_mutable_project_ref(val: str) -> bool:
     return bool(separator and project) and project not in _MANAGED_ASSET_PROJECTS
 
 
-def _resolve_refs_for(server: str, token: str, reqs: list, ref_cache: dict | None = None) -> tuple:
-    """새로 claim한 요청의 고유 레퍼런스만 받아 공유 캐시에 추가한다.
-    프로젝트 원본 경로는 claim 묶음마다 다시 받는다 — 앞 묶음이 받은 옛 판을 덮어쓴 뒤의 요청에 쓰지 않게.
-    앞 묶음 요청은 자기 batch_ref_cache 사본·임시파일을 그대로 쓰고, 다시 받기에 실패하면 옛 판으로 돌아가지 않는다.
-    반환: (ref_cache={값→해석값}, 이번에 만든 임시파일 리스트)."""
+def _resolve_refs_for(server: str, token: str, reqs: list, ref_cache: dict | None = None,
+                      *, batch_cache=None, ref_locks=None) -> tuple:
+    """같은 묶음은 실패까지 공유한다. 묶음 사이에는 변경되지 않는 파일의 성공만 공유한다."""
     ref_cache = ref_cache if ref_cache is not None else {}
+    batch_cache = batch_cache if batch_cache is not None else {}
+    ref_locks = ref_locks if ref_locks is not None else {}
+    resolved_refs = {}
     ref_temps: list = []
     for val in {
         ref.get("file_path")
@@ -4362,13 +4363,23 @@ def _resolve_refs_for(server: str, token: str, reqs: list, ref_cache: dict | Non
         for ref in (r.get("references") or [])
         if ref.get("file_path")
     }:
-        if val in ref_cache and not _is_mutable_project_ref(val):
-            continue
-        resolved, tmp = _resolve_ref(server, token, val)
-        ref_cache[val] = resolved
-        if tmp:
-            ref_temps.append(tmp)
-    return ref_cache, ref_temps
+        mutable = _is_mutable_project_ref(val)
+        # 파일 하나를 기다리는 동안 다른 파일이나 제출은 막지 않는다.
+        with ref_locks.setdefault(val, Lock()):
+            if val not in batch_cache:
+                resolved = None if mutable else ref_cache.get(val)
+                if not resolved:
+                    try:
+                        resolved, tmp = _resolve_ref(server, token, val)
+                    except Exception:  # 제출 전 다운로드 실패 — 기존 미해석 처리로 보낸다.
+                        resolved, tmp = None, None
+                    if tmp:
+                        ref_temps.append(tmp)
+                    if resolved and not mutable:
+                        ref_cache[val] = resolved
+                batch_cache[val] = resolved
+            resolved_refs[val] = batch_cache[val]
+    return resolved_refs, ref_temps
 
 
 def _finalize_tracked_job(
@@ -4599,6 +4610,7 @@ def execute_pending(server: str, token: str, cli: str) -> int:
     agent_id = _agent_instance_id()
     active = _runtime_active(server, account_email)
     ref_cache: dict = {}
+    ref_locks: dict = {}
     ref_temps_all: list = []
     upload_cache: dict = _load_upload_cache(account_email)
     upload_lock = Lock()
@@ -4607,6 +4619,31 @@ def execute_pending(server: str, token: str, cli: str) -> int:
     printed = False
     next_claim_at = 0.0
     next_poll_at = 0.0
+
+    def report_unsubmitted(request):
+        # 보고 자체가 실패해도 _submit_one 진입 전이므로 과금 여부가 불명확한 상황은 아니다.
+        try:
+            if account.stop.is_set():
+                _release_claim(server, token, request["id"], agent_id)
+            else:
+                _fail(server, token, request["id"], "레퍼런스를 가져올 수 없습니다")
+        except Exception:
+            print("  ⚠ 제출 전 요청 상태를 서버에 알리지 못했습니다")
+
+    def prepare_and_submit(request, batch_cache):
+        if account.stop.is_set():
+            return report_unsubmitted(request)
+        try:
+            refs, temps = _resolve_refs_for(server, token, [request], ref_cache,
+                                            batch_cache=batch_cache, ref_locks=ref_locks)
+        except Exception:
+            return report_unsubmitted(request)
+        ref_temps_all.extend(temps)
+        if account.stop.is_set():
+            return report_unsubmitted(request)
+        return _submit_one(server, token, cli, account_email, request, refs, upload_cache,
+                           upload_lock, workspace_lock, agent_id, account)
+
     try:
         with ThreadPoolExecutor(max_workers=_SUBMIT_WORKERS) as executor:
             while True:
@@ -4640,33 +4677,22 @@ def execute_pending(server: str, token: str, cli: str) -> int:
                 if claim_limit > 0 and now >= next_claim_at:
                     _, pending = _claim_pending(server, token, claim_limit, agent_id, account)
                     claimed = pending if isinstance(pending, list) else []
-                    next_claim_at = now if len(claimed) >= claim_limit else now + 3.0
+                    if claimed and submitting:
+                        # 같은 작업자가 만료된 선점을 갱신했다. 반환·실패 보고도 기존 제출을 끊는다.
+                        submitting_ids = {request["id"] for request in submitting.values()}
+                        claimed = [request for request in claimed if request["id"] not in submitting_ids]
+                    next_claim_at = now if len(claimed) >= claim_limit else time.monotonic() + 3.0
 
                 if claimed:
                     if not printed:
                         print("[실행] 대기 요청 처리")
                         printed = True
-                    ref_cache, ref_temps = _resolve_refs_for(server, token, claimed, ref_cache)
-                    ref_temps_all.extend(ref_temps)
-                    batch_ref_cache = dict(ref_cache)
+                    batch_ref_cache = {}
                     # 스키마(model get) 사전 조회는 하지 않는다 — 워커의 _allowed_params 가 모델별 단일 조회로 처리하고
                     #  (같은 모델 워커는 첫 결과를 나눠 씀, 실패는 TTL 동안 기억) 조회 실패의 60초 타임아웃이 메인 루프의
                     #  진행 조회를 막지 않게 한다(코덱스 리뷰 1·2차).
                     for request in claimed:
-                        future = executor.submit(
-                            _submit_one,
-                            server,
-                            token,
-                            cli,
-                            account_email,
-                            request,
-                            batch_ref_cache,
-                            upload_cache,
-                            upload_lock,
-                            workspace_lock,
-                            agent_id,
-                            account,
-                        )
+                        future = executor.submit(prepare_and_submit, request, batch_ref_cache)
                         submitting[future] = request
                         total += 1
                     continue
@@ -5435,8 +5461,6 @@ def _ack_balance_observations_core(server, email, receipt, expected=None):
         return False
     email = str(email or '').strip().lower()
     with _outbox_lock, _state_db() as conn:
-        rows = conn.execute('SELECT * FROM balance_observation_outbox WHERE server_key=? AND account_email=?', (server.rstrip('/'), email)).fetchall()
-        known = {r['observation_id']: r for r in rows}
         seen, updates = set(), []
         for group in ('stored', 'conflicts', 'rejected'):
             if not isinstance(receipt.get(group), list):
@@ -5445,9 +5469,12 @@ def _ack_balance_observations_core(server, email, receipt, expected=None):
                 if not isinstance(entry, dict):
                     return False
                 key = entry.get('observation_id')
-                row = known.get(key)
-                if (not row or key in seen or (expected is not None and key not in expected)
-                        or entry.get('payload_sha256') != row['payload_sha256']):
+                if not isinstance(key, str) or key in seen or (expected is not None and key not in expected):
+                    return False
+                row = conn.execute('SELECT payload_sha256 FROM balance_observation_outbox '
+                                   'WHERE server_key=? AND account_email=? AND observation_id=?',
+                                   (server.rstrip('/'), email, key)).fetchone()
+                if not row or entry.get('payload_sha256') != row['payload_sha256']:
                     return False
                 if group == 'stored' and type(entry.get('received_at_ms')) is not int:
                     return False

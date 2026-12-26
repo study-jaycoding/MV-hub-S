@@ -64,7 +64,7 @@ function Harness() {
   });
   const selectedRef = useRef(selected);
   useGenerationKeyboardActions({
-    clearSelect: noop, filtersRef: data.filtersRef, flash: noop, gensRef: data.gensRef, reload: data.reload, selectedRef,
+    clearSelect: noop, filtersRef: data.filtersRef, flash: noop, gensRef: data.gensRef, reload: (silent, light) => data.autoReload(silent, light, "check", "panel"), selectedRef,
     setGens: data.setGens, colorLedger: data.colorLedger,
   });
   useGenerationProgress({
@@ -381,6 +381,21 @@ describe("③ 한 탭에서 한 편집과 다른 탭의 캐시(R42-cache)", () =
     expect(color()).toBe(server.color);
   });
 
+  it("칠한 탭을 떠난 뒤 저장이 실패해도, 돌아오면 그 탭을 다시 받아 저장되지 않은 색이 남지 않는다", async () => {
+    await bothTabsCached();
+    const save = deferred<{ succeeded: string[]; failed: string[] }>();
+    vi.mocked(api.setColorsBatch).mockImplementationOnce(() => save.promise as never);
+    pick("srv-1");
+    await press("r"); // 공유 & 리뷰에서 빨강, 저장은 아직 대기
+    await go("my");
+    await act(async () => { save.resolve({ succeeded: [], failed: ["srv-1"] }); });
+    await settle();
+    const before = listsOf("team");
+    await go("team"); // 15초 안
+    expect(listsOf("team")).toBe(before + 1);
+    expect(color(teamId())).toBeNull();
+  });
+
   it("job_id 가 같은 별개의 카드는 칠해지지 않는다(Codex 재현 2)", async () => {
     // 실패한 카드 A 와 정상 결과 B 가 같은 job_id 를 갖고, B 만 공유돼 있다
     const failedA = () => card(null, { id: "a1", job_id: "job-1", status: "failed", sort_ts: 9 });
@@ -507,6 +522,26 @@ describe("③ 한 탭에서 한 편집과 다른 탭의 캐시(R42-cache)", () =
     expect(state.data.gens.map((item) => item.id)).toEqual(["g1"]);
     expect(state.data.loading).toBe(false);
   });
+});
+
+it("색 저장이 실패하면 저장하지 못했다고만 알린다 — 확인할 수 없는 '되돌렸습니다'는 말하지 않는다", async () => {
+  const gens = { current: [card(null)] };
+  const flash = vi.fn();
+  function Keys() {
+    useGenerationKeyboardActions({
+      clearSelect: noop, filtersRef: { current: { tab: "my" } } as never, flash, gensRef: gens, reload: noop,
+      selectedRef: { current: selected }, setGens: noop as never,
+    });
+    return null;
+  }
+  vi.mocked(api.setColorsBatch).mockRejectedValue(new Error("offline"));
+  act(() => root.render(<Keys />));
+  await press("r");
+  expect(flash.mock.calls).toEqual([["색 1건을 저장하지 못했습니다. 화면의 색이 다르면 새로 고침해 주세요"]]);
+});
+it("App 은 색 키 훅에 다른 탭의 목록까지 낡은 것으로 만드는 다시 받기를 넘긴다", () => {
+  const app = readFileSync(new NodeURL("../src/App.tsx", import.meta.url), "utf8");
+  expect(/useGenerationKeyboardActions\(\{[\s\S]*?\n {2}\}\);/.exec(app)?.[0]).toMatch(/reload: \(silent, light\) => autoReload\(silent, light, "check", "panel"\)/);
 });
 
 // 위 시험들은 훅에 장부를 직접 넘긴다. 제품에서 넘기는 곳은 App 하나라, 그 배선이 빠지면 두 경로는 조용히 옛 동작으로 돌아간다.

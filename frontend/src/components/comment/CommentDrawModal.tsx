@@ -12,7 +12,7 @@ import { expectationFor, type CommentWriteContext } from "../../lib/commentTarge
 import { EDIT_FPS, timecode } from "../../lib/editTimeline";
 import { flashMsg } from "../../lib/flash";
 import { API_PAUSED_MESSAGE, ApiPausedError, HttpError, errorDetail } from "../../lib/http";
-import { useModalFocus } from "../../lib/keyGate";
+import { isTopLayer, useModalFocus } from "../../lib/keyGate";
 import { videoFramePng } from "../../lib/mediaCapture";
 import { holdUnload } from "../../lib/unloadGuard";
 import { useEscapeClose } from "../../lib/useEscapeClose";
@@ -422,20 +422,21 @@ export function CommentDrawModal({
       setNotice(describeFailure(error, sent, attached.length > 0, isAsset, renewIds, setSideTick));
     } finally {
       setSending(false);
+      setConfirmClose(false); // 보내는 중에 띄운 '닫기'가 결과가 온 순간 '삭제'로 바뀌어 눌리지 않게 — 실패하면 초안과 안내를 남긴다
     }
   };
 
   // 쓰던 것이 있으면 앱 확인창(씬 삭제와 같은 HostConfirm — Jay 11-09, 브라우저 확인창 대신)으로 묻는다
   const [confirmClose, setConfirmClose] = useState(false);
   const requestClose = () => {
-    if (dirty || sideUnsent) setConfirmClose(true);
+    if (sending || dirty || sideUnsent) setConfirmClose(true);
     else onClose();
   };
 
   // ── 키 — 떠 있는 동안 크게 보기의 키·재생은 쉰다(크게 보기가 이 창이 떠 있으면 키를 넘긴다) ──
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (confirmClose) return; // 확인창이 떠 있는 동안 키는 그 창의 것(Enter = 버리기, Esc = 취소)
+      if (confirmClose || !isTopLayer(layer)) return; // 위에 뜬 창(닫기 확인·로그인 안내 등)의 키다
       const t = e.target instanceof Element ? e.target : null;
       const typing = !!t?.closest("input, textarea, select, [contenteditable]");
       const mod = e.ctrlKey || e.metaKey;
@@ -471,7 +472,7 @@ export function CommentDrawModal({
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   });
   // Esc 는 쓰던 글자 → 굵기 숫자 → 색 창 → 고른 그림 → 겹쳐 보던 그림 → 창 닫기(쓰던 것이 있으면 묻는다) 순서로 하나씩
-  useEscapeClose(
+  const layer = useEscapeClose(
     () => {
       if (draw.textDraftRef.current) draw.cancelText();
       else if (draw.sizeText !== null) draw.setSizeText(null);
@@ -747,9 +748,9 @@ export function CommentDrawModal({
         </div>
       </div>
       {confirmClose && (
-        <HostConfirm label="코멘트 닫기" title="💬 코멘트 닫기" confirmLabel="삭제"
+        <HostConfirm label="코멘트 닫기" title="💬 코멘트 닫기" confirmLabel={sending ? "닫기" : "삭제"}
           onConfirm={() => { setConfirmClose(false); onClose(); }} onCancel={() => setConfirmClose(false)}>
-          쓰던 코멘트와 그림을 삭제할까요?
+          {sending ? "아직 보내는 중입니다. 지금 닫아도 전송은 취소되지 않습니다. 다만 실패해도 알려 드리지 못합니다. 닫을까요?" : "쓰던 코멘트와 그림을 삭제할까요?"}
         </HostConfirm>
       )}
     </div>

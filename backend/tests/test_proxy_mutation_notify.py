@@ -51,8 +51,8 @@ def _request(path: str, *, with_origin: bool = False) -> Request:
 def _forward(request: Request):
     with (
         mock.patch.object(
-            _proxy.asyncio,
-            "to_thread",
+            _proxy,
+            "_relay_io",
             new=mock.AsyncMock(return_value=(200, b"{}", "application/json")),
         ),
         mock.patch.object(_proxy, "base_url", return_value="http://server.test"),
@@ -112,6 +112,8 @@ def test_route_level_proxy_json_preserves_request_origin_and_resets_context():
 
     with (
         mock.patch.object(_proxy, "proxying", return_value=True),
+        mock.patch.object(_proxy, "is_worker_hub", return_value=True),
+        mock.patch.object(_proxy, "_stored_connection", return_value=("http://server.test", "token")),
         mock.patch.object(_proxy, "base_url", return_value="http://server.test"),
         mock.patch.object(_proxy, "token", return_value="token"),
         mock.patch.object(_proxy, "raw_request", raw_request),

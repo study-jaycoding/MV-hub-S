@@ -15,11 +15,11 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
-function mount(state: { popup?: boolean; picker?: boolean; tableKey?: Actions["onTableKey"] }) {
+function mount(state: { popup?: boolean; picker?: boolean; selection?: number; tableKey?: Actions["onTableKey"] }) {
   const onSelectAll = vi.fn();
   // 이 시험이 보는 것은 세 상태 판정과 onSelectAll 뿐 — 나머지 액션은 불리면 안 되므로 부르면 실패하는 가짜로 채운다.
   const actions = new Proxy(
-    { isFrozen: () => false, isTextEditing: () => false, isPopupOpen: () => !!state.popup, isPickerOpen: () => !!state.picker, selectionCount: () => 0, onSelectAll, ...(state.tableKey ? { onTableKey: state.tableKey } : {}) },
+    { isFrozen: () => false, isTextEditing: () => false, isPopupOpen: () => !!state.popup, isPickerOpen: () => !!state.picker, selectionCount: () => state.selection ?? 0, onSelectAll, ...(state.tableKey ? { onTableKey: state.tableKey } : {}) },
     { get: (target, name) => (name in target ? target[name as keyof typeof target] : () => { throw new Error(`unexpected action: ${String(name)}`); }) },
   ) as unknown as Actions;
   function Harness() { useSceneKeyboardShortcuts(actions); return <input className="probe-input" />; }
@@ -65,4 +65,25 @@ it("표가 쓴 Delete는 판 삭제로 넘기지 않고 입력칸·열린 창·�
   tableKey.mockClear(); expect(press("Delete", host.querySelector("input")!)).toBe(false); expect(tableKey).not.toHaveBeenCalled();
   mount({ popup: true, tableKey }); expect(press("Delete")).toBe(false); expect(tableKey).not.toHaveBeenCalled();
   mount({ picker: true, tableKey }); expect(press("ArrowDown")).toBe(false); expect(tableKey).not.toHaveBeenCalled();
+});
+
+// 2026-12-26 전체 점검: 노드 고르기 창을 연 채 Delete 를 누르면 뒤에 골라 둔 카드가 지워졌다(실제 앱에서 재현).
+//  mount 의 가짜는 다른 동작이 불리면 예외를 던진다 — 던지면 window 의 error 로 온다.
+it("노드 고르기 창이 떠 있으면 지우기·되돌리기·묶기·복사는 뒤 판에 닿지 않는다", () => {
+  const failed = vi.fn((event: ErrorEvent) => event.preventDefault());
+  window.addEventListener("error", failed);
+  const picker = document.createElement("div"); picker.className = "scene-nodepick"; document.body.append(picker);
+  try {
+    const keys = [{ key: "Delete" }, { key: "z", ctrlKey: true }, { key: "g", ctrlKey: true }, { key: "c", ctrlKey: true }];
+    const reached = () => keys.filter((init) => {
+      failed.mockClear();
+      act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true })); });
+      return failed.mock.calls.length > 0;
+    }).length;
+    mount({ picker: true, selection: 2 });
+    expect(reached()).toBe(0);
+    picker.remove();
+    mount({ selection: 2 });
+    expect(reached()).toBe(4); // 창이 없으면 넷 다 판이 받는다 — 이 시험이 실제로 가르는지 확인
+  } finally { picker.remove(); window.removeEventListener("error", failed); }
 });

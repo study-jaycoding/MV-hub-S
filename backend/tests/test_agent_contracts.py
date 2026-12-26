@@ -1736,7 +1736,7 @@ def test_execute_pending_claims_only_current_submit_worker_capacity(tmp_path, mo
     with patch.object(agent, "_cli_account_email", return_value="user@example.com"), patch.object(
         agent, "_load_upload_cache", return_value={}
     ), patch.object(agent, "_claim_pending", side_effect=claim_once), patch.object(
-        agent, "_resolve_refs_for", side_effect=lambda _s, _t, _r, cache: (cache, [])
+        agent, "_resolve_ref", side_effect=AssertionError("no references")
     ), patch.object(agent, "_allowed_params", return_value=set()) as schema, patch.object(
         agent, "_submit_one", return_value=tracked
     ), patch.object(agent, "_poll_active_jobs", side_effect=finish_active):

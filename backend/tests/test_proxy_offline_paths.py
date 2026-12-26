@@ -122,7 +122,7 @@ class ReadinessIsAnsweredLocally(unittest.TestCase):
             forwarded.append(req.url.path)
             return "forwarded"
 
-        with patch.object(_proxy, "proxying", return_value=True), patch.object(_proxy, "_forward", fake_forward):
+        with patch.object(_proxy, "_relay_connection", return_value=(("http://hub.invalid", "test"), None)), patch.object(_proxy, "_forward", fake_forward):
             result = asyncio.run(_proxy.data_proxy_middleware(_request("/api/update-notices"), call_next))
         self.assertEqual((result, forwarded), ("forwarded", ["/api/update-notices"]))
 

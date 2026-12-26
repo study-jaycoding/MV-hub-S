@@ -197,10 +197,8 @@ describe("씬/카드 복원과 모델 스키마 응답 순서", () => {
     }
   });
 
-  it("기존 제한(0298cdb9): 로딩 중 같은 모델 카드 전환은 첫 예약 옵션이 남는다", async () => {
-    // A2 이전 applyModelCfg의 같은 모델 분기는 pendingOptsRef를 갱신하지 않는다.
-    // 늦은 useModels 응답이 첫 카드의 예약값을 다시 적용한다. 이번 범위 밖인 기존 결함의 특성화이며,
-    // '마지막 카드가 이긴다'는 보장이 통과했다고 보고하지 않는다. 별도 수정 때 기대값을 바꿀 것.
+  it("옵션을 받기 전에 같은 모델의 다른 카드로 옮기면 마지막 카드의 값이 들어간다", async () => {
+    // 전에는 첫 카드의 예약값이 남아 그 값(모드·길이)으로 유료 생성될 수 있었다(2026-12-26 고침).
     const pending = deferred<{ params: typeof SEEDANCE_PARAMS; constraints: object }>();
     boundary.api.modelParams.mockImplementation((model: string) => model === "seedance_2_5"
       ? pending.promise : Promise.resolve({ params: [], constraints: {} }));
@@ -211,10 +209,6 @@ describe("씬/카드 복원과 모델 스키마 응답 순서", () => {
     expect(view.ref.current?.currentModel()).toBeNull();
     await act(async () => pending.resolve({ params: SEEDANCE_PARAMS, constraints: {} }));
     await settle();
-    expectShownMode(view.container, "video_edit");
-    expect(view.ref.current?.currentModel()?.params?.mode).toBe("video_edit");
-    // 스키마가 준비된 뒤의 카드 복원은 현재 지원 계약이다. 이때에는 새 카드 값이 적용되어야 한다.
-    await view.render({ trayBinding: binding("video_extension", "scene:after-load") });
     expectShownMode(view.container, "video_extension");
     expect(view.ref.current?.currentModel()?.params).toMatchObject({ mode: "video_extension", extension_mode: "forward" });
   });

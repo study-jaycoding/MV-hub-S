@@ -72,6 +72,9 @@ interface UseSpotlightSubmitOptions {
   costContext?: VideoCostContext | null;
   paramsLoading: boolean;
   paramsModel: string;
+  /** 모델 옵션이 이 모델과 안 맞는 상태로 멈췄다 — 못 받았거나(retryParams 가 다시 받는다) 고른 값이 새 옵션에 없다(false). */
+  paramsError?: boolean;
+  retryParams?: () => boolean;
   trayRefs: SpotlightTrayRef[];
   /** 트레이가 지금의 묶임(카드·씬)에 맞춰졌는가(lib/useSpotlightTray). 아니면 trayRefs 는 **앞 카드의 것**이다 — 제출하지 않는다. */
   trayReady: boolean;
@@ -116,6 +119,8 @@ export function useSpotlightSubmit({
   costContext = null,
   paramsLoading,
   paramsModel,
+  paramsError = false,
+  retryParams,
   trayRefs,
   trayReady,
   importingRefs = 0,
@@ -176,6 +181,12 @@ export function useSpotlightSubmit({
     }
     if (!model) {
       setError("모델을 선택하세요.");
+      return;
+    }
+    if (paramsError && !paramsLoading) {
+      setError(retryParams?.()
+        ? "모델 옵션을 불러오지 못해 다시 불러옵니다. 잠시 후 다시 생성해 주세요."
+        : "고른 옵션 중 지금 모델에 없는 값이 있습니다. 옵션을 다시 고른 뒤 생성해 주세요.");
       return;
     }
     if (paramsLoading || paramsModel !== model) {
@@ -393,6 +404,8 @@ export function useSpotlightSubmit({
     costContext,
     paramsLoading,
     paramsModel,
+    paramsError,
+    retryParams,
     setBusy,
     setError,
     trayRefs,

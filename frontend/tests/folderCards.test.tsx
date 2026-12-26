@@ -988,6 +988,19 @@ function placeTiles() {
   host.querySelector<HTMLElement>(".cut-grid")!.getBoundingClientRect = () => ({ left: 0, right: 1000, top: 0, bottom: 400, width: 1000, height: 400, x: 0, y: 0, toJSON: () => ({}) });
 }
 
+it("카드를 누른 채 Esc 로 풀면 마우스를 떼도 다시 골라지지 않는다", () => {
+  const folders = [card("C0010", 1), card("C0020", 1)];
+  let selected = new Set<string>();
+  const draw = () => act(() => root.render(
+    <FolderCardGrid {...gridProps} folders={folders} selected={selected} onSelect={(next) => { selected = next; draw(); }} outside={1} />,
+  ));
+  draw();
+  mouse("mousedown", host.querySelector(".cut-card[data-path='e035/C0010']")!);
+  act(() => { host.querySelector(".cut-grid")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  mouse("mouseup", window);
+  expect(selected.size).toBe(0);
+});
+
 it("한 번 클릭 = 그것만, Ctrl = 토글, Shift = 마지막으로 누른 것부터 범위. 빈 곳 클릭 = 비움", () => {
   const folders = [card("C0010", 1), card("C0020", 1), card("C0030", 1), card("C0040", 1)];
   let selected = new Set<string>();
