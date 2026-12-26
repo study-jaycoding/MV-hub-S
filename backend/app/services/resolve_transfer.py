@@ -15,8 +15,10 @@ import stat
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from itertools import compress, repeat
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -27,10 +29,12 @@ from .atomic_io import atomic_write_text
 from .path_safety import safe_join, path_comparison_key, unc_for_drive
 from .resolve_transfer_gate import transfer_lease
 from .resolve_bridge import _folder_identity, _folder_name
+from .worker_backup import device_identity
 
 
 MANIFEST_FORMAT = "mvhub.resolve-transfer"
 MANIFEST_VERSION = 2
+_UNTARGETED_PENDING_AGE = timedelta(days=7)
 _SELECTION_INDEX_MANIFEST_LIMIT = 5000
 
 # ── 진행 중 직접 전송 수 — 업데이트 차단(routers/release_update._activity) 이 읽는다 ─────────
@@ -308,6 +312,46 @@ async def load_manifest(project_id: str, transfer_id: str, *, for_result: bool =
     return await asyncio.to_thread(load)
 
 
+def _awaiting_import(manifest: dict[str, Any]) -> bool:
+    """아직 Resolve 로 가져올 것이 남은 전송인가 — 경로는 보지 않는다."""
+    imported = manifest.get("resolve_import") or {}
+    if manifest.get("status") not in ("complete", "partial") or not isinstance(imported, dict):
+        return False
+    if imported.get("status") == "complete" and imported.get("save_unconfirmed") is not True:
+        return False
+    target = manifest.get("resolve_target", {})
+    if not isinstance(target, dict):
+        return False
+    if any(str(target.get(key) or "").strip() for key in ("project_id", "project_name")):
+        return True
+    # 대상이 없으면(Resolve 를 끄고 보냄) 메뉴를 누른 때 열려 있는 프로젝트로 들어간다 — 묵은 것은 다시 보내게 한다.
+    try:
+        created = datetime.fromisoformat(str(manifest.get("created_at") or ""))
+    except ValueError:
+        return False
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - created < _UNTARGETED_PENDING_AGE
+
+
+def _this_device() -> dict[str, str]:
+    """전송 기록에 적을 이 PC. 읽지 못해도 보내기는 막지 않는다 — 그 전송만 메뉴 목록에서 빠진다."""
+    try:
+        device = device_identity()
+        json.dumps(device, ensure_ascii=False).encode("utf-8")  # 기록에 적을 수 없는 이름이면 여기서 거른다
+        return device
+    except (OSError, ValueError, RuntimeError):
+        return {}
+
+
+def _worth_checking(path: Path, device_id: str) -> bool:
+    try:
+        manifest = _read_manifest(path)
+        return manifest.get("device_id") == device_id and _awaiting_import(manifest)
+    except (ResolveTransferError, ValueError, RuntimeError):  # 망가진 기록 하나가 목록 전체를 막지 않게(너무 긴 수·너무 깊은 겹침)
+        return False
+
+
 def _pending_manifest(
     project_id: str,
     path: Path,
@@ -321,10 +365,7 @@ def _pending_manifest(
         manifest = _validated_manifest(project_id, path.stem, path, manifest_root, source_root)
     except ResolveTransferError:
         return None
-    if manifest.get("status") not in ("complete", "partial"):
-        return None
-    imported = manifest.get("resolve_import") or {}
-    if imported.get("status") == "complete" and imported.get("save_unconfirmed") is not True:
+    if not _awaiting_import(manifest):  # 고른 뒤 다시 읽는 사이 끝났을 수 있다
         return None
     try:
         for item in manifest["items"]:
@@ -338,11 +379,15 @@ def _pending_manifest(
 def list_pending_manifests(
     project_ids: list[str], *, limit: int = 20
 ) -> list[dict[str, Any]]:
-    """Resolve 내부 Importer가 처리할 준비 완료 전송을 최신순으로 반환한다.
+    """Resolve 내부 Importer가 처리할, 이 PC 에서 보낸 준비 완료 전송을 최신순으로 반환한다.
 
     프로젝트 전체를 재귀 검색하지 않고 등록된 ``@davinci/.mvhub/transfers``만
-    확인하므로 NAS 프로젝트에서도 가볍게 동작한다.
+    확인하므로 NAS 프로젝트에서도 가볍게 동작한다. 그 폴더에는 팀 전체의 기록이 쌓이므로
+    다른 PC 의 전송과 보낸 PC 를 모르는 옛 기록은 뺀다(Jay 2026-12-26).
     """
+    device_id = _this_device().get("device_id")
+    if not device_id:
+        return []
     pending: list[dict[str, Any]] = []
     for project_id in dict.fromkeys(pid for pid in project_ids if pid):
         state = project_folders.render_root_state(project_id)
@@ -360,9 +405,11 @@ def list_pending_manifests(
             )
             if transfer_dir is None or not transfer_dir.is_dir():
                 continue
-            # stat 1회로 파일 여부·mtime 을 함께 얻는다(R5 transfer-3) — 종전 is_file+
-            # 정렬키 stat 은 manifest 당 메타데이터 조회 2회였다(NAS 왕복 비용).
-            stats = [(path, path.stat()) for path in transfer_dir.glob("*.json")]
+            # 폴더를 한 번 읽어 파일 여부·mtime 까지 얻는다 — 파일마다 stat 하면 NAS 에서 1,500개에 1초다.
+            # 링크는 여기서 뺀다: 아래의 먼저 읽기가 경로 검사보다 앞이다(경로 검사도 링크를 늘 거절한다).
+            with os.scandir(transfer_dir) as entries:
+                stats = [(Path(entry.path), entry.stat()) for entry in entries
+                         if entry.name.lower().endswith(".json") and not entry.is_symlink()]
             paths = [
                 path
                 for path, stat_result in sorted(
@@ -376,13 +423,16 @@ def list_pending_manifests(
             continue
         # 완료 manifest가 최신 창을 차지해 더 오래된 실제 pending을 가리지 않도록 먼저
         # 상태를 판정한다. 최종 전역 정렬 뒤에만 limit을 적용한다.
+        # 메뉴 스크립트는 5초만 기다린다 — 기록은 함께 읽고, 끝난 전송(대부분)은 경로를 풀지 않고 버린다.
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            waiting = list(pool.map(_worth_checking, paths, repeat(device_id)))
         project_pending = 0
         names = None
-        for path in paths:
+        for path in compress(paths, waiting):
             manifest = _pending_manifest(
                 project_id, path, manifest_root_resolved, source_root
             )
-            if manifest is not None:
+            if manifest is not None and manifest.get("device_id") == device_id:  # 고른 뒤 다시 읽은 기록이다
                 if names is None:
                     names = project_name_fields(project_id)
                 manifest.update({**names, "project_name": names["project_name"] or str(manifest.get("project_name") or "")})
@@ -756,6 +806,7 @@ async def transfer_generations(
         "format": MANIFEST_FORMAT,
         "version": MANIFEST_VERSION,
         "transfer_id": transfer_id,
+        **await asyncio.to_thread(_this_device),
         "project_id": project_id,
         **await asyncio.to_thread(project_name_fields, project_id, generations[0].get("project_name") or ""),
         "source_root": str(source_root),

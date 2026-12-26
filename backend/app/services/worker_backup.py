@@ -361,7 +361,7 @@ def _device_identity() -> dict[str, str]:
     """
     try:
         value = json.loads(DEVICE_IDENTITY_PATH.read_text("utf-8"))
-    except (OSError, ValueError, TypeError):
+    except (FileNotFoundError, ValueError, TypeError):  # 있는데 잠깐 못 읽은 것은 그대로 올린다 — 새 ID 로 덮으면 다른 PC 가 된다
         value = None
     device_id = str(value.get("device_id") or "") if isinstance(value, dict) else ""
     device_name = str(value.get("device_name") or "") if isinstance(value, dict) else ""

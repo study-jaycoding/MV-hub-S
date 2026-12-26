@@ -37,7 +37,7 @@ vi.mock("../src/components/LoginScreen", () => ({ LoginScreen: (props: unknown) 
 vi.mock("../src/lib/i18n", () => ({ t: (value: string) => value, useT: () => (value: string) => value }));
 import { ResolvePanelApp } from "../src/components/resolvePanel/ResolvePanelApp";
 import { useResolvePanel } from "../src/lib/useResolvePanel";
-import { panelFailure } from "../src/lib/resolvePanelApi";
+import { panelFailure, targetView } from "../src/lib/resolvePanelApi";
 import { APP_EVENTS } from "../src/lib/appEvents";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";
 
@@ -1761,12 +1761,18 @@ it("15초 재조회는 목록과 수만 새로 읽음", async () => {
   expect(mocks.target).toHaveBeenCalledTimes(1);
 });
 
+it("복구 대기 안내는 서버가 보낸 푸는 순서를 그대로 보여 준다", () => {
+  expect(targetView({ state: "rebuild_recovery_pending", details: "임시 Bin 만 지운 뒤 다시" } as never).message).toBe("임시 Bin 만 지운 뒤 다시");
+  expect(targetView({ state: "rebuild_recovery_pending" } as never).message).toContain("정렬 복구가 끝나지 않았습니다");
+});
+
 it("복구 대기는 자동 재시도·다시 단추 없음", async () => {
   mocks.inventory.mockResolvedValue({ ...destination, items: [{ resolve_project_id: "r", project_id: "p", folder_path: "S/C2", bin_id: "bin", item_id: "i", gen_id: "g", recovery: true }], more: false });
-  mocks.adopt.mockResolvedValue({ state: "rebuild_recovery_pending" });
+  mocks.adopt.mockResolvedValue({ state: "rebuild_recovery_pending", details: "임시 Bin 만 지운 뒤 다시" });
   await render(); await tick(6000);
   expect(mocks.adopt).toHaveBeenCalledTimes(1);
   expect(host.textContent).toContain("정렬 복구가 끝나지 않았습니다");
+  expect(host.textContent).toContain("임시 Bin 만 지운 뒤 다시");
   expect([...host.querySelectorAll("button")].some(button => button.textContent === "다시")).toBe(false);
 });
 

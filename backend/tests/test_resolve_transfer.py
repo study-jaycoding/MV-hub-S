@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -425,6 +426,89 @@ class ResolveTransferTests(unittest.IsolatedAsyncioTestCase):
             found = resolve_transfer.list_pending_manifests(["p1"], limit=1)
 
         self.assertEqual([item["transfer_id"] for item in found], ["older-pending"])
+
+    async def test_finished_or_broken_records_are_dropped_before_path_checks(self):
+        await self._transfer([self._generation(1, "ep001")], "waiting")
+        for n, extra in enumerate(({"resolve_import": {"status": "complete"}}, {"resolve_import": ["?"]}, {"resolve_target": ["?"]}, {"resolve_target": []})):
+            other = await self._transfer([self._generation(n + 2, "ep001")], f"other-{n}")
+            await resolve_transfer.save_manifest({**other, **extra})
+        folder = Path(other["manifest_path"]).parent
+        for n, text in enumerate(("{", '{"n": ' + "9" * 5000 + "}", "[" * 100_000)):  # 망가진 기록이 목록 전체를 막지 않는다
+            (folder / f"broken-{n}.json").write_text(text, encoding="utf-8")
+        with (
+            mock.patch.object(resolve_transfer.project_folders, "render_root_state", return_value={"render_path": str(self.render)}),
+            mock.patch.object(resolve_transfer, "_validated_manifest", wraps=resolve_transfer._validated_manifest) as checked,
+        ):
+            found = resolve_transfer.list_pending_manifests(["p1"])
+        self.assertEqual([item["transfer_id"] for item in found], ["waiting"])
+        self.assertEqual([call.args[1] for call in checked.call_args_list], ["waiting"])
+
+    async def test_linked_record_is_not_read(self):
+        """링크는 프로젝트 밖을 가리킬 수 있다 — 경로 검사 전에 읽는 단계에서 열지 않는다."""
+        manifest = await self._transfer([self._generation(1, "ep001")], "real")
+        path = Path(manifest["manifest_path"])
+        entries = [mock.Mock(path=str(path.with_name(f"{name}.json")), is_symlink=mock.Mock(return_value=link), stat=mock.Mock(return_value=path.stat()))
+                   for name, link in (("real", False), ("linked", True))]
+        for entry in entries:
+            entry.name = Path(entry.path).name  # Mock(name=...) 은 다른 뜻이다
+        scan = mock.MagicMock()
+        scan.return_value.__enter__.return_value = entries
+        with (
+            mock.patch.object(resolve_transfer.project_folders, "render_root_state", return_value={"render_path": str(self.render)}),
+            mock.patch.object(resolve_transfer.os, "scandir", scan),
+            mock.patch.object(resolve_transfer, "_read_manifest", wraps=resolve_transfer._read_manifest) as read,
+        ):
+            self.assertEqual([m["transfer_id"] for m in resolve_transfer.list_pending_manifests(["p1"])], ["real"])
+        self.assertEqual({call.args[0].name for call in read.call_args_list}, {"real.json"})
+
+    async def test_old_transfer_without_target_is_not_offered(self):
+        """대상이 없으면 지금 열린 Resolve 프로젝트로 들어간다 — 갓 보낸 것만 준다."""
+        now = datetime.now(timezone.utc)
+        target = {"project_id": "rp1", "project_name": "편집"}
+        for name, days, extra in (
+            ("fresh", 6, {}), ("old", 8, {}), ("blank", 8, {"resolve_target": {"project_id": " "}}),
+            ("old-targeted", 80, {"resolve_target": target}),
+        ):
+            manifest = await self._transfer([self._generation(1, "ep001")], name)
+            await resolve_transfer.save_manifest({**manifest, **extra, "created_at": (now - timedelta(days=days)).isoformat()})
+        for name, created in (("no-zone", (now - timedelta(days=1)).replace(tzinfo=None).isoformat()), ("undated", "?")):  # 시간대가 없으면 UTC 로 본다
+            manifest = await self._transfer([self._generation(1, "ep001")], name)
+            await resolve_transfer.save_manifest({**manifest, "created_at": created})
+        with mock.patch.object(resolve_transfer.project_folders, "render_root_state", return_value={"render_path": str(self.render)}):
+            found = resolve_transfer.list_pending_manifests(["p1"])
+            self.assertEqual((await resolve_transfer.load_manifest("p1", "old"))["transfer_id"], "old")  # 앱의 다시 가져오기는 그대로
+        self.assertEqual({item["transfer_id"] for item in found}, {"no-zone", "fresh", "old-targeted"})
+
+    async def test_menu_is_offered_only_transfers_sent_from_this_pc(self):
+        """기록은 NAS 에 팀이 함께 쌓는다 — 메뉴는 이 PC 것만, 카드 찾기와 다시 가져오기는 모두 쓴다."""
+        def pc(char):
+            return mock.patch.object(resolve_transfer, "device_identity", return_value={"device_id": char * 32, "device_name": f"PC-{char}"})
+
+        with pc("a"):
+            mine = await self._transfer([self._generation(1, "ep001")], "mine")
+            unsigned = await self._transfer([self._generation(2, "ep001")], "unsigned")
+        with pc("b"):
+            await self._transfer([self._generation(3, "ep001")], "theirs")
+        for broken in ({"side_effect": OSError("읽을 수 없음")}, {"side_effect": RecursionError()},
+                       {"return_value": {"device_id": "d" * 32, "device_name": "\ud800"}}):
+            with mock.patch.object(resolve_transfer, "device_identity", **broken):
+                nameless = await self._transfer([self._generation(4, "ep001")], "nameless")  # 보내기는 막지 않는다
+            self.assertEqual(nameless["status"], "complete")
+            self.assertNotIn("device_id", nameless)
+        self.assertEqual((mine["device_id"], mine["device_name"]), ("a" * 32, "PC-a"))
+        unsigned.pop("device_id")  # 옛 판이 남긴 기록
+        await resolve_transfer.save_manifest(unsigned)
+
+        with mock.patch.object(resolve_transfer.project_folders, "render_root_state", return_value={"render_path": str(self.render)}):
+            for char, names in (("a", ["mine"]), ("b", ["theirs"]), ("c", [])):
+                with self.subTest(pc=char), pc(char):
+                    self.assertEqual([m["transfer_id"] for m in resolve_transfer.list_pending_manifests(["p1"])], names)
+            with mock.patch.object(resolve_transfer, "device_identity", side_effect=OSError("읽을 수 없음")):
+                self.assertEqual(resolve_transfer.list_pending_manifests(["p1"]), [])
+            with pc("a"), mock.patch.object(resolve_transfer, "_worth_checking", return_value=True):  # 고른 뒤 바뀐 기록
+                self.assertEqual([m["transfer_id"] for m in resolve_transfer.list_pending_manifests(["p1"])], ["mine"])
+            self.assertEqual(len(resolve_transfer.manifest_generation_entries(["p1"])), 4)
+            self.assertEqual((await resolve_transfer.load_manifest("p1", "theirs"))["transfer_id"], "theirs")
 
     async def test_manual_importer_rejects_media_outside_project_render(self):
         pending = await self._transfer(

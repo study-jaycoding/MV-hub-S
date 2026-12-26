@@ -9,6 +9,10 @@ import { listScenes } from "../../lib/scenes";
 import { relationProblem, PAGE_RELATION_MESSAGE } from "../../lib/scenePages";
 import { isTtsModel, isVideoVoiceModel, type VideoCostContext } from "../../lib/spotlightPromptConfig";
 import { runSubmission } from "../../features/generation/api";
+import {
+  forgetRequestKey, hasPendingRequestKey, isReusedKeyConflict, libraryRequestKey, pendingRequestKey, reusedKeyNotice,
+} from "../../lib/pendingGenerationRequest";
+import { STORAGE_KEYS } from "../../lib/storageKeys";
 import { assertOperationContextCurrent, captureSubmissionScope } from "../../app/operationContext";
 import { t } from "../../lib/i18n";
 import {
@@ -236,6 +240,7 @@ export function useSpotlightSubmit({
         setBusy(false);
         return;
       }
+      const typed = { ...body }; // 번호의 지문은 고른 내용으로 — 아래에서 잰 비율은 그림을 못 읽으면 누를 때마다 달라질 수 있다
       // 검증을 통과한 요청만 이미지 비율을 비동기로 잰다. 무시되는 옵션도 기존 auto 변환은 유지한다.
       body.params = await resolveAutoAspectRatio(body.params || {}, tunable, [...trayRefs, ...inlineRefs], body.model);
 
@@ -255,31 +260,46 @@ export function useSpotlightSubmit({
       if (effectiveCanvasTarget && canvasLinks.length !== batch) {
         throw new Error("캔버스 생성 위치를 저장하지 못했습니다. 씬을 다시 선택한 뒤 시도하세요.");
       }
+      // 일반 생성은 번호를 **보내기 전에** 남긴다 — 답을 못 받고 새로 고쳐도 같은 내용은 새로 만들지 않고 앞 요청부터 확인한다.
+      // 캔버스는 카드에 저장한 자리 표가 같은 일을 한다. 장마다 번호가 달라 답을 못 받은 장만 다시 확인한다.
+      const requestKeys = canvasLinks.length ? [] : Array.from({ length: SPOTLIGHT_MAX_COUNT }, (_, index) =>
+        libraryRequestKey(operationScope.operation!, operationWorkspace, "create", String(index), typed));
+      let room = batch; // 이번에 다시 확인할 장만 붙잡는다
+      const unanswered = requestKeys.filter(key => room > 0 && hasPendingRequestKey(key, STORAGE_KEYS.createPending) && room-- > 0);
+      const requests = (unanswered.length ? unanswered : requestKeys).slice(0, batch).map(key => ({ key, ...pendingRequestKey(key, STORAGE_KEYS.createPending) }));
+      const total = canvasLinks.length || requests.length;
       const outcomes = await Promise.all(
-        Array.from({ length: batch }, async (_, index) => {
+        Array.from({ length: total }, async (_, index) => {
           const link = canvasLinks[index];
+          const request = requests[index];
           const prepared = prepareCreateSubmission(body, operationWorkspace, link, { ...operationScope, isCurrent: () => {
             if (!operationCurrent()) return false;
             if (link && relationProblem(listScenes(null), link.scene_id)) { pageBlocked = true; return false; }
             return true;
-          } });
+          } }, request?.id);
           const result = await runSubmission(prepared, link ? {
             confirm: () => confirmCanvasGeneration?.([link]) ?? false,
             apply: generation => settleCanvasGeneration?.(link, generation),
           } : undefined);
           if (link && (result.outcome.kind === "rejected" || result.outcome.kind === "prepare_failed") && operationCurrent()) discardCanvasGeneration?.(link);
-          return result;
-
+          const reused = !!request?.reused;
+          const conflict = isReusedKeyConflict(reused, result);
+          // 다시 확인하다 거절돼도 앞서 보낸 것이 접수됐을 수 있다 — 번호를 남기고 '모름'으로 센다.
+          const unsure = !result.generation && !conflict && (reused || result.outcome.kind === "acceptance_unknown");
+          if (request && !unsure) forgetRequestKey(request.key, request.id, STORAGE_KEYS.createPending);
+          return { ...result, reused, conflict, unsure };
         }),
       );
       const created = outcomes.flatMap((outcome) =>
         "generation" in outcome && outcome.generation ? [outcome.generation] : [],
       );
-      const failed = outcomes.filter(result => result.outcome.kind === "rejected" || result.outcome.kind === "prepare_failed").length;
-      const unknown = outcomes.filter(result => result.outcome.kind === "acceptance_unknown").length;
+      const conflict = outcomes.find(result => result.conflict);
+      const confirmed = outcomes.filter(result => result.reused && result.generation).length;
+      const unknown = outcomes.filter(result => result.unsure).length;
+      const failed = outcomes.filter(result => !result.generation && !result.unsure && !result.conflict).length;
       const applyFailed = outcomes.filter(result => result.outcome.kind === "accepted_local_pending").length;
       if (pageBlocked) setError(t(PAGE_RELATION_MESSAGE));
-      if (!created.length && !unknown) {
+      if (!created.length && !unknown && !conflict) {
         if (pageBlocked) throw new Error(t(PAGE_RELATION_MESSAGE));
         throw outcomes.find(result => result.error)?.error ?? new Error("생성 요청 실패");
       }
@@ -305,7 +325,7 @@ export function useSpotlightSubmit({
       }
       // 파생 Text는 같은 카드/원문이면 복원 effect가 다시 돌지 않으므로 비우지 않는다.
       // 일반 입력도 요청 대기 중 다른 카드로 이동하거나 새로 편집했으면 그대로 보존한다.
-      if (!unknown && !preservePromptAfterSubmit && editorRef.current === editor &&
+      if (!unknown && !conflict && !preservePromptAfterSubmit && editorRef.current === editor &&
           promptContextRef.current === submittedContext &&
           JSON.stringify(serializeParts(editor)) === submittedParts) {
         editor.innerHTML = "";
@@ -331,8 +351,13 @@ export function useSpotlightSubmit({
       }))];
       if (failed) notices.push(t(created.length
         ? "{total}장 중 {failed}장 제출 실패 — 성공한 요청은 계속 진행됩니다."
-        : "{total}장 중 {failed}장 제출 실패.").replace("{total}", String(batch)).replace("{failed}", String(failed)));
-      if (unknown) notices.push(t("{count}장 요청의 접수 여부를 확인하지 못했습니다. 다시 제출하지 말고 생성 목록에서 기존 요청을 확인하세요.").replace("{count}", String(unknown)));
+        : "{total}장 중 {failed}장 제출 실패.").replace("{total}", String(total)).replace("{failed}", String(failed)));
+      if (conflict) notices.push(reusedKeyNotice(conflict.error));
+      if (confirmed) notices.push(t("앞서 답을 받지 못한 {count}장 요청이 접수된 것을 확인했습니다. 같은 요청이라 겹쳐 만들지 않습니다.").replace("{count}", String(confirmed)));
+      // 번호를 저장하지 못했으면(저장 공간 부족 등) 새로 고친 뒤 다시 누르기가 새 요청이 될 수 있어 권하지 않는다.
+      if (unknown) notices.push(t(requests.length && requests.every(request => request.kept)
+        ? "{count}장 요청의 접수 여부를 확인하지 못했습니다. 같은 내용으로 다시 누르면 새로 만들지 않고 그 요청부터 확인합니다."
+        : "{count}장 요청의 접수 여부를 확인하지 못했습니다. 다시 제출하지 말고 생성 목록에서 기존 요청을 확인하세요.").replace("{count}", String(unknown)));
       if (applyFailed) notices.push(t("접수된 요청 중 {count}장 화면 반영 실패 — 다시 제출하지 마세요. 재시작 시 자동 복구됩니다.").replace("{count}", String(applyFailed)));
       if (notices.length && promptContextRef.current === submittedContext) setError([...(pageBlocked ? [t(PAGE_RELATION_MESSAGE)] : []), ...notices].join("\n"));
     } catch (error) {
