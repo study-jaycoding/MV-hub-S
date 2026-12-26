@@ -35,7 +35,7 @@ let boundary: ReturnType<typeof installPromptBoundaryMocks>;
 let locateGenerations: ReturnType<typeof vi.fn<(request: GenerationLocationRequest) => Promise<GenerationLocation>>>;
 let gridSnapshot: ComponentProps<typeof import("../src/components/ThumbnailGrid").ThumbnailGrid> | null;
 let promptSnapshot: PromptProps | null;
-let librarySnapshot: { filters: Filters; genQuery: GenQuery; projectWorkspaceId?: string } | null;
+let librarySnapshot: { filters: Filters; genQuery: GenQuery; projectWorkspaceId?: string; authKey?: string } | null;
 let sidebarSnapshot: ComponentProps<typeof import("../src/components/FilterSidebar").FilterSidebar> | null;
 let enableSearchBox = false;
 let backspaceRoutes = false;
@@ -58,6 +58,8 @@ let bumpListRevision: () => void; // 목록 훅의 listRevision — 새 첫 쪽�
 let setLibraryGens: (next: Generation[]) => void; // 목록 훅의 gens — 다시 받아 목록이 바뀐 것을 시험이 만든다
 let startAuthPending = false; // 인증 훅을 '확인 중'으로 시작한다(새로 고친 직후) — 기본은 처음부터 끝난 상태
 let setAuthPending: (on: boolean) => void; // 인증 확인이 끝났다고 알린다
+let startHub: Record<string, unknown> = {}; // 인증 훅이 돌려주는 값에 덮을 것(계정·공유 서버) — patchHub 로 바꾼다
+let patchHub: (hub: Record<string, unknown>) => void;
 let autoRefreshSnapshot: { paused?: boolean } | null = null; // 자동 새로고침 훅이 받은 인자
 let gridClass = "gen-grid"; // 가짜 격자의 클래스 — 비우면 "격자가 아직 없다"(빈 목록·실패)를 흉내 낸다
 const libraryHighlightedIds = () => [...(gridSnapshot?.resolveHighlightedIds || [])];
@@ -120,7 +122,7 @@ beforeEach(() => {
   localStorage.setItem("ch.workspaceContext", JSON.stringify({ scope: "team", id: "view-workspace", name: "View workspace" }));
   boundary = installPromptBoundaryMocks();
   gridSnapshot = null; promptSnapshot = null; librarySnapshot = null; sidebarSnapshot = null; canvasSidebarSnapshot = null; topBarOnTab = null;
-  startAuthPending = false; enableSearchBox = false; backspaceRoutes = false;
+  startAuthPending = false; startHub = {}; enableSearchBox = false; backspaceRoutes = false;
   loadMore.mockClear();
   reloadLibrary.mockReset();
   listUsageSent = undefined;
@@ -483,8 +485,10 @@ function installAppBoundaries(appScenes = [fixture], initialSceneId = fixture.id
     useHubAuth: () => {
       const [authPending, setPending] = useState(startAuthPending);
       setAuthPending = setPending;
+      const [hub, setHub] = useState(startHub);
+      patchHub = setHub;
       return { authPending, authReady: !authPending, authConfig: { auth_enabled: true },
-        account: { email: "fixture@example.invalid" }, hubAccount: null, finalizeProjects: new Set<string>(), sharedSrv: null, logout: noop, setAccount: noop };
+        account: { email: "fixture@example.invalid" }, hubAccount: null, finalizeProjects: new Set<string>(), sharedSrv: null, logout: noop, setAccount: noop, ...hub };
     },
   }));
   for (const name of ["useGenerationProgress", "useCommentBadgePoll", "useSceneCompletionWatcher"]) {
@@ -3204,6 +3208,38 @@ it("FF-03 unknown_cut_entry_does_not_add_another_list_request — 카드를 모�
   await act(async () => { giveCards!(); });
   await flushAll();
   expect([entered(), cutNames()]).toEqual([[["ep3", 200, false], ["ep3", 500, true]], ["x"]]);
+});
+
+it("App: 같은 계정이 뒤늦게 확인돼도 목록의 열쇠는 그대로고, 첫 목록이 실패했으면 그때 한 번만 다시 받는다", async () => {
+  // 로컬 허브 — 이메일(공유 서버 상태)로 목록을 받기 시작하고 me 는 뒤에 온다(2026-12-26 카드 깜빡임)
+  const me = { email: "me@example.invalid", creator_uid: "user_1" };
+  const local = { authConfig: { auth_enabled: false }, sharedSrv: { has_token: true, url: "http://127.0.0.1:9", email: me.email }, hubAccount: { email: me.email }, account: null };
+  startHub = local;
+  localStorage.setItem("mvhub.confirmedUid", JSON.stringify([JSON.stringify([me.email, local.sharedSrv.url]), me.creator_uid])); // 지난번에 확인한 번호
+  await mountApp("my");
+  const opened = librarySnapshot!.authKey;
+  act(() => setLoadError("offline"));
+  expect(reloadLibrary).not.toHaveBeenCalled();
+  act(() => patchHub({ ...local, hubAccount: me, account: me }));
+  expect(librarySnapshot!.authKey).toBe(opened);
+  expect(reloadLibrary).toHaveBeenCalledTimes(1);
+  act(() => setLoadError("offline again"));
+  expect(reloadLibrary).toHaveBeenCalledTimes(1);
+  act(() => patchHub(local)); // 인증 만료 — 확인된 계정이 풀렸다
+  expect(librarySnapshot!.authKey).not.toBe(opened);
+});
+
+it("App: 번호를 처음 안 때(기억 없음)는 열쇠가 바뀌어 다시 받으므로, 첫 목록이 실패했어도 따로 더 받지 않는다", async () => {
+  const me = { email: "me@example.invalid", creator_uid: "user_1" };
+  const local = { authConfig: { auth_enabled: false }, sharedSrv: { has_token: true, url: "http://127.0.0.1:9", email: me.email }, hubAccount: { email: me.email }, account: null };
+  startHub = local;
+  localStorage.removeItem("mvhub.confirmedUid");
+  await mountApp("my");
+  const opened = librarySnapshot!.authKey;
+  act(() => setLoadError("offline"));
+  act(() => patchHub({ ...local, hubAccount: me, account: me }));
+  expect(librarySnapshot!.authKey).not.toBe(opened);
+  expect(reloadLibrary).not.toHaveBeenCalled();
 });
 
 it("App: 인증 확인 중으로 한 번 그린 뒤 확인이 끝나도 예외 없이 화면이 뜬다 — 조기 반환 뒤에는 훅이 없다", async () => {

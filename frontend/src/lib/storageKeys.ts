@@ -1,6 +1,7 @@
 export const STORAGE_KEYS = {
   mcpScreen: "mvhub.externalScreen",
   activeAccount: "ch.activeAccount",
+  confirmedUid: "mvhub.confirmedUid", // 지난번에 확인한 [계정·서버, 번호] — 본창의 계정 열쇠를 미리 채우는 데만 쓴다(useLibraryAuthKey)
   authToken: "ch.auth.token",
   assetsDir: "ch.assets.dir",
   assetsDisabled: "ch.assets.disabled",

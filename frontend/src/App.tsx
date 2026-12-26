@@ -8,6 +8,7 @@ import { CanvasWriterStatus } from "./components/CanvasWriterStatus";
 import { CanvasRestoreNotice } from "./components/scene/CanvasRestoreNotice";
 import { useSceneWriter } from "./lib/sceneWriter";
 import { watchKtAttempts } from "./lib/ktApi";
+import { useLibraryAuthKey } from "./lib/accountIdentity";
 import { getAccountNamespace } from "./lib/accountScope";
 import { captureSubmissionScope, configureOperationContext, watchOperationContext } from "./app/operationContext";
 import { prepareCreateSubmission, prepareRegenerateSubmission, runSubmission } from "./features/generation/api";
@@ -596,7 +597,7 @@ export default function App() {
   const { clearSelect, selected, selectedRef, setSelected, toggleSelect } = useGenerationSelection({
     resetKey: selectionResetKey,
   });
-  const libraryAuthKey = JSON.stringify([hubAccount?.email, account?.email, account?.creator_uid, sharedSrv?.url]);
+  const libraryAuthKey = useLibraryAuthKey(hubAccount, account, sharedSrv?.url);
   useEffect(() => {
     if (authConfig && (!authConfig.auth_enabled || account)) return watchKtAttempts();
   }, [libraryAuthKey, authConfig?.auth_enabled, account?.email]);
@@ -746,6 +747,18 @@ export default function App() {
     composeListEnabled: folderPeek, // 창이 열려 있을 때만 compose 탭에서 목록 조회·추가 로드
     owner: readOwner,
   });
+  // 앱을 연 뒤 첫 목록이 실패했으면 계정이 확인된 뒤 한 번만 다시 받는다 — 전에는 계정 확인이 목록을 늘 다시 받게 해 가려졌다.
+  //  확인되면서 열쇠도 바뀌었으면(번호를 처음 안 때) 그 변화가 이미 다시 받는다 — 여기서 또 받으면 서로의 응답을 버린다.
+  const opening = useRef({ key: libraryAuthKey, settled: false });
+  useEffect(() => {
+    const moved = opening.current.key !== libraryAuthKey;
+    opening.current.key = libraryAuthKey;
+    if (!account?.email || opening.current.settled) return;
+    if (moved) { opening.current.settled = true; return; }
+    if (!loadError || listRevision) return;
+    opening.current.settled = true;
+    void reload(true);
+  }, [loadError, listRevision, account?.email, libraryAuthKey, reload]);
   // ── 폴더 묶음 보기(공유 & 리뷰 탭, Jay 2026-10-08) ──
   //  폴더를 고르면 그 바로 아래 폴더(컷)마다 카드 한 장으로 보인다. 컷 카드 두 번 클릭 = 모아보기, 우클릭 = 그 폴더의 창(Jay 2026-10-13 낮 —
   //  아침의 ② '두 번 클릭 = 들어가기' 를 뒤집음), 에피소드 카드 두 번 클릭 = 들어가기. 창 안·들어간 낱장 목록의 카드 위 [대표] 로 그 폴더의
