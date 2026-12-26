@@ -735,7 +735,9 @@ def test_h5_new_screen_old_member_table_via_central_proxy(monkeypatch):
         return response
 
     monkeypatch.setattr(_proxy, "proxying", lambda: True)
-    monkeypatch.setattr(_proxy, "_connection_pair", lambda: ("http://fixture.invalid", None))
+    monkeypatch.setattr(_proxy, "is_worker_hub", lambda: True)
+    for reader in ("_connection_pair", "_stored_connection"):  # 쓰기는 저장된 연결을 먼저 읽고 같은지 견준다
+        monkeypatch.setattr(_proxy, reader, lambda: ("http://fixture.invalid", "fake"))
     monkeypatch.setattr(_proxy, "_open", upstream)
     app = FastAPI()
     app.middleware("http")(_proxy.data_proxy_middleware)

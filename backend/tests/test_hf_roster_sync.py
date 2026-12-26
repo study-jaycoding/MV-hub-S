@@ -444,6 +444,7 @@ def test_worker_post_anonymous_rejected_logged_in_relay_only(monkeypatch):
         monkeypatch.setattr(module, "AUTH_ENABLED", False)
     monkeypatch.setenv("CONTENT_HUB_NO_PROXY", "0")
     monkeypatch.setattr(_proxy, "token", lambda: None)
+    monkeypatch.setattr(_proxy, "_stored_connection", lambda: (_proxy.base_url(), _proxy.token()))
     calls = []
 
     async def forward(request):
