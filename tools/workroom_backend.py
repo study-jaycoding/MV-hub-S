@@ -120,8 +120,8 @@ class Guard:
         return sqlite3.SQLITE_OK
 
 
-def install_guard(runtime: Path, port: int) -> Guard:
-    guard = Guard(runtime, port)
+def install_guard(runtime: Path, port: int, guard: Guard | None = None) -> Guard:
+    guard = guard or Guard(runtime, port)
     sys.dont_write_bytecode = True
     original_connect = sqlite3.connect
     def connect(*args, **kwargs):
