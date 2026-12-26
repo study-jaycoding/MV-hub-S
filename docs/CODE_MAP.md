@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-25
+updated: 2026-12-27
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -1703,6 +1703,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `tools/browser_measure/walk.py` | 실측 단계 러너(동작→상태 조사→이벤트 회수, 단계별 JSON) + 로그인·선택자 도우미. 판정은 `ok`/`stale`(대상 없음 = 시나리오가 낡음)/`failed`(제품 확인). **기본 모드의 결과에는 자유 문장을 남기지 않는다**(수치·클래스·이벤트 종류와 **라우트 틀**·고정 어휘 `reason`만 — 실제 경로의 동적 조각에는 이름이 실리므로 `docs/inventory/endpoints.md` 의 틀로 바꾸고 틀에 없으면 `/api/{…}` 로 줄인다. 원문은 verbose, 이메일은 `%40` 꼴까지 가림). 생성 요청 수(`gen_requests`)는 가리기 전 원문에서 센다. → `cdp.py`, `docs/inventory/endpoints.md` |
 | `tools/server_console/account_rows.py` | 관리 창 '계정 정리'의 글자(표 칸·판정·확인 창) — 화면과 떼어 시험한다. 호출은 `server_api.py` 의 `read_cleanup`·`delete_cleanup`·`block_account`, 판정은 서버가 한다 |
 | `tools/server_console/comfy_key.py` | 관리 창 'Comfy 키'의 글자(상태·확인 창 — 키 조각 없음). 호출은 `server_api.py` 의 `read_comfy_key`·`put_comfy_key`·`delete_comfy_key`(404 = 옛 서버 안내, 409 = 서버 사유) |
+| `tools/browser_measure/regress.py` | **화면 회귀 시험** — 사용자가 겪은 결함 일곱 시나리오(여는 순간 깜빡임·좁은 창에서 가려진 필터·누른 채 Esc·메뉴 뒤 Delete·확인 창 뒤 Ctrl+Z·보내는 중 닫기·답을 못 받은 생성). 한 명령으로 띄우고 치운다. 통과/결함/낡음, 종료 코드 0·1·2. `--code` 로 옛 판을 돌려 결함이 재현되는지 본다. 쓰는 법은 [TESTING](TESTING.md) → `regress_env.py`, `cdp.py`; 시험 `backend/tests/test_browser_regress.py` |
+| `tools/browser_measure/regress_env.py` | 그 격리 환경 — 빈 자료의 팀 서버 S 와 로그인한 허브 H. 사용자 DB 를 복사하지 않고, 앱을 불러오기 전에 `tools/workroom_backend.py` 의 `install_guard` 로 자식 실행·폴더 밖 쓰기·H·S 밖 연결을 막고 매번 확인한다. 이름을 적은 목록(`EXPECTED`) 밖의 차단은 실패 → `smoke_env.py`, `load_test_100.py` |
 | `tools/browser_measure/smoke.py` | 핵심 화면 41단계 시나리오(보기·검색·카드 단축키·미리보기·다중 선택·탭·도크·**처음 연 창의 Esc 1회**·분리 창). 종료 코드 0 통과 · 1 제품 확인 필요(실패·`/api/gen-requests` 요청 발생) · 2 시나리오만 낡음. `--shots`·`--verbose` 는 선택. 유료·외부 실행 단추는 누르지 않는다. → `walk.py` |
 | `tools/browser_measure/asset_graph_measure.py` | 어셋 그래프의 열기·썸네일 준비·줌·이동·끌기·놓기·미끄러짐 실측. 격리 허브·헤드리스 실제 GPU·CDP 입력으로 B8 표식과 시간을 읽는다. 도구와 기준 변경은 [GPU 계약](status/어셋그래프_한계없이GPU_2026-12-14.md)의 재합의 대상 |
 | `tools/browser_measure/corner_scan.py` | 겹친 층의 **모서리 반경 어긋남** 찾기(2026-11-06) — 그림·영상 모서리와 같은 자리에 모서리가 있는 색 있는 층의 실제 반경(자기 반경·같은 모서리를 자르는 조상 틀)을 비교해 그늘이 빠진 초승달·삐진 색을 잡는다. 워크스페이스·크게 보기(+Ctrl)·정보 창·코멘트 그림 창·공유 탭·캔버스·어셋 창을 돌고, 그림 없는 화면은 '미검사'로 따로 적는다. 종료 코드 0 없음 · 1 있음 · 3 격리 서버 아님. 격리 서버·작업 폴더에만 쓴다(카드 두 장 공유·씬 불러오기·시험 어셋 폴더) → `cdp.py`, `walk.py` |

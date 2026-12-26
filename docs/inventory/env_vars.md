@@ -11,7 +11,7 @@
 - **설정하는 곳** = 코드가 읽는 이름을 `.bat`/`.ps1` 이 `set X=`·`$env:X =` 로 주는 자리와 파이썬의 `os.environ["X"] = …`.
 - 스캔 범위는 `backend/app`·`backend/*.py`(서버 기동기 `serve.py` 등)·루트 `*.py`(`agent_push.py` 등)·`tools`·`release`·`deploy`·`frontend/src` 다. **시험 폴더(`backend/tests`·`frontend/tests`)는 보지 않는다** — 시험 전용 변수는 여기 없다.
 
-제품 환경변수 182개.
+제품 환경변수 183개.
 
 | 이름 | 기본값 | 직접 읽는 파일 | 설정하는 곳 |
 | --- | --- | --- | --- |
@@ -38,7 +38,7 @@
 | `CONTENT_HUB_ASSET_REGISTRY_MIBPS` | `"8,5"` | `backend/app/config.py` | — |
 | `CONTENT_HUB_ASSET_TREE_CACHE_TTL` | `"30"` | `backend/app/services/asset_tree.py` | — |
 | `CONTENT_HUB_ASSET_UPLOAD_TOTAL_MAX_BYTES` | `1024 * MIB` | `backend/app/services/upload_limits.py` | — |
-| `CONTENT_HUB_AUTH` | `"0"` `'0'` | `backend/app/config.py` `backend/serve.py` `run_agent_session.py` | `MV_agent.bat` `MV_server.bat` `test_dev.bat` `test_dev_server.bat` `test_push-db.bat` |
+| `CONTENT_HUB_AUTH` | `"0"` `'0'` | `backend/app/config.py` `backend/serve.py` `run_agent_session.py` `tools/browser_measure/regress_env.py` | `MV_agent.bat` `MV_server.bat` `test_dev.bat` `test_dev_server.bat` `test_push-db.bat` |
 | `CONTENT_HUB_AUTH_SECRET` | — | `backend/app/routers/db_transfer.py` `backend/app/services/auth.py` `backend/app/services/backup.py` | — |
 | `CONTENT_HUB_BACKUP_CHANGE_DEBOUNCE` | `"300"` | `backend/app/services/backup.py` | — |
 | `CONTENT_HUB_BACKUP_DIR` | `""` `DATA_DIR / "backups"` | `backend/app/services/backup.py` `tools/backup_replicate.py` `tools/server_console/backup.py` | — |
@@ -191,6 +191,7 @@
 | `PM_TEST_SNAPSHOT_TOKEN` | — | `tools/refresh_pm_test_data.py` | — |
 | `PORT` | — | `tools/server_console/install.py` | `MV_agent.bat` `MV_server.bat` `MV_watchdog.bat` `register_autostart.bat` `restart_server_task.bat` `test_dev.bat` `test_dev_server.bat` `test_push-db.bat` |
 | `PROCESSOR_ARCHITECTURE` | — | `tools/server_console/install.py` | — |
+| `REGRESS_PASSWORD` | `(표시 안 함)` | `tools/browser_measure/regress_env.py` | — |
 | `RESOLVE_SCRIPT_API` | `""` | `backend/app/services/resolve_bridge.py` | — |
 | `RESOLVE_SCRIPT_LIB` | `""` | `backend/app/services/resolve_bridge.py` | `backend/app/services/resolve_bridge.py` |
 | `TCLLIBPATH` | `None` | `tools/server_console/main.py` | `MV_console.bat` |
@@ -226,6 +227,6 @@
 | `PATH` | `backend/app/services/agent_chat_process.py` |
 | `PROGRAMDATA` | `backend/app/services/resolve_bridge.py` `backend/app/services/resolve_script_installer.py` `tools/server_console/install.py` `tools/server_tls.py` |
 | `PROGRAMFILES` | `backend/app/services/resolve_bridge.py` `backend/app/services/resolve_diagnostics.py` |
-| `TEMP` | `tools/mcp_adapter/server.py` `tools/server_console/install.py` |
+| `TEMP` | `tools/browser_measure/regress_env.py` `tools/mcp_adapter/server.py` `tools/server_console/install.py` |
 | `USERNAME` | `tools/server_console/install.py` `tools/server_console/jobs.py` |
 | `USERPROFILE` | `backend/app/services/agent_chat_install.py` `backend/app/services/agent_chat_process.py` `run_agent_session.py` `tools/server_console/install.py` |
