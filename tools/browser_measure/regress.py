@@ -221,6 +221,12 @@ async def draw_window(pg: Page, rig: Rig, gen: str) -> None:
     await asyncio.sleep(0.5)
 
 
+def note(text: str, label: str) -> str:
+    """그 글이고 그 단추(수정·삭제)가 있는 코멘트 줄 — 단추는 줄을 눌러야 보인다."""
+    return (f"[...document.querySelectorAll('.cm-side .cmt-item')].find(e => e.querySelector('.cmt-text')?.textContent.trim() === {json.dumps(text)}"
+            f" && [...e.querySelectorAll('.cmt-acts button')].some(b => b.textContent.trim() === {json.dumps(label)}))")
+
+
 async def confirm_undo(pg: Page, rig: Rig) -> str:
     gen, text = COMMENTED
     await draw_window(pg, rig, gen)
@@ -235,7 +241,7 @@ async def confirm_undo(pg: Page, rig: Rig) -> str:
     await mouse(pg, "mouseReleased", x + 80, y + 32)
     await asyncio.sleep(0.4)
     drawn = need(await pg.eval(ink), "획이 그려지지 않음")
-    await press(pg, f"[...document.querySelectorAll('.cm-side .cmt-text')].find(e => e.innerText.trim() === {json.dumps(text)})", "지난 코멘트")
+    await press(pg, f"({note(text, '삭제')})?.querySelector('.cmt-text')", "지난 코멘트")
     await press(pg, "[...document.querySelectorAll('.cm-side .cmt-acts button')].find(b => b.innerText.trim() === '삭제' && b.getBoundingClientRect().width)", "코멘트 삭제")
     await ready(pg, "document.querySelector('[role=alertdialog]')", "삭제 확인 창이 안 뜸", 5)
     await pg.key("z", "KeyZ", modifiers=2, vk=90)
@@ -265,7 +271,23 @@ async def comment_close(pg: Page, rig: Rig) -> str:
     await draw_window(pg, rig, gen)
     count = await pg.eval(f"[...document.querySelectorAll('.cm-side .cmt-text')].filter(e => e.innerText.trim() === {json.dumps(text)}).length")
     must(count == 1, f"다시 열었더니 그 글이 {count}개")
-    return "다시 열어 그 글 1개"
+    for label in ("수정", "삭제"):
+        must(await pg.eval(f"!!({note(text, label)})"), f"내가 쓴 글에 [{label}]이 없음")
+    fixed = text + " 고침"
+    texts = "[...document.querySelectorAll('.cm-side .cmt-text')].map(e => e.textContent.trim())"
+    await press(pg, f"({note(text, '수정')}).querySelector('.cmt-text')", "쓴 글")
+    await press(pg, f"[...({note(text, '수정')}).querySelectorAll('.cmt-acts button')].find(b => b.textContent.trim() === '수정')", "쓴 글의 수정")
+    await press(pg, "document.querySelector('.cm-side .cmt-mini input[name=e]')", "수정 칸")
+    await pg.key("End", "End", vk=35)
+    await pg.type(" 고침")
+    await pg.key("Enter", "Enter", text="\r", vk=13)
+    must(await pg.wait(f"{texts}.includes({json.dumps(fixed)})", 5), "수정한 글이 보이지 않음")
+    await press(pg, f"[...({note(fixed, '삭제')}).querySelectorAll('.cmt-acts button')].find(b => b.textContent.trim() === '삭제')", "쓴 글의 삭제")
+    await press(pg, "[...document.querySelectorAll('[role=alertdialog] button')].find(b => b.innerText.trim() !== '취소')", "삭제 확인")
+    must(await pg.wait(f"!{texts}.some(t => t.startsWith({json.dumps(text)}))", 5), "삭제를 눌렀는데 글이 남음")
+    await draw_window(pg, rig, gen)
+    must(not await pg.eval(f"{texts}.some(t => t.startsWith({json.dumps(text)}))"), "지운 글이 다시 열자 나옴")
+    return "다시 열어 그 글 1개, 고치고 지워짐"
 
 
 async def gen_lost(pg: Page, rig: Rig) -> str:

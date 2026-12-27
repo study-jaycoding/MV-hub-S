@@ -121,7 +121,9 @@ def seed(server: bool, password: str) -> None:
                          " VALUES(?,'me',?,?,'nano_banana_3','{}','done',?,'local','personal')", (f"regress-{i:02d}", UID, f"회귀 카드 {i}", 1000.0 + i))
             url = f"/media/re/re{i:030x}.png"
             conn.execute("INSERT INTO asset(id, generation_id, type, file_path, thumbnail_path) VALUES(?,?,'image',?,?)", (f"asset-{i:02d}", f"regress-{i:02d}", url, url))
-        conn.execute("INSERT INTO generation_comment(id, gen_id, author, text) VALUES('comment-1',?,?,?)", (COMMENTED[0], UID, COMMENTED[1]))
+        # 허브가 저장하는 작성자는 'me' 다. 번호로만 내 글을 알아보던 옛 판도 돌릴 수 있게 번호로 된 글을 함께 둔다
+        for i, author in enumerate((UID, "me")):
+            conn.execute("INSERT INTO generation_comment(id, gen_id, author, text) VALUES(?,?,?,?)", (f"comment-{i}", COMMENTED[0], author, COMMENTED[1]))
     db.flush_pool()
 
 

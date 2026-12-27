@@ -698,12 +698,14 @@ def collect_skipped_deleted() -> Iterator[list[str]]:
 
 
 def _merge_comments(
-    conn: sqlite3.Connection, gen_id: str, comments: Iterable[dict[str, Any]], *, changes=None
+    conn: sqlite3.Connection, gen_id: str, comments: Iterable[dict[str, Any]], *, changes=None,
+    me_uid: Optional[str] = None,
 ) -> list[str]:
     """코멘트 id 로 dedup append(작성자 표기 보존). 같은 id 는 무시(중복 방지).
     작성자 이름이 함께 오면 worker 행을 보장해 목록 join 에서 이름이 뜨게 한다.
     삭제 기록이 우선(C2) — 사람이 지운 코멘트와 그 답글은 되살리지 않고 건너뛴 id 를 돌려준다.
-    그림은 같은 생성물·작성자·공개 코멘트에만 붙는다(어긋나면 CommentMergeError → 그 항목만 막힘)."""
+    그림은 같은 생성물·작성자·공개 코멘트에만 붙는다(어긋나면 CommentMergeError → 그 항목만 막힘).
+    me_uid(인증된 발행자가 자기 생성물을 올릴 때만): 로컬 허브가 'me' 로 저장한 글을 그 사람의 글로 저장한다."""
     comments = [c for c in comments if isinstance(c, dict)]
     if not comments:
         return []
@@ -721,6 +723,11 @@ def _merge_comments(
             continue
         author = c.get("author") or DEFAULT_WORKER_ID
         aname = c.get("author_name")
+        if me_uid and author == DEFAULT_WORKER_ID:
+            aname = None  # 허브의 'me' 이름("나")으로 발행자 이름을 덮지 않는다
+            # 이미 'me' 로 남은 글은 그대로 둔다 — id 는 목록에 보여 누구 글인지 증명하지 못한다
+            if not conn.execute("SELECT 1 FROM generation_comment WHERE id=? AND author=?", (cid, author)).fetchone():
+                author = me_uid
         if aname:
             identity.ensure_worker(conn, author, aname, "team")
         before = conn.total_changes  # worker 이름 보강은 코멘트 변경이 아니다
@@ -902,7 +909,8 @@ def _import_bundle_item(conn,
         tags._set_auto_tags(conn, gid, item.get("auto_tags") or [])
         try:
             item_changes: set[str] = set()
-            skipped = _merge_comments(conn, gid, item.get("comments") or [], changes=item_changes)
+            skipped = _merge_comments(conn, gid, item.get("comments") or [], changes=item_changes,
+                                      me_uid=shared_by if author_uids is not None and is_owner else None)
         except (comment_drawings.CommentMergeError, StrokeError):
             conn.execute("ROLLBACK TO share_bundle_item")
             conn.execute("RELEASE share_bundle_item")  # 그림을 붙일 수 없는 항목은 통째로 되돌린다(다른 항목은 계속)

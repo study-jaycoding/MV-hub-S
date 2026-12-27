@@ -578,6 +578,7 @@ export interface AssetComment {
   parent_id: string | null; // 답글이면 부모 id
   unread?: boolean; // 생성본 코멘트 전용 — 내가 아직 확인 안 한 새 코멘트(NEW 표시·클릭해 확인)
   private?: boolean; // 비공개 — 내 로컬 DB 에만 있고 팀에게 안 보임(글씨색 구분)
+  mine?: boolean; // 내가 쓴 글 — 저장한 쪽의 판정(옛 서버는 칸이 없다)
   drawings?: CommentDrawingMeta[]; // 붙은 그림의 메타만(그림이 없으면 칸이 없다) — 생성물·어셋 코멘트 공통
 }
 
