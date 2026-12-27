@@ -84,7 +84,7 @@ pytest 실행은 운영 DB·실제 `backend/data`·운영 공유 서버를 쓰�
 
 전체를 빨리 볼 때는 파일 묶음을 나눠 동시에 돌린다(26~30분, 한 줄 실행은 80~100분). 수집한 이름과 끝난 이름이 하나씩 짝이 맞아야 통과이고, 실패를 다시 돌리지 않는다.
 건너뜀은 도구의 `MAY_SKIP` 에 적은 시험과 까닭만 통과한다. 새로 건너뛰는 시험을 만들면 거기에 적는다.
-정식 배포 게이트를 대신하지 않는다.
+정식 배포 게이트의 백엔드 단계도 이 도구를 부른다. 이것만 따로 돌린 결과가 게이트를 대신하지는 않는다.
 
 ```powershell
 & '.\.venv\Scripts\python.exe' tools\run_backend_tests.py --report C:\Temp\split.json   # 저장소 루트에서. 있는 파일은 덮어쓰지 않는다
@@ -121,6 +121,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\predeploy_gate.ps1
 `-LoadServerPriority`, `-LoadMaxRssMb`를 명시하고 결과 JSON에 남은 값을 함께 보고한다.
 `-SkipLoad`, `-SkipBackupDrill`, `-AllowDirty` 결과는 빠른 개발 확인용이며 최종 배포 승인 근거로
 사용하지 않는다.
+
+백엔드 시험은 `tools\run_backend_tests.py` 로 나눠 돌린다(2026-12-27 Jay 승인). 게이트는 종료 코드와 함께 이번 실행이 남긴 보고서
+(`backend-<실행 번호>.json`)를 확인하고, 덜 된 보고서면 실패로 끝낸다. 나눠 돌리면 캐시처럼 속이 바뀌는 값과 남은 스레드가 뒤 시험에 주는 영향은 보이지 않는다.
+그래서 다음 때는 **`-BackendSingleProcess` 를 붙여** 예전처럼 한 프로세스로도 이어서 돌린다(약 80분이 더 든다).
+
+- 시험 도구·`conftest.py`·pytest 설정, Python 이나 시험 플러그인을 바꿨을 때
+- DB 나 동시 작업 쪽(스레드·연결·잠금), 모듈 전역·캐시·초기화 순서, 여러 시험이 함께 쓰는 fixture 를 바꿨을 때
+- 두 방식의 결과가 다르거나 까닭 모를 흔들림이 있을 때, 다른 PC 에서 처음 돌릴 때
+- 그 밖에도 처음에는 배포 세 번에 한 번. 배포 기록에 한 줄 실행을 한 후보를 적어 센다
+
+둘 다 돌렸으면 화면의 통과·건너뜀 수를 보고서의 개수와 견준다(게이트는 두 개수를 견주지 않는다). 한 줄 실행을 했는지는 결과 JSON 의 `backend.single_process` 에
+`passed`·`skipped` 로 남는다. 빈 값(`null`)이면 통과하지 못한 것이니 `steps` 에서 어느 단계가 실패했는지 본다.
 
 고정 릴리스 폴더(`MV-hub-S-release`)에는 `backend/data` 가 없어 백업·복원 드릴이 기본값(현재 DB)으로는
 `FileNotFoundError` 로 멈춘다. 실제 `content_hub.db` 를 읽기 전용으로 복사해 `-BackupSource <복사본 경로>` 로 준다
