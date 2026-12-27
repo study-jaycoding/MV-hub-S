@@ -17,6 +17,12 @@ launcher = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(launcher)
 
 
+@pytest.fixture(autouse=True)
+def restore_import_path(monkeypatch):
+    """launcher.run 은 받은 저장소 폴더(여기서는 임시 폴더)를 sys.path 에 더한다."""
+    monkeypatch.setattr(sys, "path", [*sys.path])
+
+
 def test_configuration_paths_and_explicit_port_override(tmp_path):
     (tmp_path / ".mvhub-workroom.json").write_text(json.dumps({
         "runtime": "../작업실 데이터", "backend_port": 8050, "frontend_port": 5250,

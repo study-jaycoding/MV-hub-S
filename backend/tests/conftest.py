@@ -17,6 +17,9 @@ import shutil
 import sys
 import tempfile
 import time
+from collections import Counter
+from unittest.mock import NonCallableMock
+
 import pytest
 
 
@@ -120,6 +123,8 @@ atexit.register(_remove_data_root)
 
 # 실제 레이아웃처럼 db/ 를 미리 둔다 — 기본 DB 를 바로 여는 시험(test_generation_media_cache)이 폴더 부재로 깨지지 않게.
 os.makedirs(os.path.join(os.environ["CONTENT_HUB_DATA"], "db"), exist_ok=True)
+# media/ 도 미리 둔다 — 없으면 app.main 이 옛 backend/media(사용자 결과물)를 이 임시 폴더로 옮기고, 끝날 때 함께 지워진다(config.migrate_storage_layout).
+os.makedirs(os.path.join(os.environ["CONTENT_HUB_DATA"], "media"), exist_ok=True)
 
 # TemporaryDirectory 정리에 짧은 재시도를 더한다.
 #
@@ -144,3 +149,85 @@ def _cleanup_with_retry(self):
 
 
 tempfile.TemporaryDirectory.cleanup = _cleanup_with_retry
+
+# 뒷정리 검사 — 시험 파일 하나가 끝났을 때(모듈·클래스 fixture 까지 정리된 뒤) 공통 상태가 시작할 때와 같은지 본다.
+#
+# 앞 시험이 남긴 값은 뒤 시험을 엉뚱한 자리에서 깨뜨리거나, 거꾸로 우연히 통과하게 만든다. 나눠 돌리면(tools/run_backend_tests.py)
+# 그런 영향이 보이지 않으므로 남긴 파일을 그 자리에서 실패시킨다. 파일 단위라 모듈·클래스 fixture 가 일부러 유지하는 값은 걸리지 않는다.
+# 세션 범위 fixture 가 유지하는 값은 일부러 잡는다 — 다음 파일들이 정말로 그 값을 받는다(지금 그런 fixture 는 없다).
+# 못 보는 것: unittest.mock 이 아닌 대역(직접 대입한 lambda 등), app 모듈의 상수·캐시 값, sys.path 에 저장소 안 폴더가 더해진 것
+# (도구를 처음 불러올 때 스스로 더한다).
+#
+# app.main 을 미리 불러온다(+1.3초): 시험이 설정을 잠깐 바꾼 채 처음 불러오면 그 값이 모듈에 굳는다. 전체를 한 줄로 돌릴 때는 수집이 먼저
+# 불러와 드러나지 않지만, 파일 몇 개만 돌리면 test_mcp_reference_import(로그인 켬) 뒤의 test_ws_ghost_collection 이 실패했다(2026-12-27).
+# 위의 환경 격리보다 먼저 부르면 실제 자료 폴더를 쓴다 — 자리를 옮기지 않는다.
+import app.main  # noqa: E402,F401
+
+_REPO = os.path.normcase(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+_MISSING = object()
+_watch = {"file": None, "start": None, "seen": {}, "imports": {}}
+
+
+def _shared_state():
+    now = {f"환경 변수 {k}": v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"}
+    now["현재 폴더"] = os.getcwd()
+    for name, module in list(sys.modules.items()):
+        if name == "app" or name.startswith("app."):
+            real = getattr(getattr(module, "__spec__", None), "name", None) == name  # 손으로 심은 것은 없거나 이름이 다르다
+            now[f"{'모듈' if real else '가짜 모듈'} {name}"] = module
+            now.update((f"남은 대역 {name}.{k}", v) for k, v in list(getattr(module, "__dict__", {}).items()) if isinstance(v, NonCallableMock))
+    return now, list(sys.path)
+
+
+def _leftovers(start, end):
+    """달라진 것의 이름만 — 환경 변수의 값은 적지 않는다."""
+    (before, path), (after, path_now) = start, end
+    left = []
+    for key in before.keys() | after.keys():
+        old, new = before.get(key, _MISSING), after.get(key, _MISSING)
+        if old is not new and (old != new) and (old is not _MISSING or not key.startswith("모듈 ")):  # 처음 불러온 모듈은 누수가 아니다
+            left.append(key)
+    rest, added = iter(path_now), Counter(path_now) - Counter(path)
+    outside = [p for p in added if not (os.path.normcase(os.path.abspath(p)) + os.sep).startswith(_REPO + os.sep)]
+    if outside or not all(p in rest for p in path):
+        left.append(f"sys.path {outside or '(있던 것이 빠지거나 순서가 바뀜)'}")
+    return sorted(left)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    """시험 파일을 불러오는 순간 맨 위 줄이 바꾼 것 — pytest 는 모든 파일을 먼저 불러오므로 시험이 시작될 때는 이미 섞여 있다."""
+    if not isinstance(collector, pytest.Module):
+        return (yield)
+    start = _shared_state()
+    report = yield
+    _watch["imports"][collector.path] = _leftovers(start, _shared_state())
+    return report
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_setup(item):
+    if _watch["file"] != item.path:
+        _watch.update(file=item.path, start=_shared_state(), seen={})
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item, nextitem):
+    result = yield
+    left = _leftovers(_watch["start"], _shared_state())
+    _watch["seen"] = {key: _watch["seen"].get(key, item.name) for key in left}
+    if nextitem is None or nextitem.path != item.path:
+        lines = [f"{key} — {first} 뒤부터" for key, first in _watch["seen"].items()]
+        lines += [f"{key} — 파일을 불러올 때" for key in _watch["imports"].pop(item.path, ())]
+        if lines:
+            pytest.fail("이 시험 파일이 공통 상태를 되돌리지 않고 끝났다(뒤 시험에 영향을 준다):\n  " + "\n  ".join(lines), pytrace=False)
+    return result
+
+
+def pytest_sessionfinish(session):
+    """시험이 하나도 돌지 않은 파일이 불러올 때 바꾼 것 — 위에서 말할 자리가 없었던 것만 남아 있다."""
+    for path, left in _watch["imports"].items():
+        if left:
+            print(f"\n{path.name}: 시험 파일을 불러올 때 공통 상태를 바꿨다 — {', '.join(left)}", file=sys.stderr)
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED

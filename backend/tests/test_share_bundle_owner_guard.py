@@ -194,6 +194,67 @@ def test_missing_or_legacy_me_author_counts_as_publisher(server):
     assert [r["creator_uid"] for r in rows_for("job-N1") + rows_for("job-N2")] == ["user_B", "user_B"]
 
 
+def comments_of(anchor):
+    with db.get_connection() as conn:
+        return {r["id"]: r["author"] for r in conn.execute(
+            "SELECT c.id, c.author FROM generation_comment c JOIN generation g ON g.id=c.gen_id WHERE g.id=? OR g.job_id=?",
+            (anchor, anchor))}
+
+
+def note(cid, author="me", **extra):
+    return {"id": cid, "author": author, "author_name": "나", "text": "공유 전에 쓴 글", **extra}
+
+
+def publish_v2(email, *items):
+    request = SimpleNamespace(state=SimpleNamespace(account=repo.get_account(email)))
+    return publish.receive_published_bundle_v2(PublishBundleIn(bundle={"generations": list(items)}), request)
+
+
+def drawn(cid, idx=0):
+    return note(cid, drawings=[{
+        "id": f"00000000-0000-4000-8000-00000000000{idx}", "idx": idx, "kind": "image", "width": 1920, "height": 1080, "time_sec": None,
+        "strokes": {"v": 1, "items": [{"kind": "pen", "erase": False, "color": "#ef4444", "size": 6,
+                                       "points": [{"x": 10, "y": 10}, {"x": 40, "y": 30}]}]},
+        "thumb_b64": None}])
+
+
+def test_comments_written_before_sharing_belong_to_the_publisher(server):
+    mine = {**item("job-C", URL_A, "user_A", status="done"),
+            "comments": [drawn("c1"), note("c2", None), note("c3", "user_B")]}
+    for _ in range(2):  # 다시 공유해도 같고, 그림도 막히지 않는다
+        assert publish_v2("a@test", mine)["blocked"] == 0
+        assert comments_of("job-C") == {"c1": "user_A", "c2": "user_A", "c3": "user_B"}
+    gid = rows_for("job-C")[0]["id"]
+    listed = {c["id"]: c for c in repo.list_generation_comments(gid, "user_A")}
+    assert listed["c1"]["mine"] and not listed["c1"]["unread"] and listed["c1"]["author_name"] == "A"  # "나" 가 아니다
+    assert not listed["c3"]["mine"]
+    assert repo.edit_generation_comment("c1", "user_A", "고침")
+    # 계정에 아직 번호가 없으면 acct: 별칭의 글이 된다(생성물 작성자와 같다)
+    publish_as("c@test", {**item("job-D", URL_B, status="done"), "comments": [note("d1")]})
+    assert comments_of("job-D") == {"d1": "acct:c@test"}
+
+
+def test_a_comment_already_stored_as_me_never_changes_hands(server):
+    # B 가 A 의 사본을 자기 메모와 함께 먼저 올린다 — 받은 사본의 'me' 는 그대로 둔다
+    copy = {**item("job-C", URL_A, "user_A", status="done"), "comments": [drawn("c1")]}
+    assert publish_v2("b@test", copy)["blocked"] == 0
+    assert comments_of("job-C") == {"c1": "me"}
+    # 목록에서 본 그 번호를 생성물 주인 A 가 실어 보내도 A 의 글이 되지 않고, 그림 때문에 막히지도 않는다
+    assert publish_v2("a@test", copy)["blocked"] == 0
+    assert comments_of("job-C") == {"c1": "me"}
+    # 이미 다른 사람 글로 저장된 번호에 'me' 로 그림을 붙이려 하면 막힌다
+    publish_v2("a@test", {**item("job-E", URL_B, "user_A", status="done"), "comments": [note("e1", "user_B")]})
+    assert publish_v2("a@test", {**item("job-E", URL_B, "user_A", status="done"), "comments": [drawn("e1", 1)]})["blocked_ids"] == ["job-E"]
+    assert comments_of("job-E") == {"e1": "user_B"}
+
+
+def test_unauthenticated_import_keeps_me_comments(server):
+    repo.import_bundle_payload(
+        {"provider": {"uid": "user_B", "name": "B"},
+         "generations": [{**item("job-F", URL_B, "user_B", status="done"), "comments": [note("f1")]}]}, "me")
+    assert comments_of("job-F") == {"f1": "me"}
+
+
 def test_local_default_worker_import_is_not_restricted(server):
     # 로컬 파일 가져오기(발행자 없음)는 이 제한 밖 — 지금처럼 반영한다.
     original("orig", "job-A", "user_A", URL_A)

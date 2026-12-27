@@ -19,6 +19,7 @@ import pytest
 from fastapi import HTTPException, Request
 
 from app.services import release_update as service
+from app.services import resolve_python_installer  # noqa: F401 — urlopen 을 대역으로 바꾸기 전에 불러온다. 나중에 처음 불리면 대역이 그 모듈에 남는다
 
 
 BAD_CONTENTS = [b'{"private-sentinel":', b"", b"[]", b"null", b'"installing"', b"7", b"\xff"]

@@ -156,6 +156,25 @@ class PrivateCommentTests(unittest.TestCase):
         self.assertEqual([c["text"] for c in mine], ["내 비공개"])
         self.assertTrue(all(c["private"] and not c["unread"] for c in mine))
 
+    # ── ②-b 내 글 표시 — 화면의 [수정]·[삭제]는 이 칸으로 나온다 ──────
+    def test_lists_say_which_comments_can_be_edited_by_the_viewer(self):
+        for author, private in (("me", False), ("me", True), ("u2", False)):
+            repo.add_generation_comment("g1", author, f"{author} {private}", is_private=private)
+            repo.add_asset_comment("p", "a.png", author, f"{author} {private}", is_private=private)
+        for listed, edit in ((repo.list_generation_comments("g1", "me"), repo.edit_generation_comment),
+                             (repo.list_asset_comments("p", "a.png", "me"), repo.edit_asset_comment)):
+            self.assertEqual({c["text"]: c["mine"] for c in listed},
+                             {"me False": True, "me True": True, "u2 False": False})
+            for c in listed:
+                if c["mine"]:
+                    edit(c["id"], "me", "고침")
+                else:
+                    with self.assertRaises(PermissionError):
+                        edit(c["id"], "me", "고침")
+        for private in (repo.list_private_generation_comments("g1", "me"),
+                        repo.list_private_asset_comments("p", "a.png", "me")):
+            self.assertEqual([c["mine"] for c in private], [True])
+
     def test_generation_badge_counts_only_shared_and_my_private(self):
         repo.add_generation_comment("g1", "u1", "내 비공개", is_private=True)
         repo.add_generation_comment("g1", "u2", "남의 비공개", is_private=True)

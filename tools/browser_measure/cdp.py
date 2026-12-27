@@ -37,8 +37,8 @@ def find_browser() -> str:
 
 
 class Page:
-    def __init__(self, port: int, profile: Path, size: tuple[int, int] = (1680, 1000)):
-        self.port, self.profile, self.size = port, profile, size
+    def __init__(self, port: int, profile: Path, size: tuple[int, int] = (1680, 1000), args: tuple[str, ...] = ()):
+        self.port, self.profile, self.size, self.args = port, profile, size, args
         self.proc: subprocess.Popen | None = None
         self.ws = None
         self._id = 0
@@ -59,7 +59,7 @@ class Page:
         self.proc = subprocess.Popen([
             find_browser(), "--headless=new", f"--remote-debugging-port={self.port}", f"--user-data-dir={self.profile}",
             f"--window-size={self.size[0]},{self.size[1]}", "--no-first-run", "--no-default-browser-check",
-            "--disable-extensions", "--remote-allow-origins=*", "--disable-background-networking", "about:blank",
+            "--disable-extensions", "--remote-allow-origins=*", "--disable-background-networking", *self.args, "about:blank",
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             await self._connect(active)
@@ -138,6 +138,8 @@ class Page:
                 self._req[p["requestId"]] = {"url": req["url"], "method": req["method"]}
                 if req["method"] not in ("GET", "HEAD", "OPTIONS"):
                     self.mutations.append(f"{req['method']} {req['url'].split('://', 1)[-1].split('/', 1)[-1][:120]}")
+            elif m == "Network.webSocketCreated":
+                self._req[p["requestId"]] = {"url": p["url"], "method": "WS"}
             elif m == "Network.responseReceived" and p["response"]["status"] >= 400:
                 r = self._req.get(p["requestId"], {})
                 self.network.append({"status": p["response"]["status"], "method": r.get("method"), "url": p["response"]["url"][:200]})

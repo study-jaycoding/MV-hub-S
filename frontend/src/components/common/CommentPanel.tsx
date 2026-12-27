@@ -106,6 +106,7 @@ export interface CommentPanelItem {
   parent_id: string | null;
   unread?: boolean;
   private?: boolean; // 비공개 — 팀 공유 스레드·발행·통계에는 안 보임(글씨색 구분)
+  mine?: boolean;
 }
 
 export function CommentPanel<T extends CommentPanelItem>({
@@ -351,12 +352,16 @@ export function CommentPanel<T extends CommentPanelItem>({
   const submitEdit = (id: string, input: HTMLInputElement) =>
     submitFrom(input, (text) => onEdit(id, text), () => setEditingId(null));
 
+  // 저장한 쪽의 판정이 있으면 그것만 믿는다 — 로컬 허브의 내 글은 작성자가 'me' 라 번호로는 내 글인지 모르고,
+  //  거꾸로 서버에 'me' 로 남은 남의 글은 번호를 모르는 화면(myId 'me')에서 내 글처럼 보인다.
+  const isMine = (c: T) => c.mine ?? c.author === myId;
+
   const renderRow = (c: T, isReply: boolean, replyToName: string | null) => {
-    const mine = c.author === myId;
+    const mine = isMine(c);
     const role = ROLE_TAGS.get(c.author_role ?? "");
     // 깊은 후손까지 본다 — 중간 답글을 지워도 그 아래(남의 답글·내 비공개)가 고아가 되는 건 같다.
     const deepChildren = fullTree.descendantsOf(c.id);
-    const lockedByReply = deepChildren.some((ch) => ch.author !== myId);
+    const lockedByReply = deepChildren.some((ch) => !isMine(ch));
     // 공유 코멘트 아래 내 비공개 답글 — 부모만 서버에서 지워지면 비공개가 로컬 고아로 남는다.
     const lockedByPrivateChild = !c.private && deepChildren.some((ch) => ch.private);
     return (

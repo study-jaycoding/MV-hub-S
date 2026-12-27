@@ -148,6 +148,7 @@ def list_asset_comments(
         _add_author_roles(conn, out, _asset_project_id(conn, project, preserve_name))
         for c in out:
             c["private"] = bool(c.get("private"))
+            c["mine"] = c["author"] == viewer_uid  # 수정·삭제가 보는 판정과 같다(_comment_owner_locked)
         return out
 
 
@@ -169,6 +170,7 @@ def list_private_asset_comments(
         _add_author_roles(conn, out, _asset_project_id(conn, project, preserve_name))
         for c in out:
             c["private"] = True
+            c["mine"] = True
         return out
 
 
@@ -362,6 +364,7 @@ def list_generation_comments(gen_id: str, viewer_uid: str = "") -> list[dict[str
         for c in out:
             c["unread"] = bool(c.get("unread"))
             c["private"] = bool(c.get("private"))
+            c["mine"] = c["author"] == viewer_uid  # 로컬 허브의 내 글은 'me' 라 화면의 계정 번호와 다르다
         return out
 
 
@@ -446,7 +449,7 @@ def list_private_generation_comments(gen_id: str, author: str) -> list[dict[str,
         out = _name_comments(conn, rows)
         _add_author_roles(conn, out, _generation_project_id(conn, gen_id))
         for c in out:
-            c["private"] = True
+            c["private"] = c["mine"] = True
             c["unread"] = False  # 내 글 — 알림 대상 아님
         return out
 
