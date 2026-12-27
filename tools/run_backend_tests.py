@@ -22,7 +22,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 # 짧은 시간 제한이 있거나 프로세스·창을 다루는 시험 — 나머지가 끝난 뒤 한 파일씩 돌린다(2026-12-27 에 함께 돌리다 둘이 실패했다)
-SERIAL = ("release_update", "server_console", "windows_drag_worker", "agent_startup_check", "realtime_ws",
+SERIAL = ("release_update", "server_console", "windows_drag_worker", "native_generation_drag", "agent_startup_check", "realtime_ws",
           "release_update_state_gate", "server_qualification", "server_console_control", "win_job", "install_worker_contract",
           "resolve_mutation_gate", "agent_chat_runtime", "usage_dashboard_hf_net", "usage_detail_export_hf_net", "hf_org_usage_quota",
           "clean_feed_api", "telemetry_delivery", "asset_registry_schedule", "remote_realtime_wake", "run_backend_tests")
