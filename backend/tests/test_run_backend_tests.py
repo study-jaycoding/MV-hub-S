@@ -164,6 +164,109 @@ def test_a_broken_record_still_leaves_a_report(tmp_path, monkeypatch):
     assert {"g000: 끝까지 쓴 기록이 없다", "g001: 끝까지 쓴 기록이 없다"} <= {*why}
 
 
+# ── 정식 게이트(tools/predeploy_gate.ps1)의 백엔드 단계 ─────────────────────────
+GATE_PROBE = r"""
+$ErrorActionPreference = 'Stop'
+. '@TOOLS@\validation_result.ps1'
+@FUNCTIONS@
+$Out = @()
+foreach ($C in (Get-Content cases.json -Raw -Encoding UTF8 | ConvertFrom-Json)) {
+    Remove-Item split.ran, single.ran -ErrorAction SilentlyContinue
+    $env:FAKE_REPORT = $C.report; $env:FAKE_CODE = $C.code; $env:FAKE_SINGLE = $C.single_code
+    [Environment]::SetEnvironmentVariable('PYTEST_ADDOPTS', $C.addopts); $env:PYTEST_PLUGINS = 'no_such_plugin'
+    $Run = Start-ValidationRun "$PWD\reports"
+    $Report = "$PWD\reports\backend-$($Run.Data.run_id).json"
+    if ($C.old) { Copy-Item -LiteralPath $C.report -Destination $Report }
+    $Message = ''; $Next = $false
+    try { Invoke-BackendSteps $C.root '@PYTHON@' $Report $C.single; $Next = $true } catch { $Message = "$_" }
+    $Out += @{ name = $C.name; next = $Next; message = $Message; report = $Report
+        split = [IO.File]::Exists("$PWD\split.ran"); single = "$(Get-Content single.ran -ErrorAction SilentlyContinue)"
+        addopts = [Environment]::GetEnvironmentVariable('PYTEST_ADDOPTS'); plugins = $env:PYTEST_PLUGINS
+        saved = (Get-Content $Run.Path -Raw -Encoding UTF8 | ConvertFrom-Json) }
+}
+Write-ValidationJson out.json $Out
+"""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell")
+def test_the_gate_trusts_only_a_complete_report_of_this_run(tmp_path):
+    """게이트에서 백엔드 단계의 함수만 꺼내 가짜 도구로 부른다. PowerShell 은 한 번만 띄운다."""
+    good = {"passed": True, "minutes": 27.4, "collected": 3, "finished": 3, "skipped": {"tests/test_a.py::test_b": "까닭"}, "why": [],
+            "lanes": 12, "python": "3.14.3", "runs": [{"name": "g001", "code": 0}, {"name": "s001", "code": 0}]}
+    bad = {"깨짐": "{", "빈 파일": "", "둘": json.dumps(good) * 2, "목록": [good], "null": None, "없음": ...,
+           "개수 다름": {**good, "finished": 2}, "줄 수가 글자": {**good, "lanes": "12"}, "건너뜀이 목록": {**good, "skipped": []},
+           **{f"{key} 칸 없음": {k: v for k, v in good.items() if k != key} for key in good},
+           **{f"passed {v!r}": {**good, "passed": v} for v in (False, "true", 1, None)},
+           **{f"why {v!r}": {**good, "why": v} for v in (["실패 a"], None, "", {}, [None])},
+           **{f"개수 {v!r}": {**good, "collected": v, "finished": v} for v in (0, -1, "3", True, 3.0, None)},
+           **{f"runs {v!r}": {**good, "runs": v} for v in ([], None, {"code": 0}, [None], [{"code": 0}, {"code": 1}], [{"code": "시간 초과"}], [{"code": False}], [{"name": "g"}])}}
+    # 이름: (보고서, 도구의 종료 코드, 한 줄 실행을 켬, 그 종료 코드, 셸에 남은 값, 이미 있는 보고서)
+    cases = {"온전": (good, 0, False, 0, None, False), "정수 분": ({**good, "minutes": 30, "skipped": {}}, 0, False, 0, None, False),
+             "한 줄까지": (good, 0, True, 0, "--collect-only", False), "한 줄 실패": (good, 0, True, 5, "-k nothing", False), "남은 값 없음": (good, 0, True, 0, None, False),
+             "backend 폴더 없음": (good, 0, True, 0, "-k nothing", False), "코드 3": (good, 3, True, 0, None, False), "옛 보고서": (good, 0, True, 0, None, True), **{name: (body, 0, True, 0, None, False) for name, body in bad.items()}}
+    for folder in ("tools", "backend", "bodies"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "tools/run_backend_tests.py").write_text(textwrap.dedent("""
+        import os, shutil, sys
+        print("통과 g001 1.0초 3개")
+        open("split.ran", "w").close()
+        if os.path.exists(os.environ["FAKE_REPORT"]): shutil.copyfile(os.environ["FAKE_REPORT"], sys.argv[sys.argv.index("--report") + 1])
+        sys.exit(int(os.environ["FAKE_CODE"]))"""), "utf-8")
+    (tmp_path / "backend/pytest.py").write_text(textwrap.dedent("""
+        import os, sys
+        with open("../single.ran", "a") as out: print(*sys.argv[1:], os.environ.get("PYTEST_ADDOPTS"), os.environ.get("PYTEST_PLUGINS"), file=out)
+        sys.exit(int(os.environ["FAKE_SINGLE"]))"""), "utf-8")
+    shutil.copytree(tmp_path / "tools", tmp_path / "half/tools")
+    rows = []
+    for n, (name, (body, code, single, single_code, addopts, old)) in enumerate(cases.items()):
+        report = tmp_path / f"bodies/{n}.json"
+        if body is not ...:
+            report.write_text(body if isinstance(body, str) else json.dumps(body, ensure_ascii=False), "utf-8")
+        rows.append({"name": name, "root": str(tmp_path / "half" if name == "backend 폴더 없음" else tmp_path), "report": str(report), "code": code, "single": single, "single_code": single_code, "addopts": addopts, "old": old})
+    (tmp_path / "cases.json").write_text(json.dumps(rows), "utf-8")
+    tools = BACKEND.parent / "tools"
+    gate = (tools / "predeploy_gate.ps1").read_text("utf-8-sig")
+    functions = [gate[gate.index(start):gate.index(end)] for start, end in (
+        ("function Invoke-Checked {", "function Resolve-TestPython {"), ("function Invoke-BackendTests {", "$ProjectRoot = (Resolve-Path"))]
+    probe = GATE_PROBE.replace("@TOOLS@", str(tools)).replace("@PYTHON@", sys.executable).replace("@FUNCTIONS@", "\n".join(functions))
+    (tmp_path / "probe.ps1").write_text(probe, "utf-8-sig")
+    shell = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "probe.ps1")],
+                           cwd=tmp_path, capture_output=True, timeout=120)
+    assert shell.returncode == 0, shell.stderr.decode("utf-8", "replace")
+    out = {row["name"]: row for row in json.loads((tmp_path / "out.json").read_text("utf-8-sig"))}
+    steps = {name: [(s["name"], s["status"], s["exit_code"]) for s in row["saved"]["steps"]] for name, row in out.items()}
+    split_ok, single = ("Backend tests", "passed", 0), "Backend tests (single process)"
+
+    assert {name for name, row in out.items() if row["next"]} == {"온전", "정수 분", "한 줄까지", "남은 값 없음"} and len(out) == len(cases)
+    for name in ("온전", "정수 분"):  # 한 줄 실행을 켜지 않으면 건너뛰었다고 남는다
+        assert steps[name] == [split_ok, (single, "skipped", None)] and not out[name]["single"], name
+    assert b"-BackendSingleProcess" in shell.stdout
+    backend = out["온전"]["saved"]["backend"]
+    assert backend == {"report": out["온전"]["report"], "collected": 3, "skipped": 1, "lanes": 12, "python": "3.14.3", "minutes": 27.4, "single_process": "skipped"}
+    assert out["정수 분"]["saved"]["backend"]["skipped"] == 0
+    for name in ("한 줄까지", "남은 값 없음"):
+        assert steps[name] == [split_ok, (single, "passed", 0)] and out[name]["saved"]["backend"]["single_process"] == "passed", name
+    assert steps["한 줄 실패"] == [split_ok, (single, "failed", 5)] and out["한 줄 실패"]["saved"]["backend"]["single_process"] is None
+    for name in ("한 줄까지", "한 줄 실패", "남은 값 없음"):  # 셸에 남은 값이 시험을 줄이지 못한다
+        assert out[name]["single"].split() == ["tests", "-q", "None", "None"], name
+    assert steps["backend 폴더 없음"][1][:2] == (single, "failed") and not out["backend 폴더 없음"]["single"]
+    for name in ("한 줄까지", "한 줄 실패", "남은 값 없음", "backend 폴더 없음"):  # 끝나면, 실패해도 원래대로다
+        assert (out[name]["addopts"], out[name]["plugins"]) == (cases[name][4], "no_such_plugin"), name
+    assert steps["코드 3"] == [("Backend tests", "failed", 3)]
+    assert not out["옛 보고서"]["split"]  # 도구를 부르기도 전에 멈춘다
+    for name in ("코드 3", "옛 보고서", *bad):
+        assert [s[:2] for s in steps[name]] == [("Backend tests", "failed")] and not out[name]["single"], name
+        assert out[name]["saved"]["backend"]["report"] == out[name]["report"] and out[name]["saved"]["backend"]["collected"] is None, name
+
+
+def test_the_gate_runs_the_backend_steps_between_lint_and_frontend():
+    gate = (BACKEND.parent / "tools/predeploy_gate.ps1").read_text("utf-8-sig")
+    body = gate[gate.index("$ProjectRoot = (Resolve-Path"):]
+    order = ['Invoke-Checked "Documentation lint"', 'Invoke-Checked "Architecture lint"', "Invoke-BackendSteps", 'Invoke-Checked "Frontend tests"', 'Invoke-Checked "Production frontend build"']
+    assert [body.count(step) for step in order] == [1] * 5 and sorted(order, key=body.index) == order
+    assert '"backend-$($Run.Data.run_id).json"' in body and "[switch]$BackendSingleProcess" in gate and "backend_single_process = [bool]$BackendSingleProcess" in body
+
+
 def test_every_name_that_may_skip_still_exists():
     for name in split.MAY_SKIP:
         file, *_, test = name.split("::")
