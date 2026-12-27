@@ -5,13 +5,24 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from app.services import resolve_bridge
 from app.services.resolve_bridge import import_manifest_to_current_project
+
+
+@pytest.fixture(autouse=True)
+def restore_resolve_api_paths(monkeypatch):
+    """_prepare_resolve_api 는 찾은 모듈 폴더와 DLL 을 이 프로세스에 심는다 — 시험의 임시 폴더가 뒤 시험에 남지 않게 되돌린다."""
+    monkeypatch.setattr(sys, "path", [*sys.path])
+    with mock.patch.dict(os.environ):
+        yield
 
 
 class FakeClip:

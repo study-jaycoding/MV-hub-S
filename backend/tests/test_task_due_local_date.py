@@ -15,6 +15,9 @@ import sys
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
+
+import pytest
 
 import test_task_activity_facts as facts  # 클래스째 가져오면 그 시험들이 여기서 한 번 더 돈다
 from app import db
@@ -22,10 +25,14 @@ from app.repo import manage
 
 BACKEND = Path(__file__).resolve().parents[1]
 _CHILD = "MVHUB_DUE_TZ_CHILD"
-if os.environ.get(_CHILD):
+
+
+@pytest.fixture(scope="module", autouse=True)
+def child_timezone():
     # conftest 가 CONTENT_HUB_* 를 모두 버리면 config.py 가 TZ 를 KST-9 로 되돌린다. SQLite 의 localtime 이
     # 파이썬 CRT 와 시간대 기억을 같이 쓰지 않는 런타임(sqlite.org 공식 DLL)도 같은 시간대를 보게, 첫 사용 전에 다시 맞춘다.
-    os.environ["TZ"] = os.environ[_CHILD]
+    with mock.patch.dict(os.environ, {"TZ": os.environ[_CHILD]} if os.environ.get(_CHILD) else {}):
+        yield
 
 
 @unittest.skipUnless(os.environ.get(_CHILD), "자식 프로세스에서만 돈다")
