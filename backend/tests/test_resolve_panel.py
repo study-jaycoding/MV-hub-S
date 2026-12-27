@@ -305,15 +305,15 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         panel._prepared.clear()
         panel._inflight.clear()
         panel._sequences.clear()
-        panel._prepare_lock = asyncio.Lock()
-        panel._CACHE_SLOTS = asyncio.Semaphore(panel._CACHE_PARALLEL)  # 시험마다 새 이벤트 루프 — 잠금처럼 새로
         panel._source_locks.clear()
-        panel.write_lock = asyncio.Lock()
         self.pool = FakeMediaPool()
         self.project = FakeProject(self.pool)
         self.manager = FakeProjectManager(self.project)
         self.resolve = FakeResolve(self.manager)
         self.patches = [
+            patch.object(panel, "_prepare_lock", asyncio.Lock()),  # 시험마다 새 이벤트 루프 — 잠금·자리도 새로
+            patch.object(panel, "_CACHE_SLOTS", asyncio.Semaphore(panel._CACHE_PARALLEL)),
+            patch.object(panel, "write_lock", asyncio.Lock()),
             patch.object(transfer.repo, "other_project_reserved_names", return_value=[]),
             patch.object(integration, "_require_local_resolve"),
             patch.object(integration, "_reject_if_update_in_progress"),

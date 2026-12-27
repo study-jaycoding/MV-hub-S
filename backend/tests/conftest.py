@@ -13,10 +13,13 @@ GC 타이밍에 달려 있다. tearDown 의 TemporaryDirectory.cleanup() 이 그
 
 import atexit
 import os
+import pathlib
+import re
 import shutil
 import sys
 import tempfile
 import time
+import types
 from collections import Counter
 from unittest.mock import NonCallableMock
 
@@ -155,8 +158,9 @@ tempfile.TemporaryDirectory.cleanup = _cleanup_with_retry
 # 앞 시험이 남긴 값은 뒤 시험을 엉뚱한 자리에서 깨뜨리거나, 거꾸로 우연히 통과하게 만든다. 나눠 돌리면(tools/run_backend_tests.py)
 # 그런 영향이 보이지 않으므로 남긴 파일을 그 자리에서 실패시킨다. 파일 단위라 모듈·클래스 fixture 가 일부러 유지하는 값은 걸리지 않는다.
 # 세션 범위 fixture 가 유지하는 값은 일부러 잡는다 — 다음 파일들이 정말로 그 값을 받는다(지금 그런 fixture 는 없다).
-# 못 보는 것: unittest.mock 이 아닌 대역(직접 대입한 lambda 등), app 모듈의 상수·캐시 값, sys.path 에 저장소 안 폴더가 더해진 것
-# (도구를 처음 불러올 때 스스로 더한다).
+# app 모듈의 함수·클래스·상수를 다른 것으로 바꿔 끼운 채 끝난 것도 본다. 그 모듈이 스스로 `global` 로 바꾸는 이름은 정상 동작이라 뺀다.
+# 못 보는 것: 캐시 같은 가변 값의 속, `global` 로 바뀌는 이름, 남은 스레드·핸들, sys.path 에 저장소 안 폴더가 더해진 것(도구를 처음 불러올 때
+# 스스로 더한다) — 이것들은 가끔 돌리는 한 줄 전체가 본다.
 #
 # app.main 을 미리 불러온다(+1.3초): 시험이 설정을 잠깐 바꾼 채 처음 불러오면 그 값이 모듈에 굳는다. 전체를 한 줄로 돌릴 때는 수집이 먼저
 # 불러와 드러나지 않지만, 파일 몇 개만 돌리면 test_mcp_reference_import(로그인 켬) 뒤의 test_ws_ghost_collection 이 실패했다(2026-12-27).
@@ -166,6 +170,19 @@ import app.main  # noqa: E402,F401
 _REPO = os.path.normcase(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 _MISSING = object()
 _watch = {"file": None, "start": None, "seen": {}, "imports": {}}
+_GLOBAL = re.compile(r"^[ \t]+global[ \t]+([^#\n]+)", re.M)
+_rebinds = {}  # 모듈 파일 → 스스로 바꾸는 이름
+
+
+def _own_names(module):
+    file = getattr(module, "__file__", None) or ""
+    if file not in _rebinds:
+        source = ""
+        if file.endswith(".py"):
+            with open(file, encoding="utf-8") as code:
+                source = code.read()
+        _rebinds[file] = {name.strip() for line in _GLOBAL.findall(source) for name in line.split(",")}
+    return _rebinds[file]
 
 
 def _shared_state():
@@ -175,8 +192,23 @@ def _shared_state():
         if name == "app" or name.startswith("app."):
             real = getattr(getattr(module, "__spec__", None), "name", None) == name  # 손으로 심은 것은 없거나 이름이 다르다
             now[f"{'모듈' if real else '가짜 모듈'} {name}"] = module
-            now.update((f"남은 대역 {name}.{k}", v) for k, v in list(getattr(module, "__dict__", {}).items()) if isinstance(v, NonCallableMock))
+            values = list(getattr(module, "__dict__", {}).items())
+            now.update((f"남은 대역 {name}.{k}", v) for k, v in values if isinstance(v, NonCallableMock))
+            if real:
+                own = _own_names(module)
+                now.update((f"값 {name}.{k}", v) for k, v in values if k not in own and not k.startswith("__"))
     return now, list(sys.path)
+
+
+def _same(old, new):
+    """같은 물건이거나 같은 기본값 — 남의 비교 함수는 부르지 않는다."""
+    if old is new:
+        return True
+    if type(old) is not type(new):
+        return False
+    if type(old) is tuple:
+        return len(old) == len(new) and all(map(_same, old, new))
+    return (type(old) in (str, bytes, int, float) or isinstance(old, pathlib.PurePath)) and old == new
 
 
 def _leftovers(start, end):
@@ -185,7 +217,11 @@ def _leftovers(start, end):
     left = []
     for key in before.keys() | after.keys():
         old, new = before.get(key, _MISSING), after.get(key, _MISSING)
-        if old is not new and (old != new) and (old is not _MISSING or not key.startswith("모듈 ")):  # 처음 불러온 모듈은 누수가 아니다
+        if key.startswith("값 "):
+            fresh = "모듈 " + key[2:].rpartition(".")[0] not in before  # 처음 불러온 모듈의 값은 누수가 아니다. 하위 모듈이 부모에 붙는 것도
+            if not (_same(old, new) or old is _MISSING and (fresh or isinstance(new, types.ModuleType))):
+                left.append(key)
+        elif old is not new and (old != new) and (old is not _MISSING or not key.startswith("모듈 ")):  # 처음 불러온 모듈은 누수가 아니다
             left.append(key)
     rest, added = iter(path_now), Counter(path_now) - Counter(path)
     outside = [p for p in added if not (os.path.normcase(os.path.abspath(p)) + os.sep).startswith(_REPO + os.sep)]

@@ -4,6 +4,7 @@ import importlib
 import sqlite3
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 
 import pytest
 
@@ -33,6 +34,7 @@ def remember(db, meta, scope='opaque', seq=None):
     return memory.remember(db, scope, seq or memory.begin_request(scope), meta, 1234)
 
 
+@mock.patch.dict(vars(memory))  # 다시 불러오면 함수·잠금까지 새것이 된다 — 끝나면 원래 것으로
 def test_restart_incomplete_and_allowlist(db):
     remember(db, metadata())
     importlib.reload(memory)
@@ -97,6 +99,7 @@ def test_begin_request_does_not_wait_for_storage_lock():
             assert pool.submit(memory.begin_request, 'busy').result(timeout=1) > 0
 
 
+@mock.patch.dict(vars(memory))
 def test_h5_observation_beats_start_order_and_merges_classes_after_restart(db):
     first = memory.begin_request('observed')
     second = memory.begin_request('observed')

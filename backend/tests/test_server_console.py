@@ -732,6 +732,8 @@ def test_missing_tls_module_broken_links(monkeypatch, tls_dir, name, expected):
     try:
         (tls_dir / name).symlink_to(tls_dir / 'missing')
     except OSError as exc:
+        if getattr(exc, 'winerror', None) != 1314:  # 권한이 없을 때만 건너뛴다 — 디스크 부족·이름 충돌은 실패다
+            raise
         pytest.skip(f'symlink privilege required: {exc}')
     assert install.tls_state() == expected
 
