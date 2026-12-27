@@ -1669,6 +1669,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 |---|---|---|
 | `tools/predeploy_gate.ps1`(238줄) | 문서린트+아키텍처린트+테스트+빌드+백업훈련+부하시험을 순서대로, 실패시 즉시 중단 | → 프론트 npm 스크립트들, `tools/verify_backup_restore.py`, `tools/load_test_100.py` |
 | `tools/deploy_fence_check.py`(158줄) | 배포 직전 생성 파이프라인이 완전히 비었는지 판정(종료코드 0/2/3) | |
+| `tools/run_backend_tests.py` | **백엔드 전체 시험을 파일 묶음으로 나눠 동시에** — 수집한 시험 이름과 끝난 이름이 하나씩 짝이 맞아야 통과(누락·겹침·본문 안 돎·0개·시간 초과는 실패), 다시 돌리지 않음. 시간에 민감한 파일은 `SERIAL` 에 적어 뒤에 하나씩. 정식 게이트는 아직 한 줄 실행이다 | 앞 시험의 영향은 `backend/tests/conftest.py` 의 **뒷정리 검사**(파일이 끝났을 때 환경 변수·`sys.path`·현재 폴더·`app` 모듈·남은 대역)가 본다; 시험 `backend/tests/test_run_backend_tests.py` |
 | `tools/load_test_100.py`(1620줄) | 100명 격리 부하시험(로그인/WS/에이전트 롱폴/읽기쓰기). 서버 환경은 부모 셸의 `CONTENT_HUB_*` 를 버리고 다시 짠다 — `NO_PROXY=0`(공유 서버 본체 경로를 잰다)·`EXTERNAL_RECOVERY=0`(기동 때 실제 CLI 를 안 부른다) | `endurance_probe.py`·`run_https_soak.ps1`·`predeploy_gate.ps1` 이 재사용 |
 | `tools/run_https_soak.ps1`(334줄) | HTTPS 로 30분 자격시험+8시간 지구력 소크 오케스트레이션 | → `tools/load_test_100.py` |
 | `tools/endurance_probe.py`(1370줄) | 시간의존 안정성 격리 프로브(load_test_100 함수 직접 import 재사용) | |

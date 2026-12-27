@@ -74,6 +74,17 @@ pytest 실행은 운영 DB·실제 `backend/data`·운영 공유 서버를 쓰�
 
 시험 안에서 필요한 값은 그 시험이 monkeypatch 로 넣는다. 임시 폴더는 실행이 끝날 때 지우기를 시도한다. 파일 잠금이 2초 넘게 이어지면 경고만 남기고 폴더가 남을 수 있다.
 
+**뒷정리 검사**: 시험 파일이 끝났을 때 환경 변수·`sys.path`·현재 폴더·`app` 모듈이 시작할 때와 다르거나 `app` 모듈에 `unittest.mock` 대역이 남아 있으면
+그 파일의 마지막 시험이 오류가 되고, 무엇이 어느 시험 뒤부터 바뀌었는지 나온다. 한 줄로 돌리든 나눠 돌리든(정식 게이트도 같은 `conftest.py` 를 쓴다) 늘 돈다.
+고칠 때는 `monkeypatch` 로 바꾸거나 fixture 에서 되돌린다. 대역이 남았다면 대부분 '대역을 건 채 그 모듈을 처음 불러온 것'이라, 시험 파일 맨 위에서 먼저 불러온다.
+
+전체를 빨리 볼 때는 파일 묶음을 나눠 동시에 돌린다(약 20분, 한 줄 실행은 약 80분). 수집한 이름과 끝난 이름이 하나씩 짝이 맞아야 통과이고, 실패를 다시 돌리지 않는다.
+정식 배포 게이트를 대신하지 않는다.
+
+```powershell
+& '.\.venv\Scripts\python.exe' tools\run_backend_tests.py --report C:\Temp\split.json   # 저장소 루트에서. 있는 파일은 덮어쓰지 않는다
+```
+
 `tests/test_pytest_isolation_defaults.py` 가 이 격리를 지킨다.
 
 - 오염된 환경(`CONTENT_HUB_DATA=가짜 폴더`·`NO_PROXY=0`·`SHARED_URL=죽은 주소`)으로 자식 pytest 를 띄운다.
