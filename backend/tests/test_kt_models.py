@@ -120,15 +120,22 @@ def _url(shot=1):
     return f"{kt_window.KT_ORIGIN}/projects/{shot}/sequences/1/shots/1"
 
 
+def _with_files(queue, prompt, count):
+    """파일은 프롬프트 뒤에 들어가고 상태는 조금 늦게 온다 — 다 들어간 것을 본 그때의 상태를 준다."""
+    end = time.monotonic() + 3
+    while True:
+        got = _settled(queue, prompt=prompt)
+        if len(got["files"]) == count or time.monotonic() >= end:
+            return got
+        time.sleep(0.02)
+
+
 @pytest.mark.parametrize(("model", "role", "want"), KLING)
 def test_video_models_are_filled_and_registered_once(queue, model, role, want):
     ratio = "adaptive" if role == "first_frame" else "9:16"
     spec = kt_window.KtFill(url=_url(), model=model, ratio=ratio, duration=7, resolution=SIZE.get(model, "720p"), prompt="노을\n둘째", image_role=role or "reference_image", image=_png() if role else None)
     queue.fill(spec)
-    end = time.monotonic() + 3
-    while len(_settled(queue, prompt="노을\n둘째")["files"]) != bool(role) and time.monotonic() < end:  # 화면 상태는 조금 늦게 온다
-        time.sleep(0.02)
-    got = queue.seen["state"]
+    got = _with_files(queue, spec.prompt, bool(role))
     assert {key: got["values"].get(key) for key in want} == want and queue.seen["generate"] == 0
     assert [(one["name"].startswith("mvhub-"), one["size"]) for one in got["files"]] == ([(True, len(_png()))] if role else [])
     if model.startswith("kling"):
@@ -307,8 +314,9 @@ def test_fields_named_like_the_real_kt_are_filled(queue):
     queue.seen["page"] = SEEDANCE.replace("data-more=${key}>${name}</label>", "data-more=${key}> ${name}</label>").replace("<input type=number data-key=duration ", "<input type=number data-key=duration min=4 max=30 step=1 ")
     assert " min=4 " in queue.seen["page"] and "> ${name}</label>" in queue.seen["page"]
     queue.fill(queue.spec(resolution="720p"))
-    got = _settled(queue, duration="5")
-    assert (got["duration"], got["seed"], got["role"], got["watermark"], queue.seen["generate"]) == ("5", "", "reference_image", False, 0)
+    want = {"duration": "5", "seed": "", "role": "reference_image", "watermark": False}  # 역할은 그림을 넣은 뒤 마지막에 바뀐다 — 함께 기다린다
+    got = _settled(queue, **want)
+    assert {key: got[key] for key in want} == want and queue.seen["generate"] == 0
 
 
 def test_locked_prompt_is_waited_for(queue):
@@ -609,7 +617,7 @@ def test_multiple_files_on_fake_video_form(queue, model):
     assert queue.submit(spec, "image-to-video")["state"] == "accepted"
     assert queue.submit(spec, "image-to-video")["existing"]
     assert len(queue.jobs["jobs"]) == 1
-    got = _settled(queue, prompt=spec.prompt)["files"]
+    got = _with_files(queue, spec.prompt, len(files))["files"]
     assert [item["name"] for item in got] == [f"mvhub-{item.sha256[:16]}-{i}.{item.ext}" for i, item in enumerate(files, 1)]
 
 
