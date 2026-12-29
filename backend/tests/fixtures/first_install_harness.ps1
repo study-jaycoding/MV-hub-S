@@ -37,7 +37,7 @@ $Needle='& $env:ComSpec /d /c $Command'
 if (($Caller.Split(@($Needle),[StringSplitOptions]::None)).Count -ne 2) { throw 'Worker boundary changed.' }
 $Caller=$Caller.Replace($Needle,'Invoke-MockWorker -PackageUpdater $PackageUpdater')
 Invoke-Expression $Caller
-$script:Trace=@{worker_calls=0;runtime_checks=0;checkpoint_calls=0;process_starts=0;stops=0;ready_calls=0;undo_calls=0;drain_calls=0}
+$script:Trace=@{worker_calls=0;runtime_checks=0;checkpoint_calls=0;process_starts=0;stops=0;ready_calls=0;undo_calls=0;drain_calls=0;fresh_waits=0}
 function Write-UpdateState {
     param($State)
     $script:Trace.last_state=$State
@@ -52,6 +52,28 @@ function Assert-PythonRuntime { param($RuntimeDir,$Label)
     }
     if ($Label -eq 'staged' -and $Scenario -eq 'bootstrap_tamper') {
         [IO.File]::AppendAllText((Join-Path $TargetDir 'update_release_contract.ps1'),'# changed')
+    }
+    # Same name Windows gives the old journal while File.Replace swaps it.
+    if ($Label -eq 'staged' -and ($Scenario.StartsWith('temp_') -or $Scenario -eq 'late_junction')) {
+        [IO.File]::WriteAllText((Join-Path $TargetDir 'update-journal.json~RF1234.TMP'),'do not remove')
+    }
+    if ($Label -eq 'staged' -and $Scenario -eq 'late_junction') { Add-LateJunction }
+}
+function Add-LateJunction {
+    $Empty=Join-Path $CaseRoot 'empty'
+    [IO.Directory]::CreateDirectory($Empty)|Out-Null
+    New-Item -ItemType Junction -Path (Join-Path $TargetDir 'runtime\late') -Target $Empty|Out-Null
+}
+if ($Scenario -eq 'temp_slow_scan') {
+    # The second check lists the temporary file, then outlives the 2 second wait while that file disappears.
+    function Get-ChildItem {
+        $Found=@(Microsoft.PowerShell.Management\Get-ChildItem @args)
+        $Temporary=Join-Path $TargetDir 'update-journal.json~RF1234.TMP'
+        if ($script:Trace.fresh_waits -eq 1 -and (Test-Path -LiteralPath $Temporary)) {
+            Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds 2100
+            [IO.File]::Delete($Temporary)
+        }
+        return $Found
     }
 }
 function Assert-BundledCli { param($Root,$ExpectedVersion,$Label) }
@@ -71,6 +93,17 @@ function Undo-ComponentSwaps {
 }
 # Real time plus skipped whole seconds: lock retries really wait, the 3-minute ready poll does not.
 function Start-Sleep { param([int]$Seconds,[int]$Milliseconds)
+    # Only the fresh-target rescan waits 50 ms in this phase; journal lock retries wait 100 ms.
+    if ($Milliseconds -eq 50 -and $script:InstallJournal.phase -ceq 'quiesced') {
+        $script:Trace.fresh_waits++
+        if ($script:Trace.fresh_waits -eq 1) { $script:FreshClock=[Diagnostics.Stopwatch]::StartNew() }
+        if ($script:Trace.fresh_waits -eq 1 -and ($Scenario -eq 'temp_gone' -or $Scenario.StartsWith('temp_then_'))) {
+            [IO.File]::Delete((Join-Path $TargetDir 'update-journal.json~RF1234.TMP'))
+            if ($Scenario -eq 'temp_then_data') {[IO.File]::WriteAllText((Join-Path $TargetDir 'late.db'),'do not remove')}
+            if ($Scenario -eq 'temp_then_tamper') {[IO.File]::AppendAllText((Join-Path $TargetDir 'update_release_contract.ps1'),'# changed')}
+            if ($Scenario -eq 'temp_then_junction') { Add-LateJunction }
+        }
+    }
     if ($Seconds) { $script:SkippedTime+=[TimeSpan]::FromSeconds($Seconds) } else { Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds } }
 function Get-Date { return [DateTime]::Now.Add($script:SkippedTime) }
 function Invoke-FakeProcessStart {
@@ -125,6 +158,7 @@ function Invoke-MockWorker {
         Restart-MvHubAndWaitReady -ExpectedVersion $Latest.version
     } catch {
         $Failure=$_
+        if ($script:FreshClock) { $script:Trace.fresh_ms=$script:FreshClock.ElapsedMilliseconds }
         Finalize-FailedInstall
         if ($Scenario -eq 'existing_install_restart_failed') { $global:LASTEXITCODE=1; return }
         throw $Failure

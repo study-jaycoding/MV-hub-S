@@ -17,7 +17,22 @@ SCENARIOS = ('success', 'restart_failed', 'ready_nonce_mismatch', 'unknown_file'
              'zip_tamper', 'capability_unknown', 'existing_helper', 'stage_failed',
              'late_data', 'bootstrap_tamper', 'contract_missing', 'receipt_reference_missing',
              'worker_receipt_missing', 'existing_install', 'existing_install_custom_port',
-             'existing_install_restart_failed')
+             'existing_install_restart_failed',
+             'temp_gone', 'temp_slow_scan', 'temp_stays', 'temp_then_data', 'temp_then_tamper',
+             'temp_then_junction', 'late_junction')
+UNVERIFIED = 'Fresh target gained unverified content before activation.'
+REDIRECTED = 'Fresh install tree is redirected.'
+# scenario -> (error, waits before failing or None for the full 2 seconds, user file that must survive)
+# The harness clock starts a little after the 2 seconds do, so the test only asks for half of them.
+FRESH_BLOCKS = {
+    'late_data': (UNVERIFIED, None, 'late.db'),
+    'temp_stays': (UNVERIFIED, None, 'update-journal.json~RF1234.TMP'),
+    'temp_then_data': (UNVERIFIED, None, 'late.db'),
+    'temp_then_tamper': ('Fresh bootstrap changed.', 1, None),
+    'temp_then_junction': (REDIRECTED, 1, None),
+    'bootstrap_tamper': ('Fresh bootstrap changed.', 0, None),
+    'late_junction': (REDIRECTED, 0, 'update-journal.json~RF1234.TMP'),
+}
 
 
 @pytest.mark.parametrize('scenario', SCENARIOS)
@@ -122,8 +137,9 @@ def test_empty_install_requires_qualified_bootstrap_and_verified_startup(tmp_pat
         assert (case / 'target/backend/data/db/content_hub.db').read_bytes() == (case / 'synthetic.db').read_bytes()
         assert (case / 'target/VERSION.txt').read_text().strip() == candidate['version']
         assert len(list((case / 'target/.install-journals').glob('*.json'))) == 1
-    elif scenario == 'success':
+    elif scenario in ('success', 'temp_gone', 'temp_slow_scan'):
         assert result['error'] is None, result
+        assert trace['fresh_waits'] >= {'success': 0, 'temp_gone': 1, 'temp_slow_scan': 2}[scenario], result
         assert journal['phase'] == 'committed' and journal['fresh_install'], result
         assert journal['database_set'] == 'verified_empty' and journal['db_mutation_possible'], result
         assert trace['worker_calls'] == trace['process_starts'] == 1 and trace['checkpoint_calls'] == 0, result
@@ -131,7 +147,7 @@ def test_empty_install_requires_qualified_bootstrap_and_verified_startup(tmp_pat
         assert trace['requested_ready_url'] == trace['observed_ready_url'] == 'http://127.0.0.1:8010/api/ready', result
         assert (case / 'target/backend/data/db/content_hub.db').read_bytes() == (case / 'synthetic.db').read_bytes()
         assert len(list((case / 'target/.install-journals').glob('*.json'))) == 1
-    elif scenario in ('restart_failed', 'ready_nonce_mismatch', 'stage_failed', 'late_data', 'bootstrap_tamper'):
+    elif scenario in ('restart_failed', 'ready_nonce_mismatch', 'stage_failed', *FRESH_BLOCKS):
         assert result['error'] and journal['phase'] == 'recovery_required' and journal['fresh_install'], result
         assert trace['undo_calls'] == trace['checkpoint_calls'] == 0, result
         started = scenario in ('restart_failed', 'ready_nonce_mismatch')
@@ -139,6 +155,11 @@ def test_empty_install_requires_qualified_bootstrap_and_verified_startup(tmp_pat
         if scenario == 'ready_nonce_mismatch':
             assert trace['ready_calls'] > 0 and result['data_preserved'], result
             assert (case / 'target/backend/data/db/content_hub.db').read_bytes() == (case / 'synthetic.db').read_bytes()
+        if scenario in FRESH_BLOCKS:
+            error, waits, kept = FRESH_BLOCKS[scenario]
+            assert result['error'] == error, result
+            assert trace['fresh_waits'] == waits if waits is not None else trace['fresh_ms'] >= 1000, result
+            assert kept is None or (case / 'target' / kept).read_text() == 'do not remove'
     else:
         assert result['error'] and journal is None and trace['process_starts'] == 0, result
         assert trace['worker_calls'] == int(scenario == 'worker_receipt_missing'), result

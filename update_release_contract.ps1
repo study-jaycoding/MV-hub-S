@@ -466,22 +466,36 @@ function Get-FreshInstallProof {
 
 function Assert-FreshInstallUnchanged {
     param($Proof, [object[]]$Components, [string]$Token)
-    Assert-FreshInstallLocation -Root $Proof.root
-    foreach ($Name in $Proof.files.Keys) {
-        if ((Get-ReleaseSha256 (Join-Path $Proof.root $Name)) -cne $Proof.files[$Name]) { throw 'Fresh bootstrap changed.' }
-    }
     $Allowed = @($Proof.files.Keys) + @('.update.lock', '.resolve-transfer.lock', 'update-journal.json')
     $Staged = @($Components | ForEach-Object { $_.Relative + '.next.' + $Token })
     $Prefix = $Proof.root.TrimEnd('\') + '\'
-    foreach ($Item in @(Get-ChildItem -LiteralPath $Proof.root -Recurse -Force)) {
-        if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Fresh install tree is redirected.' }
-        $Relative = $Item.FullName.Substring($Prefix.Length)
-        if (-not $Item.PSIsContainer -and $Relative -cin $Allowed) { continue }
-        $Expected = $false
-        foreach ($Path in $Staged) {
-            if ($Relative -ceq $Path -or $Relative.StartsWith($Path + '\', [StringComparison]::Ordinal) -or
-                ($Item.PSIsContainer -and $Path.StartsWith($Relative + '\', [StringComparison]::Ordinal))) { $Expected = $true; break }
+    $Waiting = $null
+    while ($true) {
+        # Only a check that began after the wait may block: a slow one can still hold files that are already gone.
+        $Final = $Waiting -and $Waiting.ElapsedMilliseconds -ge 2000
+        Assert-FreshInstallLocation -Root $Proof.root
+        foreach ($Name in $Proof.files.Keys) {
+            if ((Get-ReleaseSha256 (Join-Path $Proof.root $Name)) -cne $Proof.files[$Name]) { throw 'Fresh bootstrap changed.' }
         }
-        if (-not $Expected) { throw 'Fresh target gained unverified content before activation.' }
+        $Unverified = $false
+        foreach ($Item in @(Get-ChildItem -LiteralPath $Proof.root -Recurse -Force)) {
+            if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Fresh install tree is redirected.' }
+            $Relative = $Item.FullName.Substring($Prefix.Length)
+            if (-not $Item.PSIsContainer -and $Relative -cin $Allowed) { continue }
+            $Expected = $false
+            foreach ($Path in $Staged) {
+                if ($Relative -ceq $Path -or $Relative.StartsWith($Path + '\', [StringComparison]::Ordinal) -or
+                    ($Item.PSIsContainer -and $Path.StartsWith($Relative + '\', [StringComparison]::Ordinal))) { $Expected = $true; break }
+            }
+            if (-not $Expected) {
+                $Unverified = $true
+                if (-not $Waiting) { $Waiting = [Diagnostics.Stopwatch]::StartNew() }
+            }
+        }
+        if (-not $Unverified) { return }
+        # Replacing the journal just before this check leaves a temporary file here for a few milliseconds.
+        # Repeat the whole check instead of trusting names; content that stays 2 seconds still blocks.
+        if ($Final) { throw 'Fresh target gained unverified content before activation.' }
+        Start-Sleep -Milliseconds 50
     }
 }
