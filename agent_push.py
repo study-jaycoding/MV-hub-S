@@ -1524,6 +1524,13 @@ def _job_reference_roles(medias) -> list[str]:
     return sorted(roles)
 
 
+def _recovery_role(role) -> str:
+    """대조용 역할 — 앱은 image1·start·imagereferences 로, HF 응답은 image·startimage 로 적는다(2026-12-29 실측 145건).
+    저장 지문은 그대로 두고 비교할 때만 맞춘다. 서버 repo/generations._probe_role_kind 와 같은 규칙."""
+    role = re.sub(r"(references|\d+)$", "", str(role))
+    return {"start": "startimage", "end": "endimage"}.get(role, role)
+
+
 # 단일 파일로 배포하므로 서버 seedance_draft.DRAFT_MODELS와 같은 값을 둔다.
 _DRAFT_MODELS = {
     "seedance_2_5": {"resolution": "480p", "finishes": ("1080p", "4k"), "remote_options": False,
@@ -1617,12 +1624,14 @@ def _matches_submission_fingerprint(request: dict, job: dict) -> bool | None:
     for key, expected in options.items():
         if draft_request and key in ("draft", "resolution", "draft_job_id"):
             continue  # 식별값은 위에서 누락과 충돌을 구분했다.
+        if key == "duration" and options.get("mode") == "video_edit":
+            continue  # 수정은 넣은 영상 길이가 적힌다(Happy Wan 2초 → 3초, 2026-12-07 실측). 서버 _probe_key 도 같은 규칙.
         # HF 목록이 기본값을 생략할 수 있어 없는 키는 중립으로 둔다. 명시된 값의 충돌은 제외한다.
         if key in params and _probe_value(params[key]) != _probe_value(expected):
             return False
 
-    expected_roles = sorted(str(role) for role in (fingerprint.get("reference_roles") or []))
-    candidate_roles = _job_reference_roles(params.get("medias"))
+    expected_roles = sorted(_recovery_role(role) for role in (fingerprint.get("reference_roles") or []))
+    candidate_roles = sorted(_recovery_role(role) for role in _job_reference_roles(params.get("medias")))
     if model in UPSCALE_MODELS:
         # 응답은 원본을 video·video_references 어느 쪽으로도 적을 수 있다 — 업스케일은 종류로만 맞춘다(Codex 독립 리뷰 1차 중간)
         candidate_roles = sorted(_upscale_role(role) for role in candidate_roles)
