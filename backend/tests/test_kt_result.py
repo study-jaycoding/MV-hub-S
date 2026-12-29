@@ -715,6 +715,69 @@ def test_kt_set_multiple_concurrent_and_manual_moves(result, api):
     assert len(result.reads) == 2 and count("gen_tag") == 4
 
 
+def test_record_denied_for_a_moment_is_not_unknown(result, monkeypatch):
+    """Windows 는 다른 조회가 기록을 바꾸는 순간의 읽기를 거절한다 — '접수 모름'이 되면 화면이 더 묻지 않는다."""
+    real, denied = type(result.file).read_text, []
+
+    def busy_twice(path, *args, **kwargs):
+        if path == result.file and len(denied) < 2:
+            denied.append(path)
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(result.file), "read_text", busy_twice)
+    assert result.look()["state"] == "done" and len(denied) == 2
+
+
+@pytest.mark.skipif(kt_submit.os.name != "nt", reason="Windows 만 열려 있는 파일의 교체를 거절한다")
+def test_look_waits_while_another_reader_holds_the_record(result, monkeypatch):
+    real, denied = kt_submit.atomic_write_text, []
+
+    def write(*args):
+        try:
+            real(*args)
+        except PermissionError:  # Windows 가 정말 거절한 것을 본 뒤에 놓는다
+            denied.append(args)
+            reader.close()
+            raise
+
+    monkeypatch.setattr(kt_submit, "atomic_write_text", write)
+    with result.file.open() as reader:
+        assert result.look()["state"] == "done" and len(denied) == 1
+    assert json.loads(result.file.read_text("utf-8"))["state"] == "done"
+
+
+def test_denied_write_does_not_cover_what_another_look_settled(result, monkeypatch):
+    real, writes = kt_submit.atomic_write_text, []
+
+    def write(path, text):
+        writes.append(text)
+        if len(writes) == 1:  # 거절된 사이 다른 조회가 먼저 끝냈다
+            real(path, json.dumps({**json.loads(text), "state": "failed"}))
+            raise PermissionError(13, "Permission denied")
+        real(path, text)
+
+    monkeypatch.setattr(kt_submit, "atomic_write_text", write)
+    assert result.look()["state"] == "failed" and len(writes) == 1
+    assert json.loads(result.file.read_text("utf-8"))["state"] == "failed" and not count("generation")
+
+
+def test_record_that_stays_denied_is_an_error_not_unknown(result, api, monkeypatch):
+    real, before = type(result.file).read_text, result.file.read_bytes()
+
+    def closed(path, *args, **kwargs):
+        if path == result.file:
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(result.file), "read_text", closed)
+    with pytest.raises(PermissionError):  # 밖에는 500 — 화면은 다음 차례에 다시 묻는다
+        result.look()
+    listed = api.get(ROOT + "kt-attempts")
+    assert listed.json() == [] and listed.headers["X-KT-Retry"] == "1"
+    assert result.file.read_bytes() == before and not count("generation")
+
+
 def test_kt_set_tags_only_stays_remote(result):
     _with_set(result)
     ids = result.look()["gen_ids"]

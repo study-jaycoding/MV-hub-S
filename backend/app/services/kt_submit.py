@@ -78,9 +78,21 @@ def _fingerprint(spec: kt_window.Spec) -> str:
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def _patient(action):
+    """Windows 는 다른 조회가 같은 기록을 읽거나 바꾸는 순간 거절한다 — 1초까지 다시 하고, 그래도 안 되면 그 오류를 낸다."""
+    end = time.monotonic() + 1
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= end:
+                raise
+            time.sleep(0.01)
+
+
 def _read(path: Path) -> dict:
     try:
-        found = json.loads(path.read_text("utf-8"))
+        found = json.loads(_patient(lambda: path.read_text("utf-8")))
         if "context" in found:
             link = found["context"]
             if (not isinstance(link, dict) or link.get("kind") not in ("image", "video")
@@ -97,6 +109,8 @@ def _read(path: Path) -> dict:
                     return {"state": "unknown"}
         if found["state"] in _KNOWN and type(found["job_id"]) is int and found["job_id"] > 0:
             return found
+    except PermissionError:
+        return {"state": "unknown", "denied": True}  # 못 읽었을 뿐이다 — 조회는 이것을 '접수 모름'으로 답하지 않는다
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return {"state": "unknown"}  # 누르는 중에 끊긴 기록과 깨진 기록도 여기로
@@ -230,7 +244,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
             job = _accepted(tab, spec, newest, end, int(pressed.split()[1]))
             if job is not None:
                 record = {"state": "accepted", "job_id": job}
-                atomic_write_text(path, json.dumps({**record, **({"context": context} if context else {})}))
+                _patient(lambda: atomic_write_text(path, json.dumps({**record, **({"context": context} if context else {})})))
                 out.update(record)
         except Exception as error:
             log.warning("KT 접수 확인 못함: %s", type(error).__name__)
@@ -332,6 +346,8 @@ def look(account: str, attempt: str, *, register=None, resume=False) -> Optional
     if not ID.fullmatch(attempt) or not path.exists():
         return None
     record = _read(path)
+    if record.get("denied"):
+        raise PermissionError("KT 접수 기록을 못 읽음")  # 화면은 오류면 다시 묻고, '접수 모름'이면 더 묻지 않는다
     context = record.get("context")
     if record["state"] == "accepted":
         number, job = record["job_id"], {}
@@ -357,8 +373,14 @@ def look(account: str, attempt: str, *, register=None, resume=False) -> Optional
         except (kt_window.KtFillError, KeyError, TypeError):
             state = None
         if state:
-            record["state"] = state
-            atomic_write_text(path, json.dumps(record))
+            def settle() -> dict:
+                now = json.loads(path.read_text("utf-8"))
+                if now["state"] != "accepted":
+                    return now  # 기다리는 사이 다른 조회가 끝냈다 — 그 판정을 덮지 않는다
+                atomic_write_text(path, json.dumps({**record, "state": state}))
+                return {**record, "state": state}
+
+            record = _patient(settle)
     reply = {"id": attempt, "existing": True, **_public(record)}
     if record["state"] == "accepted" and job.get("status") in (None, "succeeded"):
         reply["unasked"] = True  # 답을 못 받았거나 끝났는데 결과 정보가 덜 왔다 — 도는 것을 본 것이 아니다
