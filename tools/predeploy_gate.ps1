@@ -15,7 +15,9 @@ param(
     [string]$ReportDirectory = "",
     # Source DB for the SQLite backup/restore drill (default: the current DB). The fixed release folder has
     # no backend/data, so pass a copy of a real content_hub.db here (2026-09-30).
-    [string]$BackupSource = ""
+    [string]$BackupSource = "",
+    # Also run the whole backend suite in one process. docs\TESTING.md says when this is required.
+    [switch]$BackendSingleProcess
 )
 
 $ErrorActionPreference = "Stop"
@@ -98,6 +100,79 @@ function Resolve-TestPython {
     throw "No Python environment with pytest and psutil was found. Install backend\requirements-dev.txt or pass -PythonExe C:\Path\To\python.exe."
 }
 
+function Invoke-BackendTests {
+    # Exit code 0 is not enough: the report written by this very run must also describe a complete pass.
+    param([string]$ProjectRoot, [string]$PythonExe, [string]$ReportPath)
+
+    if (Test-Path -LiteralPath $ReportPath) { throw 'The backend report path is already in use.' }
+    & $PythonExe (Join-Path $ProjectRoot 'tools\run_backend_tests.py') --report $ReportPath
+    if ($LASTEXITCODE -ne 0) { return }  # Invoke-Checked fails the step with this code.
+    # Windows PowerShell reads a file without BOM as ANSI unless told otherwise.
+    $Report = Get-Content -LiteralPath $ReportPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $Object = [System.Management.Automation.PSCustomObject]
+    if (-not ($Report -is $Object -and $Report.passed -is [bool] -and $Report.passed -and
+            $Report.why -is [array] -and $Report.why.Count -eq 0 -and
+            $Report.collected -is [int] -and $Report.finished -is [int] -and
+            $Report.collected -gt 0 -and $Report.collected -eq $Report.finished -and
+            $Report.runs -is [array] -and $Report.runs.Count -gt 0 -and
+            @($Report.runs | Where-Object { $_.code -isnot [int] -or $_.code -ne 0 }).Count -eq 0 -and
+            $Report.lanes -is [int] -and $Report.python -is [string] -and
+            ($Report.minutes -is [decimal] -or $Report.minutes -is [double] -or $Report.minutes -is [int]) -and
+            $Report.skipped -is $Object)) {
+        throw 'The backend report does not describe a complete passing run.'
+    }
+    $Run.Data.backend.collected = $Report.collected
+    $Run.Data.backend.skipped = @($Report.skipped.PSObject.Properties).Count
+    $Run.Data.backend.lanes = $Report.lanes
+    $Run.Data.backend.python = $Report.python
+    $Run.Data.backend.minutes = $Report.minutes
+}
+
+function Invoke-BackendSingleProcess {
+    # Leftover options such as --collect-only or -k would end with exit code 0 without running every test.
+    param([string]$ProjectRoot, [string]$PythonExe)
+
+    $Saved = @{}
+    try {
+        foreach ($Name in 'PYTEST_ADDOPTS', 'PYTEST_PLUGINS') {
+            $Saved[$Name] = [Environment]::GetEnvironmentVariable($Name)
+            [Environment]::SetEnvironmentVariable($Name, $null)
+        }
+        Push-Location (Join-Path $ProjectRoot 'backend')
+        try {
+            & $PythonExe -m pytest tests -q
+        }
+        finally {
+            Pop-Location
+        }
+    }
+    finally {
+        foreach ($Name in $Saved.Keys) { [Environment]::SetEnvironmentVariable($Name, $Saved[$Name]) }
+    }
+}
+
+function Invoke-BackendSteps {
+    param([string]$ProjectRoot, [string]$PythonExe, [string]$ReportPath, [bool]$SingleProcess)
+
+    $Run.Data['backend'] = [ordered]@{
+        report = $ReportPath; collected = $null; skipped = $null; lanes = $null; python = $null; minutes = $null
+        single_process = $null
+    }
+    Write-Host "  backend report: $ReportPath"
+    Invoke-Checked "Backend tests" { Invoke-BackendTests $ProjectRoot $PythonExe $ReportPath }
+    if ($SingleProcess) {
+        Invoke-Checked "Backend tests (single process)" { Invoke-BackendSingleProcess $ProjectRoot $PythonExe }
+        $Run.Data.backend.single_process = 'passed'
+    }
+    else {
+        Write-Host ""
+        Write-Host "== Backend tests (single process) skipped; docs\TESTING.md says when -BackendSingleProcess is required =="
+        $Run.Data.steps += [ordered]@{ name = 'Backend tests (single process)'; status = 'skipped'; exit_code = $null }
+        $Run.Data.backend.single_process = 'skipped'
+    }
+    Save-ValidationRun $Run
+}
+
 $ProjectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 if (-not $ReportDirectory) {
     $ReportDirectory = Join-Path $ProjectRoot "predeploy-reports"
@@ -105,6 +180,7 @@ if (-not $ReportDirectory) {
 $ReportDirectory = [System.IO.Path]::GetFullPath($ReportDirectory)
 $Run = Start-ValidationRun -ReportDirectory $ReportDirectory -Options ([ordered]@{
     allow_dirty = [bool]$AllowDirty; skip_load = [bool]$SkipLoad; skip_backup_drill = [bool]$SkipBackupDrill
+    backend_single_process = [bool]$BackendSingleProcess
 })
 $FinalizationAttempted = $false
 $LocationPushed = $false
@@ -150,15 +226,7 @@ try {
         }
     }
 
-    Invoke-Checked "Backend tests" {
-        Push-Location (Join-Path $ProjectRoot "backend")
-        try {
-            & $PythonExe -m pytest tests -q
-        }
-        finally {
-            Pop-Location
-        }
-    }
+    Invoke-BackendSteps $ProjectRoot $PythonExe (Join-Path $ReportDirectory "backend-$($Run.Data.run_id).json") $BackendSingleProcess
 
     Invoke-Checked "Frontend tests" {
         Push-Location (Join-Path $ProjectRoot "frontend")

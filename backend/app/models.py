@@ -23,11 +23,14 @@ UPSCALE_MODELS: dict[str, str] = {
     "bytedance_image_upscale": "image", "topaz_image": "image", "topaz_image_generative": "image",
     "bytedance_video_upscale": "video", "topaz_video": "video", "topaz_hyperion_2_5": "video",
 }
-AUDIO_MODELS_V1 =frozenset({"seed_audio", "elevenlabs_v4", "elevenlabs_v4_turbo", "qwen_audio_tts"})
+SEED_AUDIO_MODELS = frozenset({"seed_audio", "seed_audio_1_5"})  # 목소리 없이 참고로도 만드는 음성 모델
+AUDIO_MODELS_V1 = SEED_AUDIO_MODELS | {"elevenlabs_v4", "elevenlabs_v4_turbo", "qwen_audio_tts"}
 TTS_MODELS = AUDIO_MODELS_V1 | {"text2speech_v2"}
+SEED_AUDIO_RANGES = {"speech_rate": (-50, 100), "pitch_rate": (-12, 12), "loudness_rate": (-50, 100)}
 AUDIO_PARAMS = {
     "text2speech_v2": {"variant", "voice_id", "voice_type"},
     "seed_audio": {"voice_id", "voice_type", "format", "sample_rate", "speech_rate", "pitch_rate", "loudness_rate"},
+    "seed_audio_1_5": {"voice_id", "voice_type", "format", "sample_rate", "speech_rate", "pitch_rate", "loudness_rate"},
     "elevenlabs_v4": {"voice_id", "voice_type", "stability", "similarity_boost"},
     "elevenlabs_v4_turbo": {"voice_id", "voice_type", "stability", "similarity_boost"},
     "qwen_audio_tts": {"voice_id", "voice_type", "instruction", "language", "speech_rate", "pitch_rate", "volume", "format", "sample_rate", "seed"},
@@ -37,8 +40,14 @@ AUDIO_PARAMS = {
 def audio_reference_error(model: str, params: dict, references: list) -> str | None:
     if model not in TTS_MODELS:
         return None
-    if model != "seed_audio":
+    if model not in SEED_AUDIO_MODELS:
         return "이 음성 모델에는 레퍼런스를 사용할 수 없습니다" if references else None
+    if model == "seed_audio_1_5":  # 이미지 참고 없음 · 목소리와 오디오를 합쳐 6개(2026-12-29 CLI 규칙)
+        if any(r.get("type") != "audio" or not r.get("file_path") for r in references):
+            return "Seed Audio 1.5에는 오디오 파일만 사용할 수 있습니다"
+        if len(references) > (5 if params.get("voice_id") else 6):
+            return "Seed Audio 1.5의 오디오 레퍼런스는 목소리 선택 시 5개, 미선택 시 6개까지 사용할 수 있습니다"
+        return None
     images = sum(r.get("type") == "image" for r in references)
     audios = sum(r.get("type") == "audio" for r in references)
     if images + audios != len(references) or any(not r.get("file_path") for r in references):
@@ -134,7 +143,7 @@ DUBBING_LANGUAGES = frozenset({"eng", "cmn", "fra", "hin", "ita", "jpn", "kor", 
 # Kling 4.5 Preview·Muse 입력 규칙 — 화면 spotlightSubmit·에이전트 _reference_rule_error/_reference_prompt_error 와 같은 표(배포 1218d 리뷰 B-06·F-03).
 #  새 생성 접수(GenerationCreate)와 MCP 계획 준비가 같이 부른다. 견적은 빈 글로도 불리므로 부르지 않는다.
 IMAGE_REFS_ONLY_MODELS = frozenset({"kling_4_5_preview"})
-PROMPT_REQUIRED_MODELS = frozenset({"muse_image_2_0", "muse_video_2_0"})
+PROMPT_REQUIRED_MODELS = frozenset({"muse_image_2_0", "muse_video_2_0", "magi_2_5"})
 
 
 def prompt_reference_rule_error(model: str, prompt: str, references: list) -> str | None:
@@ -218,7 +227,7 @@ def validate_media_request(model: str, prompt: str, params: dict, references: li
             raise ValueError("지원하지 않는 음성 생성 옵션입니다")
         voice = params.get("voice_id")
         voice_type = params.get("voice_type")
-        if model != "seed_audio" or voice is not None or voice_type is not None:
+        if model not in SEED_AUDIO_MODELS or voice is not None or voice_type is not None:
             if not isinstance(voice, str) or not voice.strip() or voice_type != "preset":
                 raise ValueError("공식 프리셋 목소리를 선택하세요")
         error = audio_reference_error(model, params, references)
@@ -226,14 +235,18 @@ def validate_media_request(model: str, prompt: str, params: dict, references: li
             raise ValueError(error)
         for key, value in params.items():
             if key in {"stability", "similarity_boost", "speech_rate", "pitch_rate", "loudness_rate", "volume", "seed", "sample_rate"}:
-                integer = key in {"volume", "seed", "loudness_rate", "sample_rate"} or model == "seed_audio"
+                integer = key in {"volume", "seed", "loudness_rate", "sample_rate"} or model in SEED_AUDIO_MODELS
                 if (isinstance(value, bool) or not isinstance(value, (int, float)) or isinstance(value, float) and not math.isfinite(value)
                         or integer and not isinstance(value, int)):
                     raise ValueError("음성 생성 숫자 옵션을 확인하세요")
+                if model == "seed_audio_1_5" and key in SEED_AUDIO_RANGES and not SEED_AUDIO_RANGES[key][0] <= value <= SEED_AUDIO_RANGES[key][1]:
+                    raise ValueError("속도·높낮이·소리 크기가 고를 수 있는 범위를 벗어났습니다")
                 if key in {"stability", "similarity_boost"} and not 0 <= value <= 1:
                     raise ValueError("안정성과 유사도는 0~100% 범위에서 선택하세요")
             elif not isinstance(value, str):
                 raise ValueError("음성 생성 옵션의 형식이 올바르지 않습니다")
+        if model == "seed_audio_1_5" and params.get("format") == "ogg_opus" and params.get("sample_rate") not in (None, 48000):
+            raise ValueError("ogg_opus 는 48000Hz 로만 만들 수 있습니다")
         if "language" in params and params["language"] not in {"zh", "en", "fr", "de", "ja", "ko", "ru", "pt", "th", "id", "vi", "it", "ms"}:
             raise ValueError("지원하지 않는 음성 언어입니다")
     if model == "draw_to_video":

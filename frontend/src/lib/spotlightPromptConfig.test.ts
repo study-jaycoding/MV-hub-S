@@ -63,6 +63,15 @@ describe("spotlightIgnoredOptions — 유효하지만 무시되는 값", () => {
       params: ["aspect_ratio"], note: "비율은 넣은 영상을 따릅니다.",
     });
   });
+  it("2.6·2.6 Flash 는 2.5 와 같고, MAGI-2.5 는 고치기에서 길이만 무시(12-29 견적)", () => {
+    for (const model of ["seedance_2_6", "seedance_2_6_flash"]) for (const mode of ["video_edit", "video_extension", "t2v"]) {
+      expect(spotlightIgnoredOptions(model, mode)).toEqual(spotlightIgnoredOptions("seedance_2_5", mode));
+    }
+    expect(spotlightIgnoredOptions("magi_2_5", "video_edit")).toEqual({
+      params: ["duration"], note: "길이는 넣은 영상을 따릅니다.", billingNote: "요금도 그 영상 길이로 매겨집니다.",
+    });
+    expect(spotlightIgnoredOptions("magi_2_5", "video_extension")).toEqual({ params: [], note: null });
+  });
   it.each(["t2v", "omni_reference", undefined, "unknown"])("%s로 돌아오면 흐림과 안내 해제", (mode) => {
     expect(spotlightIgnoredOptions("seedance_2_5", mode)).toEqual({ params: [], note: null });
   });

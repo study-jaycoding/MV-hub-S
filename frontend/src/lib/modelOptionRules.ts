@@ -83,6 +83,11 @@ export const MODEL_CONSTRAINTS: Record<string, ParamConstraint[]> = {
   gpt_image_2_6: [GPT_JPEG_NO_TRANSPARENT],
   gpt_image_2_6_flare: [GPT_JPEG_NO_TRANSPARENT],
   nano_banana_3: [NB3_JPG_NO_TRANSPARENT, NB3_SVG_NO_TRANSPARENT],
+  // Seed Audio 1.5 — CLI 규칙 "Opus requires a sample rate of 48000 Hz"(2026-12-29 견적: 24000 거부·비우면 통과). 1.0 은 24000 도 된다.
+  seed_audio_1_5: [{
+    whenParam: "format", whenEquals: "ogg_opus", param: "sample_rate", allow: ["48000"],
+    note: "ogg_opus 는 48000Hz 로만 만들 수 있습니다.",
+  }],
   happy_wan_prime: [
     ...["", "480p", "720p", "1080p"].map((resolution) => ({
       whenParam: "resolution", whenEquals: resolution, param: "aspect_ratio",
@@ -103,13 +108,15 @@ export const MODEL_CONSTRAINTS: Record<string, ParamConstraint[]> = {
 //  예) seedance_2_5.extension_mode: mode=video_extension 에서만 허용 — 실측(generate cost):
 //      다른 모드에 실으면 "'extension_mode' is only allowed for mode 'video_extension'" 거부.
 //      기본값 규칙(enum 첫값)이 backward 를 자동 선택해 모든 생성이 실패하던 버그의 원인.
+const EXTENSION_GATE = { extension_mode: { whenParam: "mode", whenIn: ["video_extension"] } };
 export const PARAM_GATES: Record<string, Record<string, { whenParam: string; whenIn: string[] }>> = {
   happy_wan_prime: {
     dynamic_range: { whenParam: "resolution", whenIn: ["4k"] },
   },
-  seedance_2_5: {
-    extension_mode: { whenParam: "mode", whenIn: ["video_extension"] },
-  },
+  seedance_2_5: EXTENSION_GATE,
+  seedance_2_6: EXTENSION_GATE,
+  seedance_2_6_flash: EXTENSION_GATE,
+  magi_2_5: EXTENSION_GATE,
   // GPT Image 2.6 — 프레임 옵션은 GIF 출력에서만(CLI 규칙 "Frame parameters are only supported for GIF output", 2026-11-19 스키마·R&D 시험).
   gpt_image_2_6: {
     frame_count: { whenParam: "output_format", whenIn: ["gif"] },

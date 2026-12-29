@@ -128,6 +128,40 @@ def test_seed_audio_reference_parity(refs, selected, valid):
             validate_media_request("seed_audio", "대본", params, references)
 
 
+@pytest.mark.parametrize("refs,selected,valid", [
+    (["audio"] * 6, False, True), (["audio"] * 7, False, False),
+    (["audio"] * 5, True, True), (["audio"] * 6, True, False),
+    (["image"], False, False), (["video"], False, False), ([], False, True),
+])
+def test_seed_audio_1_5_reference_parity(refs, selected, valid):
+    """2026-12-29 견적: 목소리와 오디오를 합쳐 6개까지, 이미지 참고는 받지 않는다."""
+    agent = _load_agent()
+    references = [{"type": kind, "file_path": "file", "role": kind + "_references"} for kind in refs]
+    params = voice() if selected else {}
+    error = audio_reference_error("seed_audio_1_5", params, references)
+    assert agent.audio_reference_error("seed_audio_1_5", params, references) == error
+    assert bool(error) is not valid
+
+
+@pytest.mark.parametrize("model,params,valid", [
+    ("seed_audio_1_5", {"format": "ogg_opus", "sample_rate": 24000}, False),
+    ("seed_audio_1_5", {"format": "ogg_opus", "sample_rate": 48000}, True),
+    ("seed_audio_1_5", {"format": "ogg_opus"}, True),
+    ("seed_audio", {"format": "ogg_opus", "sample_rate": 24000}, True),  # 1.0 은 24000 도 된다
+    ("seed_audio_1_5", {"speech_rate": -50, "pitch_rate": 12, "loudness_rate": 100}, True),
+    ("seed_audio_1_5", {"speech_rate": 101}, False), ("seed_audio_1_5", {"pitch_rate": -13}, False),
+    ("seed_audio_1_5", {"loudness_rate": -51}, False), ("seed_audio_1_5", {"sample_rate": "48000"}, False),
+    ("seed_audio", {"loudness_rate": -51}, True),  # 1.0 의 검사는 예전 그대로
+])
+def test_seed_audio_option_rules_match_on_server_and_agent(model, params, valid):
+    for check in (validate_media_request, _load_agent()._validate_audio_request):
+        if valid:
+            check(model, "대본", params, [])
+        else:
+            with pytest.raises(ValueError):
+                check(model, "대본", params, [])
+
+
 @pytest.mark.parametrize("failure", ["exit", "timeout", "parse"])
 def test_dialogue_script_never_appears_in_error_or_log(failure, capsys):
     agent = _load_agent()

@@ -150,7 +150,7 @@ describe("narration generation", () => {
   });
   it("uses narration text in the price key and ignores older text responses", async () => {
     const { useModels, ALLOWED } = await import("../src/lib/useModels");
-    expect(ALLOWED.audio).toEqual(["seed_audio", "elevenlabs_v4", "elevenlabs_v4_turbo", "text2speech_v2", "qwen_audio_tts"]);
+    expect(ALLOWED.audio).toEqual(["seed_audio", "seed_audio_1_5", "elevenlabs_v4", "elevenlabs_v4_turbo", "text2speech_v2", "qwen_audio_tts"]);
     mocks.modelParams.mockResolvedValue({ job_set_type: "text2speech_v2", type: "audio", saved_at: Date.now() / 1000,
       params: [{ name: "variant", type: "string", default: "elevenlabs", enum: ["elevenlabs"] },
         { name: "voice_id", type: "string", default: "first" }, { name: "voice_type", type: "string", default: "preset" }] });

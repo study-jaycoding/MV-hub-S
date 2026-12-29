@@ -10,6 +10,7 @@ import {
   SPOTLIGHT_PRIMARY_PARAMS,
   DUBBING_LANGUAGES,
   audioModelBlocked,
+  isSeedAudio,
   isTtsModel,
   isVideoVoiceModel,
   recommendedVoiceIds,
@@ -661,7 +662,7 @@ export function SpotlightOptionsBar({
           disabled={optionsLoading}
         />
         {/* seed_audio 는 목소리 없이 참고 자료로도 만든다 — 고른 목소리를 풀 수 있게 */}
-        {model === "seed_audio" && optionValues.voice_id && <button className="sl-chip" onClick={() => setOptionValues((previous) => {
+        {isSeedAudio(model) && optionValues.voice_id && <button className="sl-chip" onClick={() => setOptionValues((previous) => {
           const next = { ...previous }; delete next.voice_id; delete next.voice_type; return next;
         })}>Voice 해제</button>}
       </>)}

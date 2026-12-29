@@ -1,6 +1,6 @@
 """백엔드 전체 시험을 파일 묶음으로 나눠 동시에 돌린다 — 묶음마다 pytest 프로세스와 임시 폴더가 따로다.
 
-    python tools/run_backend_tests.py [--lanes 12] [--report 새파일.json]
+    python tools/run_backend_tests.py [--lanes 줄 수] [--report 새파일.json]
 
 따로 수집한 시험 이름과 끝난 이름이 하나씩 짝이 맞고, 모든 프로세스가 정상으로 끝나야 통과다(종료 코드 0, 아니면 1).
 실패를 다시 돌려 통과로 만들지 않는다. 앞 시험이 뒤 시험에 주는 영향은 backend/tests/conftest.py 의 뒷정리 검사가 본다.
@@ -25,7 +25,19 @@ REPO = Path(__file__).resolve().parents[1]
 SERIAL = ("release_update", "server_console", "windows_drag_worker", "native_generation_drag", "agent_startup_check", "realtime_ws",
           "release_update_state_gate", "server_qualification", "server_console_control", "win_job", "install_worker_contract",
           "resolve_mutation_gate", "agent_chat_runtime", "usage_dashboard_hf_net", "usage_detail_export_hf_net", "hf_org_usage_quota",
-          "clean_feed_api", "telemetry_delivery", "asset_registry_schedule", "remote_realtime_wake", "run_backend_tests")
+          "clean_feed_api", "telemetry_delivery", "asset_registry_schedule", "remote_realtime_wake", "run_backend_tests", "cli_windows_shim")
+# 건너뛰어도 되는 시험(파일::이름, 매개변수 앞까지)과 그 까닭에 든 말. 이 밖의 건너뜀은 통과가 아니다 — 도구가 없거나 환경이 달라져 검사가 조용히 빠진 것이다
+MAY_SKIP = {
+    "tests/test_agent_chat_claude_app.py::test_hub_tools_rejects_links": "creation not permitted (winerror=1314)",
+    "tests/test_path_safety.py::test_safe_join_resolves_symlink_and_rejects_escape": "symbolic-link creation privilege",
+    "tests/test_path_safety.py::test_request_join_context_resolves_changed_candidate_links_each_time": "symbolic-link creation privilege",
+    "tests/test_server_console.py::test_missing_tls_module_broken_links": "symlink privilege required",
+    "tests/test_server_update_tools.py::test_real_verifier_install_matches_the_lock": "opt-in",
+    "tests/test_usage_dashboard_hf_net.py::test_performance": "별도 반복 측정",
+    "tests/test_task_due_local_date.py::DueDateLocalChild::test_due_dates_use_local_today": "자식 프로세스에서만",
+    "tests/test_role_permissions.py::test_missing_card_after_other_actions_is_still_unconfirmed": "공유 전에는 보류할 수 없다",
+    "tests/test_credit_plan.py::CreditPlanTests::test_topup_day_moves_the_month_boundary_everywhere": "월말",
+}
 LIMIT = 1800  # 묶음 하나의 시간 제한(초)
 BIG = 40_000  # 이보다 큰 파일은 혼자 한 묶음(바이트)
 # 부른 셸에 남아 있으면 시험이 조용히 빠지거나(PYTEST_ADDOPTS="-k …") 자식이 죽는 값
@@ -82,17 +94,37 @@ def groups(tests: Path) -> tuple[list[list[str]], list[str]]:
     return [[name[p]] for p in rest if p.stat().st_size > BIG] + [small[i::40] for i in range(40) if small[i::40]], alone
 
 
+SHAPE = {"collected": list, "deselected": list, "skipped_files": list, "finished": list, "ran": dict, "skipped": dict, "failed": dict}  # 묶음 기록의 모양
+
+
+def whole(record) -> bool:
+    """Recorder 가 끝까지 쓴 그대로인가 — 일곱 칸이 다 있고, 이름은 빈칸이 아닌 글자, 돌았다·실패했다는 True, 건너뛴 까닭은 글자."""
+    return (isinstance(record, dict) and all(isinstance(record.get(key), kind) for key, kind in SHAPE.items())
+            and all(isinstance(name, str) and name.strip() for key in SHAPE for name in record[key])
+            and all(value is True for key in ("ran", "failed") for value in record[key].values())
+            and all(isinstance(reason, str) for reason in record["skipped"].values()))
+
+
 def verdict(collect: dict, runs: list[dict]) -> list[str]:
     """통과를 막는 이유. 비어 있어야 통과다."""
-    want, got = Counter(collect.get("collected", ())), Counter(n for run in runs for n in run.get("finished", ()))
-    done = {n for run in runs for key in ("ran", "skipped", "failed") for n in run.get(key, ())}
     why = [f"{run['name']}: 종료 코드 {run['code']}" for run in [collect, *runs] if run["code"] != 0]
-    why += [f"실패 {n}" for run in runs for n in run.get("failed", ())]
-    why += [f"빼고 돌림 {n}" for run in [collect, *runs] for n in run.get("deselected", ())]
-    why += [f"파일째 건너뜀 {n}" for n in {n for run in [collect, *runs] for n in run.get("skipped_files", ())}]
+    why += [f"{run['name']}: 끝까지 쓴 기록이 없다" for run in [collect, *runs] if not whole(run)]
+    if not whole(collect):
+        return why
+    why += [f"수집 기록에 시험을 돌린 흔적이 있다: {key}" for key in ("finished", "ran", "skipped", "failed") if collect[key]]
+    runs = [run for run in runs if whole(run)]
+    want, got = Counter(collect["collected"]), Counter(n for run in runs for n in run["finished"])
+    why += [f"실패 {n}" for run in runs for n in run["failed"]]
+    why += [f"빼고 돌림 {n}" for run in [collect, *runs] for n in run["deselected"]]
+    why += [f"파일째 건너뜀 {n}" for n in {n for run in [collect, *runs] for n in run["skipped_files"]}]
     why += [f"이름이 겹침 {n}" for n in want | got if max(want[n], got[n]) > 1]
     why += [f"돌지 않음 {n}" for n in want - got] + [f"수집에 없던 것 {n}" for n in got - want]
-    why += [f"본문이 돌지 않음 {n}" for n in got if n not in done]
+    for run in runs:  # 묶음마다 자기 기록만으로 맞아야 한다 — 다른 묶음의 기록이 빈자리를 메우지 못하게
+        if not run["finished"] or Counter(run["collected"]) != Counter(run["finished"]):
+            why.append(f"{run['name']}: 불러온 시험과 끝난 시험이 다르거나 하나도 없다")
+        why += [f"{run['name']}: 끝난 시험에 없는 이름 {n}" for n in {*run["ran"], *run["skipped"], *run["failed"]} - {*run["finished"]}]
+        why += [f"본문이 돌지 않음 {n}" for n in run["finished"] if run["ran"].get(n) is not True and n not in run["skipped"] and n not in run["failed"]]
+        why += [f"허락하지 않은 건너뜀 {n} — {r[:160]}" for n, r in run["skipped"].items() if n.split("[")[0] not in MAY_SKIP or MAY_SKIP[n.split("[")[0]] not in r]
     return why if want else [*why, "수집한 시험이 없다"]
 
 
@@ -123,6 +155,21 @@ def stop_tree(proc: subprocess.Popen, mark: str) -> None:
     proc.wait()
 
 
+def own_everything():
+    """이 프로세스와 앞으로 띄울 모든 자손을 Job 하나에 넣는다 — 중단되거나 강제로 꺼져도 손자까지 OS 가 끝낸다. 손잡이를 돌려준다."""
+    if os.name != "nt":
+        return None
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("win_job", Path(__file__).resolve().parents[1] / "backend/app/services/win_job.py")
+    win_job = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(win_job)
+    del win_job.ProcessJob.__del__  # 파이썬이 끝나는 도중에 손잡이가 닫히면 우리도 종료 코드 0 으로 꺼진다 — OS 가 닫게 둔다
+    job = win_job.ProcessJob()
+    job.adopt_suspended(os.getpid())  # 멈춰 있지 않은 자신을 푸는 것은 아무 일도 하지 않는다
+    return job
+
+
 def remove(folder: Path) -> None:
     """이번에 만든 임시 폴더를 지운다. 연결점은 링크만 끊는다(shutil.rmtree, Python 3.8+)."""
     def again(func, path, _exc):
@@ -140,7 +187,7 @@ def remove(folder: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--lanes", type=int, default=12, choices=range(1, 33), metavar="1~32")
+    ap.add_argument("--lanes", type=int, default=max(1, min(12, (os.cpu_count() or 1) // 4)), choices=range(1, 33), metavar="1~32")
     ap.add_argument("--report", type=Path, help="결과를 적을 새 파일(있는 파일은 덮어쓰지 않는다)")
     args = ap.parse_args(argv)
     if args.report and args.report.exists():
@@ -164,10 +211,15 @@ def main(argv: list[str] | None = None) -> int:
             except subprocess.TimeoutExpired:
                 stop_tree(proc, str(work / name))
                 code = "시간 초과"
-        result = {**(json.loads(record.read_text("utf-8")) if record.is_file() else {}), "name": name, "code": code, "seconds": round(time.monotonic() - begun, 1)}
+        try:
+            saved = json.loads(record.read_text("utf-8"))
+        except (OSError, ValueError):
+            saved = None
+        good = whole(saved)  # 없거나 쓰다 만 기록은 비워 둔다 — verdict 가 통과시키지 않는다
+        result = {**(saved if good else {}), "name": name, "code": code, "seconds": round(time.monotonic() - begun, 1), "files": options}
         with lock:
-            print(f"{'통과' if code == 0 else '실패'} {name} {result['seconds']}초 {len(result.get('finished', ()))}개", flush=True)
-        if code == 0:  # 실패한 묶음의 임시 파일은 원인을 볼 수 있게 남긴다
+            print(f"{'통과' if code == 0 and good else '실패'} {name} {result['seconds']}초 {len(result.get('finished', ()))}개", flush=True)
+        if code == 0 and good:  # 실패한 묶음의 임시 파일은 원인을 볼 수 있게 남긴다
             remove(work / name) if (work / name).exists() else None
         return result
 
@@ -197,7 +249,8 @@ def main(argv: list[str] | None = None) -> int:
     why, skipped = verdict(collect, runs), {n: r for run in runs for n, r in run.get("skipped", {}).items()}
     result = {"passed": not why, "minutes": round((time.monotonic() - started) / 60, 1), "collected": len(collect.get("collected", ())),
               "finished": sum(len(r.get("finished", ())) for r in runs), "skipped": skipped, "why": why, "logs": str(work),
-              "runs": [{k: r[k] for k in ("name", "code", "seconds")} for r in runs]}
+              "lanes": args.lanes, "python": sys.version.split()[0],
+              "runs": [{k: r[k] for k in ("name", "code", "seconds", "files")} for r in runs]}
     if args.report:
         with args.report.open("x", encoding="utf-8") as out:
             json.dump(result, out, ensure_ascii=False, indent=1)
@@ -211,4 +264,5 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--child"]:
         sys.exit(child(sys.argv[2], sys.argv[3:]))
+    JOB = own_everything()
     sys.exit(main())

@@ -151,6 +151,32 @@ def test_probe_rejects_owned_trashed_and_received_job(client, owner, monkeypatch
     assert not repo.list_recovery_probe_requests(email)
 
 
+@pytest.mark.parametrize("roles,outcome", [
+    ('["imagereferences","startimage"]', "deferred"),  # 표기만 다른 같은 요청
+    ('["image1","image2"]', "unique"),  # 시작 프레임이 참고 그림인 다른 요청
+])
+def test_same_request_written_with_other_role_names_defers(client, roles, outcome):
+    rid, _ = _recovery_request()
+    other, _ = _recovery_request()
+    with db.get_connection() as conn:
+        for key, value in ((rid, '["image1","start"]'), (other, roles)):
+            conn.execute("UPDATE gen_request SET submission_fingerprint=json_set("
+                         "submission_fingerprint,'$.reference_roles',json(?)) WHERE id=?", (value, key))
+    assert _probe(client, rid)["outcome"] == outcome
+
+
+@pytest.mark.parametrize("mode,outcome", [("video_edit", "deferred"), ("video_extend", "unique")])
+def test_edits_that_differ_only_in_duration_compete_for_one_job(client, mode, outcome):
+    """작업자가 수정의 길이를 안 보므로 서버도 안 본다 — 어긋나면 남의 결과가 붙는다(Codex 리뷰 12-29)."""
+    rid, _ = _recovery_request()
+    other, _ = _recovery_request()
+    with db.get_connection() as conn:
+        for key, duration in ((rid, 2), (other, 3)):
+            conn.execute("UPDATE gen_request SET submission_fingerprint=json_set(submission_fingerprint,"
+                         "'$.params',json(?)) WHERE id=?", (json.dumps({"mode": mode, "duration": duration}), key))
+    assert _probe(client, rid)["outcome"] == outcome
+
+
 @pytest.mark.parametrize("resolved", [True, False])
 def test_equal_fingerprint_defers_once_and_blocks_requeue(client, resolved):
     rid, gid = _recovery_request()

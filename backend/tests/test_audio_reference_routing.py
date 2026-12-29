@@ -46,6 +46,9 @@ def load_agent():
     ("seedance_2_0_mini", [("clip.mp4", "video", "@Video1"), ("line.mp3", "audio", "@Audio1")],
      ["--video-references", "up-1", "--audio-references", "up-2"]),
     ("seed_audio", [("line.mp3", "audio", "audio_references")], ["--audio-references", "LOCAL:line.mp3"]),
+    ("seed_audio_1_5", [("line.mp3", "audio", "audio_references")], ["--audio-references", "LOCAL:line.mp3"]),
+    ("seedance_2_6", [("still.png", "image", "@Image1"), ("line.mp3", "audio", "@Audio1")],
+     ["--image-references", "up-1", "--audio-references", "up-2"]),
 ])
 def test_audio_reference_reaches_cli_as_audio(model, refs, expected, monkeypatch, tmp_path):
     agent = load_agent()
@@ -65,7 +68,7 @@ def test_audio_reference_reaches_cli_as_audio(model, refs, expected, monkeypatch
     request = {"id": "request-1", "model": model, "prompt": "말한다 <<<audio1>>>", "params": {"duration": 4},
                "references": [{"file_path": name, "type": kind, "role": role} for name, kind, role in refs],
                "workspace": {"scope": "personal", "id": None, "name": None}, "claim_phase": "claimed"}
-    if model == "seed_audio":
+    if model.startswith("seed_audio"):
         request.update(params={}, media_protocol="audio-models-v1")
     result = agent._submit_one("http://hub", "token", "fake-cli", "artist@example.com", request,
                                cache, {}, agent.Lock(), agent.Lock(), "agent-1")
@@ -275,3 +278,26 @@ def test_mcp_plan_rejects_at_prepare(monkeypatch, kinds, rejected):
     else:
         asyncio.run(mcp_v2._validate_items(None, [item], {}))
         assert [ref["type"] for ref in item["references"]] == kinds
+
+
+@pytest.mark.parametrize("kinds,rejected", [(["image"], True), (["audio"], False)])
+def test_mcp_plan_rejects_bad_seed_audio_at_prepare(monkeypatch, kinds, rejected):
+    async def models(*_args):
+        return [{"job_set_type": "seed_audio_1_5"}]
+
+    async def schema(_model):
+        return {"params": [{"name": "format", "type": "string", "enum": ["mp3"]}]}
+
+    monkeypatch.setattr(mcp_v2, "_models", models)
+    monkeypatch.setattr(mcp_v2.generation, "model_params", schema)
+    monkeypatch.setattr(mcp_v2, "_workspace", lambda *_args: {"scope": "personal", "id": None})
+    monkeypatch.setattr(mcp_v2, "_references", lambda *_args: refs(*kinds))
+    monkeypatch.setattr(mcp_v2, "_still_current", lambda *_args: None)
+    item = {"model": "seed_audio_1_5", "prompt": "대본", "params": {"format": "mp3"}, "reference_ids": ["r"]}
+    if rejected:
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(mcp_v2._validate_items(None, [item], {}))
+        assert error.value.status_code == 422 and "오디오 파일만" in error.value.detail
+        assert error.value.headers == {"X-MVHub-MCP-Error": "invalid_input"}
+    else:
+        asyncio.run(mcp_v2._validate_items(None, [item], {}))

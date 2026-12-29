@@ -66,6 +66,7 @@ import { draftRule } from "../lib/seedanceDraft";
 import { takeCanvasHandoff, type CanvasPromptDraft } from "../lib/popupWindows";
 import { dataTransferHasFiles, displayRefThumb, filesFromDataTransfer, referenceThumb } from "../lib/media";
 import {
+  OMNI_MODE_MODELS,
   emptySeedanceTokenRoles,
   effectiveSeedanceMode,
   seedanceTokenRoles,
@@ -844,7 +845,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   }, [bindingKey, returnedTurn]);
   // 씬/라이브러리 옵션 복원 effect 뒤에 둔다. 함수형 갱신으로 방금 복원된 edit/extension을 보존한다.
   useEffect(() => {
-    if (model !== "seedance_2_5" || paramsLoading || paramsModel !== model || readSelectedModel() !== model) return;
+    if (!OMNI_MODE_MODELS.has(model) || paramsLoading || paramsModel !== model || readSelectedModel() !== model) return;
     const inlineCount = editorRef.current ? serialize(editorRef.current).refs.length : 0;
     const referenceCount = trayRefs.length + inlineCount;
     setOptionValues((prev) => {
@@ -1939,7 +1940,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
             />
           )}
           {expanded && visible && roleMenu.menu && (
-            <SpotlightRefRoleMenu {...roleMenu.menu} enabled={roleMenu.enabled} plain={model !== "seedance_2_5"}
+            <SpotlightRefRoleMenu {...roleMenu.menu} enabled={roleMenu.enabled} plain={!OMNI_MODE_MODELS.has(model)}
               onChoose={roleMenu.choose} onClose={roleMenu.close} />
           )}
 

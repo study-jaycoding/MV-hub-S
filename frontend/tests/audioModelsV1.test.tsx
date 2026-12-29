@@ -6,7 +6,7 @@ import { SpotlightOptionsBar } from "../src/components/spotlight/SpotlightOption
 import { AUDIO_MODELS_V1, audioReferenceError, modelRows } from "../src/lib/spotlightPromptConfig";
 import { buildSpotlightCreateBody } from "../src/lib/spotlightSubmit";
 import { setHubFeatures } from "../src/lib/hubFeatures";
-import { ALLOWED, defaultOptions, MODEL_DISPLAY_NAMES } from "../src/lib/useModels";
+import { ALLOWED, correctedOptions, defaultOptions, isModelHiddenParam, MODEL_DISPLAY_NAMES } from "../src/lib/useModels";
 import type { ModelParam } from "../src/types";
 import { captureMcpContext, prepareMcpPlan } from "../src/lib/mcpContext";
 
@@ -41,17 +41,17 @@ function Panel({ model, params = [], initial = {} }: { model: string; params?: M
 }
 
 describe("audio models v1", () => {
-  it("seven-models: shows ordered descriptions and preserves old-engine rows", async () => {
+  it("eight-models: shows ordered descriptions and preserves old-engine rows", async () => {
     const rows = modelRows(models);
-    expect(rows.map((row) => row.key)).toEqual(["seed_audio", "elevenlabs_v4", "elevenlabs_v4_turbo", "text2speech_v2:elevenlabs", "qwen_audio_tts", "text2speech_v2:minimax", "text2speech_v2:seed_speech"]);
+    expect(rows.map((row) => row.key)).toEqual(["seed_audio", "seed_audio_1_5", "elevenlabs_v4", "elevenlabs_v4_turbo", "text2speech_v2:elevenlabs", "qwen_audio_tts", "text2speech_v2:minimax", "text2speech_v2:seed_speech"]);
     expect(rows.every((row) => row.description)).toBe(true);
     await act(async () => root.render(<Panel model="seed_audio" />));
-    // 2026-11-19: 계열 아이콘 타일(Seed·ElevenLabs·Qwen·MiniMax)로 나뉘어 줄은 보는 계열 것만 — 타일을 차례로 눌러 7줄을 센다
+    // 2026-11-19: 계열 아이콘 타일(Seed·ElevenLabs·Qwen·MiniMax)로 나뉘어 줄은 보는 계열 것만 — 타일을 차례로 눌러 8줄을 센다
     const tabs = [...host.querySelectorAll<HTMLButtonElement>(".sl-fam-tab")];
     expect(tabs).toHaveLength(4);
     let described = 0;
     for (const tab of tabs) { act(() => tab.click()); described += host.querySelectorAll(".sl-model-description").length; }
-    expect(described).toBe(7);
+    expect(described).toBe(8);
     // 2-B: Voice Change 는 더 이상 '준비 중'이 아니다 — 일을 바꾸면 그 일로 표시된다(실행 키 전환은 생성 바가 한다).
     act(() => [...host.querySelectorAll("button")].find((b) => b.textContent === "Voice Change")!.click());
     expect(host.querySelector('[role="status"]')).toBeNull();
@@ -143,6 +143,27 @@ describe("audio models v1", () => {
     expect(audioReferenceError("seed_audio", {}, [...refs("audio", 1), ...refs("image", 1)])).toContain("함께");
     expect(audioReferenceError("seed_audio", { voice_id: "voice" }, refs("image", 1))).toContain("함께");
     expect(audioReferenceError("elevenlabs_v4", {}, refs("audio", 1))).toBe("이 음성 모델에는 레퍼런스를 사용할 수 없습니다");
+    // Seed Audio 1.5(2026-12-29 견적): 목소리와 합쳐 6개, 이미지는 안 받는다
+    expect(audioReferenceError("seed_audio_1_5", {}, refs("audio", 6))).toBeNull();
+    expect(audioReferenceError("seed_audio_1_5", {}, refs("audio", 7))).toContain("6개까지");
+    expect(audioReferenceError("seed_audio_1_5", { voice_id: "voice" }, refs("audio", 5))).toBeNull();
+    expect(audioReferenceError("seed_audio_1_5", { voice_id: "voice" }, refs("audio", 6))).toContain("5개");
+    expect(audioReferenceError("seed_audio_1_5", {}, refs("image", 1))).toContain("오디오 파일만");
+  });
+
+  it("Seed Audio 1.5: 음성 생성에 안 쓰는 칸은 숨기고, ogg_opus 는 48000Hz(숫자)로 맞춘다", () => {
+    const params: ModelParam[] = [
+      { name: "format", type: "string", default: "mp3", enum: ["mp3", "ogg_opus"], required: false },
+      { name: "sample_rate", type: "integer", default: 24000, enum: ["24000", "48000"], required: false },
+    ];
+    for (const name of ["mode", "voices", "voice_style", "target_language", "dialogue_enhancement"]) expect(isModelHiddenParam("seed_audio_1_5", name)).toBe(true);
+    for (const name of ["format", "sample_rate", "speech_rate"]) expect(isModelHiddenParam("seed_audio_1_5", name)).toBe(false);
+    const fixed = correctedOptions("seed_audio_1_5", params, { format: "ogg_opus", sample_rate: 24000 });
+    expect(fixed.sample_rate).toBe(48000);
+    expect(body("seed_audio_1_5", fixed).error).toBeNull(); // 목소리 없이도 된다
+    expect(body("seed_audio_1_5", { format: "ogg_opus", sample_rate: 24000 }).error).toContain("48000Hz");
+    const old = { format: "ogg_opus", sample_rate: 24000 };
+    expect(correctedOptions("seed_audio", params, old)).toBe(old); // 1.0 은 24000 도 된다
   });
 
   it("MCP also keeps the stored script and voice, and rejects unsupported-server plans before estimation", async () => {

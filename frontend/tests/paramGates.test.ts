@@ -33,10 +33,12 @@ describe("PARAM_GATES (seedance_2_5.extension_mode)", () => {
       expect(paramGateAllows("seedance_2_5", "extension_mode", { mode })).toBe(mode === "video_extension");
     }
   });
-  it("Seedance 2.5 기본 mode는 omni_reference이고 extension_mode는 싣지 않는다", () => {
-    const init = defaultOptions(SEEDANCE_2_5_PARAMS, "seedance_2_5");
+  it.each(["seedance_2_5", "seedance_2_6", "seedance_2_6_flash", "magi_2_5"])("%s 기본 mode는 omni_reference이고 extension_mode는 이어붙이기에서만 싣는다", (model) => {
+    const init = defaultOptions(SEEDANCE_2_5_PARAMS, model);
     expect(init.mode).toBe("omni_reference");
     expect("extension_mode" in init).toBe(false);
+    expect(paramGateAllows(model, "extension_mode", { mode: "video_edit" })).toBe(false);
+    expect(paramGateAllows(model, "extension_mode", { mode: "video_extension" })).toBe(true);
   });
 
   it("같은 mode 파라미터라도 다른 모델의 스키마 기본값은 바꾸지 않는다", () => {

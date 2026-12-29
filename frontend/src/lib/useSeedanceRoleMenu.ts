@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject, type MouseEvent } from "react";
 import type { SpotlightTrayRef } from "../components/spotlight/SpotlightRefTray";
 import { serializeParts, wrapRefTokens, type PromptPart } from "./promptEditor";
-import { FRAME_ROLE_MODELS, roleMenuAvailable, seedanceTrayTypeIndex, type SeedanceImageTokenKind } from "./seedancePrompt";
+import { FRAME_ROLE_MODELS, OMNI_MODE_MODELS, roleMenuAvailable, seedanceTrayTypeIndex, type SeedanceImageTokenKind } from "./seedancePrompt";
 
-// 메뉴를 열 수 있는 모델 — Seedance 2.5 와 시작·끝 프레임을 받는 영상 모델들(켜짐 여부는 roleMenuAvailable)
-const roleMenuModel = (model: string) => model === "seedance_2_5" || FRAME_ROLE_MODELS.has(model);
+// 메뉴를 열 수 있는 모델 — Seedance 2.5·2.6 과 시작·끝 프레임을 받는 영상 모델들(켜짐 여부는 roleMenuAvailable)
+const roleMenuModel = (model: string) => OMNI_MODE_MODELS.has(model) || FRAME_ROLE_MODELS.has(model);
 import { captureRoleSelection, editSeedanceImageRole, restoreRoleSelection, restoreRoleSnapshot, roleEditorFingerprint, type EditorBookmark } from "./seedanceRoleEditor";
 
 interface Params {

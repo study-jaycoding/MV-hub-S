@@ -12,6 +12,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -858,6 +859,7 @@ def test_parser_turns_system_notices_into_events():
 
 
 # ── 기본 켜기 ──
+@mock.patch.dict(vars(config))  # 다시 불러오면 함수까지 새것이 된다 — 끝나면 원래 것으로
 def test_enabled_by_default_and_off_with_zero(monkeypatch):
     saved = os.environ.get("CONTENT_HUB_AGENT_CHAT")
     saved_login_window = os.environ.get("CONTENT_HUB_AGENT_CHAT_LOGIN_WINDOW")

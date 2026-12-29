@@ -10,6 +10,7 @@ import {
   normalizeMediaRefTokensBasic,
   frameTokensAsWords,
   effectiveSeedanceMode,
+  roleMenuAvailable,
   validateSeedanceMode,
   validateSeedanceTokenRoles,
 } from "../src/lib/seedancePrompt";
@@ -23,6 +24,16 @@ describe("Seedance 2.5 실효 모드", () => {
       expect(effectiveSeedanceMode("seedance_2_5", mode, count)).toBe(expected);
     });
   }
+
+  it.each(["seedance_2_6", "seedance_2_6_flash", "magi_2_5"])("%s도 2.5와 같은 모드 규칙", (model) => {
+    expect(effectiveSeedanceMode(model, "t2v", 1)).toBe("omni_reference");
+    expect(effectiveSeedanceMode(model, "omni_reference", 0)).toBe("t2v");
+    expect(effectiveSeedanceMode(model, "video_edit", 0)).toBe("video_edit");
+    expect(validateSeedanceMode(model, "video_edit", [], seedanceTokenRoles(""), undefined)).toContain("정확히 1개");
+    expect(validateSeedanceMode(model, "video_extension", [{ type: "video" }], seedanceTokenRoles(""), undefined)).toContain("extension_mode");
+    expect(roleMenuAvailable(model, "omni_reference")).toBe(true);
+    expect(roleMenuAvailable(model, "video_edit")).toBe(false);
+  });
 
   it.each(["seedance_2_0", "seedance_2_0_mini", "another_model"])("%s의 모드는 변경하지 않는다", (model) => {
     for (const mode of ["std", "fast", "t2v", "omni_reference", "video_edit", "video_extension"]) {

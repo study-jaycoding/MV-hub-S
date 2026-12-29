@@ -25,7 +25,7 @@ export function modelFamily(jobType: string): ModelFamily | null {
   if (jobType.startsWith("happy_wan")) return "happywan";
   if (jobType.startsWith("minimax")) return "minimax";
   if (jobType.startsWith("magi")) return "magi";
-  if (jobType === "seed_audio") return "seed";
+  if (jobType.startsWith("seed_audio")) return "seed";
   if (jobType.startsWith("elevenlabs")) return "eleven";
   if (jobType.startsWith("qwen")) return "qwen";
   if (jobType.startsWith("bytedance")) return "bytedance";

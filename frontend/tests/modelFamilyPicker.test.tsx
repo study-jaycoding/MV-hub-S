@@ -137,23 +137,24 @@ it("영상: 계열이 하나(Seedance)면 타일 없이 줄 아이콘만, 모델
   expect(rowNames()).toContain("Seedance 2.0 Mini");
 });
 
-it("영상 목록(ALLOWED): Jay 가 고른 12개가 들어 있고 타일은 8계열, 계열마다 그 모델만 보인다", () => {
+it("영상 목록(ALLOWED): Jay 가 고른 15개가 들어 있고 타일은 8계열, 계열마다 그 모델만 보인다", () => {
   const added = ["kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2",
-    "happy_wan", "happy_wan_prime", "kling_4_5_preview", "muse_video_2_0"];
+    "happy_wan", "happy_wan_prime", "kling_4_5_preview", "muse_video_2_0", "seedance_2_6", "seedance_2_6_flash", "magi_2_5"];
   expect(ALLOWED.video).toEqual(expect.arrayContaining(added));
-  expect(ALLOWED.video.slice(0, 3)).toEqual(["seedance_2_5", "seedance_2_0", "seedance_2_0_mini"]); // 기본 모델은 그대로
+  // 기본 모델(첫 자리)은 2.5 그대로, 2.6 은 그 뒤(12-29)
+  expect(ALLOWED.video.slice(0, 5)).toEqual(["seedance_2_5", "seedance_2_6", "seedance_2_6_flash", "seedance_2_0", "seedance_2_0_mini"]);
   for (const code of added) expect(inferModelType(code)).toBe("video");
   bar("video", "seedance_2_5", ALLOWED.video.map((code) => m(code, MODEL_DISPLAY_NAMES[code] ?? code)));
   // 계열 순서 = Jay 11-27 시안(Seedance·MAGI·MiniMax·Kling·Google·Wan) + 12-08 Happy Wan 추가 → 12-09 Jay 가 MAGI 와 자리 바꿈 → 12-16 Kling 을 Happy Wan 다음으로
   //  → 12-18 Muse 를 Kling 바로 뒤에
   expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Seedance", "Happy Wan", "Kling", "Muse", "MAGI", "MiniMax", "Gemini Omni", "Wan"]);
-  expect(rowNames()).toEqual(["Seedance 2.5", "Seedance 2.0", "Seedance 2.0 Fast", "Seedance 2.0 Mini"]); // 2.0 은 Fast 변형 줄이 따로
+  expect(rowNames()).toEqual(["Seedance 2.5", "Seedance 2.6", "Seedance 2.6 Flash", "Seedance 2.0", "Seedance 2.0 Fast", "Seedance 2.0 Mini"]); // 2.0 은 Fast 변형 줄이 따로
   const rowsOf = (i: number) => { act(() => tabs()[i].click()); return rowNames(); };
   expect(rowsOf(1)).toEqual(["Happy Wan", "Happy Wan Prime"]);
   expect(host.querySelectorAll(".sl-dropdown .sl-dd-item.has-ic svg.sl-fam-ic")).toHaveLength(2); // 줄마다 Happy Wan 아이콘
   expect(rowsOf(2)).toEqual(["Kling 4.5 Preview", "Kling 4.0", "Kling 4.0 Flash"]); // 계열 안 새 판이 먼저(12-15)
   expect(rowsOf(3)).toEqual(["Muse Video 2.0"]);
-  expect(rowsOf(4)).toEqual(["MAGI-2"]);
+  expect(rowsOf(4)).toEqual(["MAGI-2.5", "MAGI-2"]);
   expect(rowsOf(5)).toEqual(["MiniMax H3", "MiniMax H3 Max"]);
   expect(rowsOf(6)).toEqual(["Gemini Omni Flash 1.2"]);
   expect(rowsOf(7)).toEqual(["Wan 3.0", "Wan 3.0 Prime"]);
@@ -167,6 +168,7 @@ it("계열을 모르는 모델이 섞이면 기존 평평한 목록(타일·아�
 
 it("오디오: 모델 코드로 Seed·ElevenLabs·Qwen 계열, Text to Speech 는 엔진(variant)마다 ElevenLabs·MiniMax·Seed 로 가른다", () => {
   expect(modelFamily("seed_audio")).toBe("seed");
+  expect(modelFamily("seed_audio_1_5")).toBe("seed");
   expect(modelFamily("elevenlabs_v4_turbo")).toBe("eleven");
   expect(modelFamily("qwen_audio_tts")).toBe("qwen");
   expect(modelFamily("text2speech_v2")).toBeNull(); // 모델 코드 하나라 줄(엔진)로만 가를 수 있다
@@ -182,11 +184,11 @@ it("오디오 목록: 타일 4개(Seed·ElevenLabs·Qwen·MiniMax), 고른 엔�
   bar("audio", "seed_audio", audio);
   expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Seed", "ElevenLabs", "Qwen", "MiniMax"]);
   expect(tabs()[0].classList.contains("on")).toBe(true); // 고른 Seed Audio 의 계열
-  expect(rowNames()).toEqual(["Seed Audio 1.0", "Seed Speech"]);
-  expect(host.querySelectorAll(".sl-dropdown .sl-dd-item.has-ic svg.sl-fam-ic")).toHaveLength(2);
-  expect(host.querySelectorAll(".sl-dropdown .sl-model-description")).toHaveLength(2); // 설명 글은 그대로
+  expect(rowNames()).toEqual(["Seed Audio 1.0", "Seed Audio 1.5", "Seed Speech"]);
+  expect(host.querySelectorAll(".sl-dropdown .sl-dd-item.has-ic svg.sl-fam-ic")).toHaveLength(3);
+  expect(host.querySelectorAll(".sl-dropdown .sl-model-description")).toHaveLength(3); // 설명 글은 그대로
   expect(host.querySelector(".sl-dropdown")!.classList.contains("sl-dd-wide")).toBe(true); // 오디오 목록은 넓혀 설명이 한 줄에(A안)
-  expect(host.querySelectorAll(".sl-dropdown .sl-dd-item .sl-dd-text > small")).toHaveLength(2); // 설명은 이름 아래
+  expect(host.querySelectorAll(".sl-dropdown .sl-dd-item .sl-dd-text > small")).toHaveLength(3); // 설명은 이름 아래
   const rowsOf = (i: number) => { act(() => tabs()[i].click()); return rowNames(); };
   expect(rowsOf(1)).toEqual(["ElevenLabs v4", "ElevenLabs v4 Turbo", "ElevenLabs v3"]);
   expect(rowsOf(2)).toEqual(["Qwen Audio 3.0 TTS"]);

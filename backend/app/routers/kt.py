@@ -517,6 +517,7 @@ def resume(request: Request, defer: bool = False):
         ask_until = monotonic() + 10  # 새 화면은 20초에 목록을 끊는다 — 넘으면 남은 접수는 묻지 않고 주고, 단건 조회가 잇는다
         for file in kt_submit.folder(account).glob("*.json"):
             record = kt_submit._read(file)
+            retry |= "denied" in record  # 못 읽은 기록이 있으면 다 받은 것이 아니다
             link = record.get("context")
             if (not link or record["state"] not in ("accepted", "done") or link.get("database") != database
                     or not kt_submit.ID.fullmatch(file.stem)):

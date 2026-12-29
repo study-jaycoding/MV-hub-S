@@ -300,8 +300,8 @@ export function buildSpotlightCreateBody({
   if (!cliPrompt && model === "kling_4_5_preview" && refs.some((ref) => ref.role !== "@Start" && ref.role !== "@End")) {
     return { body: null, error: t("참고 이미지를 쓰면 프롬프트 글이 필요합니다") };
   }
-  // Muse 두 모델은 참고만으로 만들 수 없다 — 글이 늘 필수(배포 1218d 리뷰 F-03, 에이전트 _PROMPT_REQUIRED_MODELS·서버 models 와 같은 표)
-  if ((!cliPrompt || cliPrompt === "(no text)") && (model === "muse_image_2_0" || model === "muse_video_2_0")) {
+  // Muse 두 모델과 MAGI-2.5 는 참고만으로 만들 수 없다 — 글이 늘 필수(배포 1218d 리뷰 F-03, 에이전트 _PROMPT_REQUIRED_MODELS·서버 models 와 같은 표)
+  if ((!cliPrompt || cliPrompt === "(no text)") && (model === "muse_image_2_0" || model === "muse_video_2_0" || model === "magi_2_5")) {
     return { body: null, error: t("이 모델은 프롬프트 글이 있어야 합니다") };
   }
 
@@ -338,7 +338,7 @@ export function buildSpotlightCreateBody({
 // Wan 3.0·Prime 224 실패·240 성공). 에이전트(agent_push._reference_image_error)가 같은 값으로 한 번 더 막는다.
 // 프롬프트를 필수로 요구하는 프레임 모델(CLI `model get` 의 required: Gemini·Wan·Prime·H3 Max·MAGI-2·Happy Wan·Prime). Kling·Flash·H3 는 선택이다.
 const FRAME_PROMPT_REQUIRED_MODELS: ReadonlySet<string> = new Set([
-  "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3_max", "magi_2", "happy_wan", "happy_wan_prime",
+  "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3_max", "magi_2", "magi_2_5", "happy_wan", "happy_wan_prime",
 ]);
 
 const MIN_REF_IMAGE_SIDE: Record<string, number> = { kling4_0: 300, kling_4_0_flash: 300, wan3_0: 240, wan3_0_prime: 240 };

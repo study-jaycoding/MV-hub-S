@@ -29,6 +29,54 @@ from test_agent_contracts import _load_agent
 from test_agent_tracking_budget import FakeClock
 
 
+@pytest.mark.parametrize("model,sent,remote", [
+    # 앱이 적는 역할 → 힉스필드 응답의 역할(2026-12-29 완료 요청 145건 실측)
+    ("magi_2_5", ["@Image1"], ["image"]),
+    ("seedance_2_6_flash", ["@Video1"], ["video"]),
+    ("seed_audio_1_5", ["@Audio1"], ["audio"]),
+    ("seedance_2_5", ["@Image1", "@Image2", "@Video1"], ["image", "video", "image"]),
+    ("kling4_0", ["@Start", "@End"], ["start_image", "end_image"]),
+    ("seedance_2_6", ["image_references", "@Image10"], ["image", "image"]),
+])
+def test_request_with_references_finds_its_own_job_and_no_other_kind(model, sent, remote):
+    agent = _load_agent()
+    refs = [{"type": "image", "role": role} for role in sent]
+    request = {"id": "rid", "submission_started_at": "2026-12-29 00:00:00",
+               "fingerprint": agent._submission_fingerprint(model, "same", {}, set(), refs)}
+
+    def job(roles):
+        return {"id": "own", "job_type": model, "created_at": "2026-12-29T00:00:01Z",
+                "params": {"prompt": "same", "medias": [{"role": role} for role in roles]}}
+
+    with patch.object(agent, "_read_generate_json", return_value=[job(remote)]), \
+         patch.object(agent, "_report_recovery_probe",
+                      return_value={"outcome": "unique", "job_id": "own"}) as report, \
+         patch.object(agent, "_anchor", return_value=True) as anchor:
+        agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]}))
+    report.assert_called_once_with("hub", "token", "rid", "unique", 1, "own", submission_token=None)
+    anchor.assert_called_once()
+    # 개수나 종류가 다르면 다른 작업이다 — 시작 프레임과 참고 그림도 구분한다
+    for other in (remote + ["image"], [*remote[1:], "start_image" if remote[0] != "start_image" else "image"]):
+        assert agent._matches_submission_fingerprint(request, job(other)) is False
+
+
+@pytest.mark.parametrize("mode,remote,matches", [
+    ("video_edit", {"duration": 3}, True),  # 수정은 넣은 영상 길이가 적힌다
+    ("video_edit", {"resolution": "1080p"}, False),
+    ("video_edit", {"aspect_ratio": "16:9"}, False),
+    ("video_extend", {"duration": 3}, False),  # 늘리기의 길이는 고른 값이다
+    ("generate", {"duration": 3}, False),
+])
+def test_edit_ignores_only_the_duration(mode, remote, matches):
+    agent = _load_agent()
+    sent = {"mode": mode, "duration": 2, "aspect_ratio": "auto", "resolution": "720p"}
+    request = {"submission_started_at": "2026-12-07 23:25:06",
+               "fingerprint": agent._submission_fingerprint("happy_wan", "green", sent, set(sent), [{"type": "video", "role": "@Video1"}])}
+    job = {"id": "own", "job_type": "happy_wan", "created_at": "2026-12-07T23:25:14Z",
+           "params": {**sent, **remote, "prompt": "green", "medias": [{"role": "video"}]}}
+    assert agent._matches_submission_fingerprint(request, job) is matches
+
+
 def test_kling_fresh_probe_missing_draft_flag_is_unreachable():
     agent = _load_agent()
     model = "kling_4_5_preview"

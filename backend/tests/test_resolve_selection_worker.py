@@ -466,6 +466,7 @@ class ResolveSelectionWorkerTests(unittest.TestCase):
         # t=0 신호 → 바퀴1 읽기 · t=1.5 바퀴2(변경 중, 2초 전이라 신호 없음) · t=3.0 신호 → 바퀴3(변경 중) · t=4.5 바퀴4 읽기
         self.assertEqual(events, ["hold", "release", "beat", "hold", "release", "busy", "beat", "busy", "hold", "release"])
 
+    @mock.patch.dict(vars(resolve_selection_worker))  # 다시 불러오면 함수까지 새것이 된다 — 끝나면 원래 것으로
     def test_poll_interval_defaults_to_fifty_ms_with_same_lower_bound(self):
         variable = "CONTENT_HUB_RESOLVE_SELECTION_POLL_SECONDS"
         try:

@@ -323,11 +323,14 @@ def _should_invalidate_reference_cache(error: str | None) -> bool:
 
 # 아래 오디오 정의는 backend/app/models.py 와 같아야 한다(에이전트는 단일 파일이라 공유하지 못한다 — 정의 일치 시험이 지킨다).
 MEDIA_V2_MODELS = frozenset({"draw_to_video", "text2speech_v2"})
-AUDIO_MODELS_V1 = frozenset({"seed_audio", "elevenlabs_v4", "elevenlabs_v4_turbo", "qwen_audio_tts"})
+SEED_AUDIO_MODELS = frozenset({"seed_audio", "seed_audio_1_5"})  # 목소리 없이 참고로도 만드는 음성 모델
+AUDIO_MODELS_V1 = SEED_AUDIO_MODELS | {"elevenlabs_v4", "elevenlabs_v4_turbo", "qwen_audio_tts"}
 TTS_MODELS = AUDIO_MODELS_V1 | {"text2speech_v2"}
+SEED_AUDIO_RANGES = {"speech_rate": (-50, 100), "pitch_rate": (-12, 12), "loudness_rate": (-50, 100)}
 AUDIO_PARAMS = {
     "text2speech_v2": {"variant", "voice_id", "voice_type"},
     "seed_audio": {"voice_id", "voice_type", "format", "sample_rate", "speech_rate", "pitch_rate", "loudness_rate"},
+    "seed_audio_1_5": {"voice_id", "voice_type", "format", "sample_rate", "speech_rate", "pitch_rate", "loudness_rate"},
     "elevenlabs_v4": {"voice_id", "voice_type", "stability", "similarity_boost"},
     "elevenlabs_v4_turbo": {"voice_id", "voice_type", "stability", "similarity_boost"},
     "qwen_audio_tts": {"voice_id", "voice_type", "instruction", "language", "speech_rate", "pitch_rate", "volume", "format", "sample_rate", "seed"},
@@ -337,8 +340,14 @@ AUDIO_PARAMS = {
 def audio_reference_error(model: str, params: dict, references: list) -> str | None:
     if model not in TTS_MODELS:
         return None
-    if model != "seed_audio":
+    if model not in SEED_AUDIO_MODELS:
         return "이 음성 모델에는 레퍼런스를 사용할 수 없습니다" if references else None
+    if model == "seed_audio_1_5":  # 이미지 참고 없음 · 목소리와 오디오를 합쳐 6개(2026-12-29 CLI 규칙)
+        if any(r.get("type") != "audio" or not r.get("file_path") for r in references):
+            return "Seed Audio 1.5에는 오디오 파일만 사용할 수 있습니다"
+        if len(references) > (5 if params.get("voice_id") else 6):
+            return "Seed Audio 1.5의 오디오 레퍼런스는 목소리 선택 시 5개, 미선택 시 6개까지 사용할 수 있습니다"
+        return None
     images = sum(r.get("type") == "image" for r in references)
     audios = sum(r.get("type") == "audio" for r in references)
     if images + audios != len(references) or any(not r.get("file_path") for r in references):
@@ -384,7 +393,7 @@ def _validate_audio_request(model: str, prompt: str, params: dict, references: l
             raise ValueError("지원하지 않는 음성 생성 옵션입니다")
         voice = params.get("voice_id")
         voice_type = params.get("voice_type")
-        if model != "seed_audio" or voice is not None or voice_type is not None:
+        if model not in SEED_AUDIO_MODELS or voice is not None or voice_type is not None:
             if not isinstance(voice, str) or not voice.strip() or voice_type != "preset":
                 raise ValueError("공식 프리셋 목소리를 선택하세요")
         error = audio_reference_error(model, params, references)
@@ -392,14 +401,18 @@ def _validate_audio_request(model: str, prompt: str, params: dict, references: l
             raise ValueError(error)
         for key, value in params.items():
             if key in {"stability", "similarity_boost", "speech_rate", "pitch_rate", "loudness_rate", "volume", "seed", "sample_rate"}:
-                integer = key in {"volume", "seed", "loudness_rate", "sample_rate"} or model == "seed_audio"
+                integer = key in {"volume", "seed", "loudness_rate", "sample_rate"} or model in SEED_AUDIO_MODELS
                 if (isinstance(value, bool) or not isinstance(value, (int, float)) or isinstance(value, float) and not math.isfinite(value)
                         or integer and not isinstance(value, int)):
                     raise ValueError("음성 생성 숫자 옵션을 확인하세요")
+                if model == "seed_audio_1_5" and key in SEED_AUDIO_RANGES and not SEED_AUDIO_RANGES[key][0] <= value <= SEED_AUDIO_RANGES[key][1]:
+                    raise ValueError("속도·높낮이·소리 크기가 고를 수 있는 범위를 벗어났습니다")
                 if key in {"stability", "similarity_boost"} and not 0 <= value <= 1:
                     raise ValueError("안정성과 유사도는 0~100% 범위에서 선택하세요")
             elif not isinstance(value, str):
                 raise ValueError("음성 생성 옵션의 형식이 올바르지 않습니다")
+        if model == "seed_audio_1_5" and params.get("format") == "ogg_opus" and params.get("sample_rate") not in (None, 48000):
+            raise ValueError("ogg_opus 는 48000Hz 로만 만들 수 있습니다")
         if "language" in params and params["language"] not in {"zh", "en", "fr", "de", "ja", "ko", "ru", "pt", "th", "id", "vi", "it", "ms"}:
             raise ValueError("지원하지 않는 음성 언어입니다")
 
@@ -1511,6 +1524,13 @@ def _job_reference_roles(medias) -> list[str]:
     return sorted(roles)
 
 
+def _recovery_role(role) -> str:
+    """대조용 역할 — 앱은 image1·start·imagereferences 로, HF 응답은 image·startimage 로 적는다(2026-12-29 실측 145건).
+    저장 지문은 그대로 두고 비교할 때만 맞춘다. 서버 repo/generations._probe_role_kind 와 같은 규칙."""
+    role = re.sub(r"(references|\d+)$", "", str(role))
+    return {"start": "startimage", "end": "endimage"}.get(role, role)
+
+
 # 단일 파일로 배포하므로 서버 seedance_draft.DRAFT_MODELS와 같은 값을 둔다.
 _DRAFT_MODELS = {
     "seedance_2_5": {"resolution": "480p", "finishes": ("1080p", "4k"), "remote_options": False,
@@ -1604,12 +1624,14 @@ def _matches_submission_fingerprint(request: dict, job: dict) -> bool | None:
     for key, expected in options.items():
         if draft_request and key in ("draft", "resolution", "draft_job_id"):
             continue  # 식별값은 위에서 누락과 충돌을 구분했다.
+        if key == "duration" and options.get("mode") == "video_edit":
+            continue  # 수정은 넣은 영상 길이가 적힌다(Happy Wan 2초 → 3초, 2026-12-07 실측). 서버 _probe_key 도 같은 규칙.
         # HF 목록이 기본값을 생략할 수 있어 없는 키는 중립으로 둔다. 명시된 값의 충돌은 제외한다.
         if key in params and _probe_value(params[key]) != _probe_value(expected):
             return False
 
-    expected_roles = sorted(str(role) for role in (fingerprint.get("reference_roles") or []))
-    candidate_roles = _job_reference_roles(params.get("medias"))
+    expected_roles = sorted(_recovery_role(role) for role in (fingerprint.get("reference_roles") or []))
+    candidate_roles = sorted(_recovery_role(role) for role in _job_reference_roles(params.get("medias")))
     if model in UPSCALE_MODELS:
         # 응답은 원본을 video·video_references 어느 쪽으로도 적을 수 있다 — 업스케일은 종류로만 맞춘다(Codex 독립 리뷰 1차 중간)
         candidate_roles = sorted(_upscale_role(role) for role in candidate_roles)
@@ -1886,7 +1908,7 @@ _ROLE_TO_FLAG = {
 
 def _role_flag(role: str) -> str:
     key = (role or "").lower()
-    if key in {"video", "image_references", "video_references", "input_video"}:
+    if key in {"video", "audio", "image_references", "video_references", "audio_references", "input_video"}:
         return "--" + key.replace("_", "-")
     for prefix, flag in _ROLE_TO_FLAG.items():
         if key.startswith(prefix):
@@ -1981,14 +2003,19 @@ def _refs_for_cli(model: str, refs: list) -> tuple[list, str | None]:
     return [ref for ref in refs if isinstance(ref, dict)], None
 
 
-# Seedance 2.5 mode 보정(2026-09-09). 힉스필드 잡 기록(generate list)에는 mode 가 없고 동기화가 params 를 그 값으로
+# mode 가 t2v·omni_reference·video_edit·video_extension 인 영상 모델(화면 seedancePrompt.OMNI_MODE_MODELS 와 같은 표).
+#  네 모델 모두 2026-12-29 견적: t2v 는 참고를 거부, 길이 4~30초, extension_mode 는 video_extension 에서만·늘 필수.
+_OMNI_MODE_MODELS = frozenset({"seedance_2_5", "seedance_2_6", "seedance_2_6_flash", "magi_2_5"})
+
+
+# 위 모델의 mode 보정(2026-09-09 Seedance 2.5). 힉스필드 잡 기록(generate list)에는 mode 가 없고 동기화가 params 를 그 값으로
 # 덮어써, 재생성·레시피→씬·모델 카드가 복사한 params 는 mode 가 빈다. CLI 기본 t2v 는 레퍼런스를 거부한다
 # ("mode 't2v' does not accept reference media"). 레퍼런스가 실제로 붙는지 최종적으로 아는 곳이 여기뿐이라 제출 직전에
 # 맞춘다. video_edit·video_extension 은 사용자가 고른 것이니 두고, mode enum 에 omni_reference 가 있는 모델만 —
 # seedance_2_0 의 mode 는 다른 enum(fast 등)이라 건드리지 않는다. 시작·끝 프레임도 omni 입력으로 센다.
 def _seedance_mode_for_refs(model: str, params: dict, refs: list, mode_enum: set) -> tuple[dict, str | None]:
     """(보정된 params, 안내문|None). 바꿀 게 없으면 원본 그대로."""
-    if not _uses_single_start_image(model) or "omni_reference" not in mode_enum:
+    if model not in _OMNI_MODE_MODELS or "omni_reference" not in mode_enum:
         return params, None
     has_media = any(isinstance(ref, dict) and ref.get("file_path")
                     and (_is_omni_media_ref(ref) or _is_start_ref(ref) or _is_end_ref(ref)) for ref in refs)
@@ -2031,9 +2058,9 @@ _AUDIO_NEEDS_VISUAL_MODELS = frozenset({"minimax_h3", "minimax_h3_max"})
 #  · 시작·끝 프레임(@Start·@End): 끝은 시작과 함께 · Kling 4.0 Flash 는 끝 프레임 없음 · Gemini·Wan·MiniMax 는 프레임을 다른 참조와 못 섞음
 #    · Gemini 의 시작+끝(image-to-video)은 10초까지(시작만이면 15초까지)
 _REFERENCE_MAX_SECONDS = {"gemini_omni_flash_1_2": (10, frozenset({"reference-to-video", "extend"}))}
-#    · MAGI-2 도 프레임과 다른 참조를 못 섞는다(CLI 1.2.2 `model get magi_2` 규칙, 2026-11-27)
+#    · MAGI-2·2.5 도 프레임과 다른 참조를 못 섞는다(CLI `model get` 규칙, 2026-11-27 · 2.5 는 2026-12-29 견적)
 #    · Kling 4.5 Preview 도 프레임과 참고 이미지를 못 섞는다(힉스필드 설명 "Cannot be combined with start_image or end_image", 2026-12-18)
-_NO_FRAME_MIX_MODELS = frozenset({"gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2",
+_NO_FRAME_MIX_MODELS = frozenset({"gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2", "magi_2_5",
                                   "happy_wan", "happy_wan_prime", "kling_4_5_preview"})
 _FRAME_MODELS = _NO_FRAME_MIX_MODELS | {"kling4_0", "kling_4_0_flash"}
 #    · Happy Wan·Prime 은 끝 프레임만 넣어도 된다(힉스필드 설명 "end_image can be used alone" · 2026-12-08 견적 통과) · Kling 4.5 Preview 도(2026-12-15 견적)
@@ -2051,17 +2078,21 @@ _REF_COUNT_LIMITS = {
     "minimax_h3": {"image": 9, "video": 3, "audio": 3}, "minimax_h3_max": {"image": 9, "video": 3, "audio": 3},
     "seedance_2_0": {"image": 9, "video": 3, "audio": 3}, "seedance_2_0_mini": {"image": 9, "video": 3, "audio": 3},
     "seedance_2_5": {"image": 30, "video": 10, "audio": 10},  # 영상·오디오는 힉스필드 모델 설명 값
+    # 2026-12-29 CLI 규칙·힉스필드 설명 값(2.6 이미지 31·합계 51, Flash 이미지 11·영상 6 은 견적이 거부)
+    "seedance_2_6": {"image": 30, "video": 10, "audio": 10}, "seedance_2_6_flash": {"image": 10, "video": 5, "audio": 5},
     "nano_banana_2_lite": {"image": 14}, "nano_banana_pro": {"image": 14},
     "nano_banana_3": {"image": 14, "video": 10},  # 힉스필드 모델 설명 값(2026-12-09) — 경계는 재지 않았다
     "seedream_5_5": {"image": 10}, "seedream_v5_pro": {"image": 10}, "seedream_5_0_flash": {"image": 10},
     "magi_2": {"image": 10, "video": 5, "audio": 5},  # 힉스필드 모델 목록 값(2026-11-27) — 견적은 개수를 안 재 실제 경계는 미확인
+    "magi_2_5": {"video": 10},  # 2026-12-29 견적이 11 을 거부. 이미지·오디오 한도는 어디에도 안 적혀 있고 101·51 도 견적 통과라 적지 않는다
     # 힉스필드 모델 정보 값 · 2026-12-08 실제 생성으로 확인: 50+10+10 을 함께 넣어도 생성됨, 이미지 51·오디오 11 은 create 가 거절
     "happy_wan": {"image": 50, "video": 10, "audio": 10}, "happy_wan_prime": {"image": 50, "video": 10, "audio": 10},
     "kling_4_5_preview": {"image": 10},  # 힉스필드 설명 "Up to 10 reference images"(2026-12-18) · 영상·오디오는 _IMAGE_REFS_ONLY_MODELS
     # Muse(Meta) 2.0 — 힉스필드 모델 설명 값(2026-12-18). 실제 거절 경계는 재지 않았다.
     "muse_image_2_0": {"image": 10}, "muse_video_2_0": {"image": 20, "video": 5, "audio": 5},
 }
-_REF_TOTAL_LIMITS = {"seedance_2_0": 12, "seedance_2_0_mini": 12, "minimax_h3_max": 12, "seedance_2_5": 50}
+_REF_TOTAL_LIMITS = {"seedance_2_0": 12, "seedance_2_0_mini": 12, "minimax_h3_max": 12, "seedance_2_5": 50,
+                     "seedance_2_6": 50, "seedance_2_6_flash": 50}
 # 모든 모델 공통 레퍼런스 합계 상한 — 서버 제출 허가(models.MAX_SUBMITTED_REFS)와 같은 값. 넘으면 서버가 422 로 거절해 작업이 대기로 돌아간다.
 _MAX_TOTAL_REFS = 70
 
@@ -2103,24 +2134,24 @@ def _video_mode_reference_error(model: str, params: dict, media: list, frames: i
     wan = model in _WAN_VIDEO_MODELS
     muse = model == "muse_video_2_0"
     gemini = model == "gemini_omni_flash_1_2"
-    seedance = model == "seedance_2_5"
-    if seedance and frames and mode != "omni_reference":
+    omni = model in _OMNI_MODE_MODELS
+    if omni and frames and mode != "omni_reference":
         return "첫/끝 프레임은 레퍼런스 모드에서만 쓸 수 있습니다"
-    edit = ((wan or muse or seedance) and mode == "video_edit") or (gemini and mode == "edit")
+    edit = ((wan or muse or omni) and mode == "video_edit") or (gemini and mode == "edit")
     extend = ((wan or muse) and mode == "video_extend") or (gemini and mode == "extend")
     if (edit or (extend and gemini)) and videos != 1:
         return "이 모드에는 영상 레퍼런스가 정확히 1개 필요합니다"
     # Muse 늘리기는 첫 영상을 이어 가고 나머지 영상·이미지·오디오를 참고로 받는다(2026-12-22 model get 규칙·힉스필드 설명)
     if extend and not muse and videos != len(media):
         return "이 모드에는 영상 레퍼런스만 넣을 수 있습니다"
-    if ((extend and not gemini) or (seedance and mode == "video_extension")
+    if ((extend and not gemini) or (omni and mode == "video_extension")
             or (model in _KLING_IMAGE_MODELS and mode == "video-edit")) and not videos:
         return "이 모드에는 영상 레퍼런스가 1개 이상 필요합니다"
     if frames and ((edit and (wan or gemini)) or (extend and muse)):
         return "이 모드에는 시작·끝 프레임을 넣을 수 없습니다"
     if edit and muse and any(_ref_kind(ref) == "audio" for ref in media):
         return "이 모드에는 오디오 레퍼런스를 넣을 수 없습니다"
-    if seedance and mode == "video_extension" and not str(params.get("extension_mode") or "").strip():
+    if omni and mode == "video_extension" and not str(params.get("extension_mode") or "").strip():
         return "이어붙일 방향(extension_mode)을 선택해 주세요"
     return None
 
@@ -2159,7 +2190,7 @@ def _reference_rule_error(model: str, params: dict, refs: list) -> str | None:
         if model in _NO_FRAME_MIX_MODELS and any(not (_is_start_ref(r) or _is_end_ref(r)) for r in media):
             return "시작·끝 프레임은 다른 레퍼런스와 함께 쓸 수 없습니다"
         # 시작·끝 칸은 스칼라라 두 번째 프레임은 CLI 에 보내지 않는다.
-        if model in (_IMAGE_REFS_ONLY_MODELS | _KLING_IMAGE_MODELS | {"gemini_omni_flash_1_2"}) and (start > 1 or end > 1):
+        if model in (_IMAGE_REFS_ONLY_MODELS | _KLING_IMAGE_MODELS | {"gemini_omni_flash_1_2", "magi_2_5"}) and (start > 1 or end > 1):
             return "시작·끝 프레임은 한 장씩만 넣을 수 있습니다"
     cap = _REFERENCE_MAX_SECONDS.get(model)
     duration = _duration_number(params.get("duration")) if cap else None
@@ -2172,7 +2203,7 @@ def _reference_rule_error(model: str, params: dict, refs: list) -> str | None:
 
 def _strip_closed_model_gates(model: str, params: dict) -> None:
     # 브라우저를 거치지 않은 요청도 닫힌 칸은 플래그와 지문에 싣지 않는다.
-    if model == "seedance_2_5" and params.get("mode") != "video_extension":
+    if model in _OMNI_MODE_MODELS and params.get("mode") != "video_extension":
         params.pop("extension_mode", None)
     if model == "happy_wan_prime" and params.get("resolution") != "4k":
         params.pop("dynamic_range", None)
@@ -2210,6 +2241,15 @@ def _model_option_error(model: str, params: dict, prompt: str, refs: list) -> st
         duration = _duration_number(params["duration"])
         if duration is None or not (duration == -1 or (2 <= duration <= 30 and duration.is_integer())):
             return "영상 길이는 -1 또는 2~30초로 설정해야 합니다"
+    if model in _OMNI_MODE_MODELS:
+        # 저장된 카드·MCP 는 길이 막대와 화질 칩을 거치지 않는다(예: 2.6 의 4k 를 Flash 로 옮긴 값).
+        if params.get("duration") is not None:
+            duration = _duration_number(params["duration"])
+            if duration is None or not (4 <= duration <= 30 and duration.is_integer()):
+                return "영상 길이는 4~30초로 설정해야 합니다"
+        choices = _param_enum(model, "resolution")
+        if resolution and choices and str(resolution) not in choices:
+            return "이 모델에서 고를 수 없는 화질입니다"
     return None
 
 
@@ -2237,12 +2277,12 @@ def _placeholder_prompt_is_optional(model: str, params: dict, refs: list) -> boo
     return model in _KLING_IMAGE_MODELS and params.get("mode") == "image-to-video"
 
 
-_PROMPT_REQUIRED_MODELS = frozenset({"muse_image_2_0", "muse_video_2_0"})  # 글이 늘 필수(화면 spotlightSubmit·서버 models 와 같은 표)
+_PROMPT_REQUIRED_MODELS = frozenset({"muse_image_2_0", "muse_video_2_0", "magi_2_5"})  # 글이 늘 필수(화면 spotlightSubmit·서버 models 와 같은 표)
 
 
 def _reference_prompt_error(model: str, prompt: str, refs: list) -> str | None:
     """Kling 4.5 Preview 는 참고 이미지(역할 없는 그림)를 쓰면 글이 필수다(힉스필드 설명) — 화면 spotlightSubmit 과 같은 검사.
-    Muse 두 모델은 참고만으로는 만들 수 없다 — 글이 늘 필수(배포 1218d 리뷰 F-03)."""
+    Muse 두 모델과 MAGI-2.5 는 참고만으로는 만들 수 없다 — 글이 늘 필수(배포 1218d 리뷰 F-03)."""
     if (prompt or "").strip() not in ("", _NO_TEXT_PLACEHOLDER):
         return None
     if model in _PROMPT_REQUIRED_MODELS:
@@ -3917,7 +3957,7 @@ def _submit_one_attempt(
         params = {"draft_job_id": params["draft_job_id"], "resolution": params["resolution"], "draft": False}
     elif not (draft_rule and params.get("draft_job_id")):
         mode_enum = _param_enum(model, "mode")
-        if model == "seedance_2_5" and not allowed_params and not mode_enum:
+        if model in _OMNI_MODE_MODELS and not allowed_params and not mode_enum:
             # 일시 스키마 조회 실패에도 이 모델의 프레임이 CLI 기본 t2v 로 새지 않게 한다.
             mode_enum = {"omni_reference"}
         params, mode_note = _seedance_mode_for_refs(model, params, refs, mode_enum)
@@ -4005,7 +4045,7 @@ def _submit_one_attempt(
             if media_role == "image":
                 expected_image_inputs += 1
             continue
-        flag = ("--audio-references" if ref.get("type") == "audio" else "--image-references") if model == "seed_audio" else _role_flag(ref.get("role"))
+        flag = ("--audio-references" if ref.get("type") == "audio" else "--image-references") if model in SEED_AUDIO_MODELS else _role_flag(ref.get("role"))
         arg = resolved
         if model in KLING_VIDEO_EDIT_MODELS and flag == "--video" and not _UUID_RE.fullmatch(resolved):
             # Kling 이 받지 못할 수 있는 영상은 H.264 사본으로(원본·지문·로컬 보관은 원본 그대로) — 제출 허가 전이라 실패해도 과금 없음.

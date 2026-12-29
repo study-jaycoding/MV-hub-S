@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 import json
+import re
 import sqlite3
 import time
 from typing import Any, Callable, Literal, Optional, Sequence
@@ -648,9 +649,18 @@ def _probe_fingerprint(raw):
     return value if isinstance(value, dict) else {}
 
 
+def _probe_role_kind(role):
+    """작업자 agent_push._recovery_role 과 같은 규칙 — 표기만 다른 같은 요청을 알아본다."""
+    role = re.sub(r"(references|\d+)$", "", str(role))
+    return {"start": "startimage", "end": "endimage"}.get(role, role)
+
+
 def _probe_key(fingerprint):
-    return (fingerprint.get("model"), fingerprint.get("prompt_sha256"), fingerprint.get("params") or {},
-            sorted(fingerprint.get("reference_roles") or []))
+    params = dict(fingerprint.get("params") or {})
+    if params.get("mode") == "video_edit":
+        params.pop("duration", None)  # 작업자 대조도 수정의 길이는 보지 않는다 — 길이만 다른 두 요청은 한 결과를 다툰다
+    return (fingerprint.get("model"), fingerprint.get("prompt_sha256"), params,
+            sorted(_probe_role_kind(role) for role in fingerprint.get("reference_roles") or []))
 
 
 def _probe_candidate_outcome(conn, current, fingerprint, job_id):

@@ -41,8 +41,8 @@ describe("프롬프트 — 트레이·인라인 오디오", () => {
     expect(out.body?.references?.[1].source_gen_id).toBe("g-tts");
   });
 
-  it("Seed Audio: 오디오 참고 → audio_references", () => {
-    const out = buildSpotlightCreateBody({ ...base, model: "seed_audio", text: "새 대본", optionValues: {},
+  it.each(["seed_audio", "seed_audio_1_5"])("%s: 오디오 참고 → audio_references", (model) => {
+    const out = buildSpotlightCreateBody({ ...base, model, text: "새 대본", optionValues: {},
       trayRefs: [AUD], inlineRefs: [] });
     expect(out.error).toBeNull();
     expect(refsOf(out)).toEqual([["audio", "audio_references"]]);
