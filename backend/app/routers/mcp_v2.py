@@ -31,7 +31,8 @@ from ..db_paths import get_db_path
 from ..deps import account_actor_uid, actor_id, current_account, resolve_agent_account, expected_account_differs, session_token, realtime_scope
 from ..emailnorm import norm_email
 from ..mcp_models import StrictModel
-from ..models import GenRequestIn, WorkspaceContext, prompt_reference_rule_error, seedance_audio_reference_error
+from ..models import (AUDIO_MODELS_V1, GenRequestIn, WorkspaceContext, prompt_reference_rule_error,
+                      seedance_audio_reference_error, validate_media_request)
 from ..repo import mcp_v2 as store
 from ..services import agent_chat, auth, cli_bridge, thumbs, reference_match, upload_limits, asset_tree
 from ..services import mcp_screen
@@ -1075,6 +1076,11 @@ async def _validate_items(ctx, items, ws):
         rule_error = prompt_reference_rule_error(item["model"], item.get("prompt") or "", item["references"])
         if rule_error:
             raise HTTPException(422, rule_error, headers={"X-MVHub-MCP-Error": "invalid_input"})
+        if item["model"] in AUDIO_MODELS_V1:
+            try:
+                validate_media_request(item["model"], item.get("prompt") or "", item["params"], item["references"])
+            except ValueError as exc:
+                raise HTTPException(422, str(exc), headers={"X-MVHub-MCP-Error": "invalid_input"}) from exc
     await asyncio.to_thread(_still_current, ctx)
     return ws
 

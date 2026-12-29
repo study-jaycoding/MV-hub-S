@@ -78,7 +78,7 @@ const button = (label: string) => {
 };
 const openModelList = () => act(() => (container.querySelector(".sl-chip") as HTMLButtonElement).click());
 const rowNames = () => [...container.querySelectorAll(".sl-dropdown .sl-dd-item")].map((b) => (b.getAttribute("aria-label") || b.textContent || "").trim());
-const audioNames = ["Seed Audio 1.0", "ElevenLabs v4", "ElevenLabs v4 Turbo", "ElevenLabs v3", "Qwen Audio 3.0 TTS", "MiniMax Speech 2.8 HD", "Seed Speech"];
+const audioNames = ["Seed Audio 1.0", "Seed Audio 1.5", "ElevenLabs v4", "ElevenLabs v4 Turbo", "ElevenLabs v3", "Qwen Audio 3.0 TTS", "MiniMax Speech 2.8 HD", "Seed Speech"];
 // 2026-11-19: 모델 목록이 계열 아이콘 타일(Seed·ElevenLabs·Qwen·MiniMax)로 나뉘어, 줄은 지금 보는 계열 것만 보인다 — 다른 계열 줄은 그 타일을 먼저 누른다.
 const famTab = (name: string) => container.querySelector<HTMLButtonElement>(`.sl-fam-tab[aria-label="${name}"]`);
 const pickFamily = (name: string) => act(() => famTab(name)!.click());
@@ -92,7 +92,7 @@ describe("오디오 엔진 줄 — 씬 모델 창", () => {
     openModelList();
     expect([...container.querySelectorAll(".sl-fam-tab")].map((tab) => tab.getAttribute("aria-label"))).toEqual(["Seed", "ElevenLabs", "Qwen", "MiniMax"]);
     expect(rowNames()).toEqual(["ElevenLabs v4", "ElevenLabs v4 Turbo", "ElevenLabs v3"]); // 고른 엔진(ElevenLabs v3)의 계열이 먼저 열린다
-    expect([...allRowNames()].sort()).toEqual([...audioNames].sort()); // 타일을 차례로 눌러 보면 7줄이 모두 있다
+    expect([...allRowNames()].sort()).toEqual([...audioNames].sort()); // 타일을 차례로 눌러 보면 8줄이 모두 있다
     act(() => button("저장").click());
     expect(saved[0]).toMatchObject({ model: "text2speech_v2", modelName: "ElevenLabs v3", params: { variant: "elevenlabs" } });
   });

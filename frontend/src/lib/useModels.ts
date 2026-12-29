@@ -27,6 +27,8 @@ export { activeConstraints, MODEL_CONSTRAINTS, PARAM_GATES, paramGateAllows, typ
 //        · 2026-12-15 Jay 추가: Kling 4.5 Preview(kling_4_5_preview — 3~45초·480p/1080p·시작/끝 프레임만·소리 없음, CLI 1.2.2 카탈로그) — Kling 계열 맨 앞
 //        · 2026-12-16 Jay: Kling 계열을 Happy Wan 바로 다음으로 → 계열 순서 = Seedance·Happy Wan·Kling·MAGI·MiniMax·Google(Gemini)·Wan
 //        · 2026-12-18 Jay 추가: Muse Image 2.0(muse_image_2_0, Meta — 이미지 맨 뒤)·Muse Video 2.0(muse_video_2_0, Meta — 4~30초·소리, Kling 바로 뒤)
+//        · 2026-12-29 Jay 추가: Seedance 2.6(seedance_2_6 — 4~30초·720p/1080p/4k)·2.6 Flash(seedance_2_6_flash — 720p/1080p, 2.6 의 약 1/5 값)는 기본 2.5 바로 뒤,
+//          MAGI-2.5(magi_2_5 — 영상 고치기·이어붙이기)는 MAGI-2 앞 · 오디오 Seed Audio 1.5(seed_audio_1_5 — 음성 생성만, 더빙·소리 분리는 아직)
 //   ※ Gemini Omni Flash(gemini_omni)는 2026-09-15 노출 제외(Jay 요청). CLI 카탈로그엔 남아 있고 이 목록에서만 뺐다 —
 //     이 모델로 만든 생성물은 0건이라 기존 카드 표시엔 영향 없다(DB 대조 확인).
 // 각 모델의 옵션은 CLI 스키마(get_model_params)로 동적 렌더 — 모델마다 다른 파라미터 자동 반영.
@@ -34,8 +36,8 @@ export { activeConstraints, MODEL_CONSTRAINTS, PARAM_GATES, paramGateAllows, typ
 //   ai_stylist/skin_enhancer/shots 변형도 표시명은 "Nano Banana Pro"지만 프리셋 전용(프롬프트 없음)이라 일반 드롭다운엔 제외.
 export const ALLOWED: Record<"image" | "video" | "audio", string[]> = {
   image: ["nano_banana_3", "nano_banana_2_1", "nano_banana_flash", "nano_banana_2_lite", "nano_banana_pro", "gpt_image_2_6", "gpt_image_2_6_flare", "gpt_image_2_5", "gpt_image_2", "seedream_5_5", "seedream_v5_pro", "seedream_5_0_flash", "seedream_v5_lite", "muse_image_2_0"],
-  video: ["seedance_2_5", "seedance_2_0", "seedance_2_0_mini", "happy_wan", "happy_wan_prime", "kling_4_5_preview", "kling4_0", "kling_4_0_flash", "muse_video_2_0", "magi_2", "minimax_h3", "minimax_h3_max", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime"],
-  audio: ["seed_audio", "elevenlabs_v4", "elevenlabs_v4_turbo", "text2speech_v2", "qwen_audio_tts"],
+  video: ["seedance_2_5", "seedance_2_6", "seedance_2_6_flash", "seedance_2_0", "seedance_2_0_mini", "happy_wan", "happy_wan_prime", "kling_4_5_preview", "kling4_0", "kling_4_0_flash", "muse_video_2_0", "magi_2_5", "magi_2", "minimax_h3", "minimax_h3_max", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime"],
+  audio: ["seed_audio", "seed_audio_1_5", "elevenlabs_v4", "elevenlabs_v4_turbo", "text2speech_v2", "qwen_audio_tts"],
 };
 
 /** 모델 키로 이미지/영상을 판정한다 — **한쪽 목록에만** 속할 때만 확정한다.
@@ -63,6 +65,7 @@ export function inferModelType(model: string | null | undefined): "image" | "vid
 // (우선순위: CLI 카탈로그 display_name > 이 교정맵 > 휴머나이즈). 모든 화면이 modelCatalog 로 일원화.
 export const MODEL_DISPLAY_NAMES: Record<string, string> = {
   seed_audio: "Seed Audio 1.0",
+  seed_audio_1_5: "Seed Audio 1.5",
   elevenlabs_v4: "ElevenLabs v4",
   elevenlabs_v4_turbo: "ElevenLabs v4 Turbo",
   qwen_audio_tts: "Qwen Audio 3.0 TTS",
@@ -84,6 +87,8 @@ export const MODEL_DISPLAY_NAMES: Record<string, string> = {
   seedream_5_0_flash: "Seedream 5.0 Flash",
   seedream_v5_lite: "Seedream 5.0 Lite",
   seedance_2_5: "Seedance 2.5",
+  seedance_2_6: "Seedance 2.6",
+  seedance_2_6_flash: "Seedance 2.6 Flash",
   seedance_2_0: "Seedance 2.0",
   seedance_2_0_mini: "Seedance 2.0 Mini",
   kling_4_5_preview: "Kling 4.5 Preview",
@@ -95,6 +100,7 @@ export const MODEL_DISPLAY_NAMES: Record<string, string> = {
   minimax_h3: "MiniMax H3",
   minimax_h3_max: "MiniMax H3 Max",
   magi_2: "MAGI-2",
+  magi_2_5: "MAGI-2.5",
   happy_wan: "Happy Wan",
   happy_wan_prime: "Happy Wan Prime",
   muse_image_2_0: "Muse Image 2.0",
@@ -130,6 +136,8 @@ export const MODEL_HIDDEN_PARAMS: Record<string, ReadonlySet<string>> = {
   // Kling 4.0 계열 kling_element_ids 는 '요소 ID 목록'이라 글자 칸으로 넣을 수 없다(넣으면 문자열로 가서 거절) — 요소 고르기가 생길 때까지 숨긴다.
   kling4_0: new Set(["kling_element_ids"]),
   kling_4_0_flash: new Set(["kling_element_ids"]),
+  // Seed Audio 1.5 — 음성 생성만 연다(2026-12-29 Jay). 더빙·소리 분리용 칸과, 글자 칸으로 넣을 수 없는 목소리 목록은 숨긴다.
+  seed_audio_1_5: new Set(["mode", "voices", "voice_style", "target_language", "glossaries", "custom_subtitle", "include", "dialogue_enhancement"]),
 };
 export const isModelHiddenParam = (model: string, name: string): boolean => MODEL_HIDDEN_PARAMS[model]?.has(name) === true;
 
@@ -166,6 +174,9 @@ export function stripHiddenParams<T>(opts: Record<string, T>): Record<string, T>
 export const DEFAULT_OVERRIDE: Record<string, string> = { bitrate_mode: "high", duration: "4" };
 export const MODEL_DEFAULT_OVERRIDE: Record<string, Record<string, string>> = {
   seedance_2_5: { mode: "omni_reference" },
+  seedance_2_6: { mode: "omni_reference" },
+  seedance_2_6_flash: { mode: "omni_reference" },
+  magi_2_5: { mode: "omni_reference" },
   // 새로 고를 때의 엔진 — 모델 줄의 첫 줄과 같은 값을 옵션값에도 명시한다(CLI enum 순서에 기대지 않게 — Codex A5).
   text2speech_v2: { variant: "elevenlabs" },
   // MiniMax H3 Max 는 5초가 최소다(4초는 거부 — 2026-11-19 R&D 견적). 공통 기본 4초를 쓰면 처음부터 견적·제출이 안 된다.
@@ -194,8 +205,10 @@ export function effectiveDefault(p: {
 //  (duration 은 슬라이더 전용 DURATION_RANGE 가 따로 처리 — 여기엔 두지 않는다.)
 //  Set 창은 범위를 아는 숫자 옵션을 끌기 막대로 보인다(Jay 2026-10-28). CLI 스키마·견적(generate cost)은 범위를 안 알려 줘
 //  공급자 문서 값을 쓴다 — Seed Audio 1.0(AIML API 문서), Qwen TTS 속도·음높이(Alibaba Model Studio)·볼륨(기본 50, 0~100).
+const SEED_AUDIO_RANGE = { speech_rate: { min: -50, max: 100 }, pitch_rate: { min: -12, max: 12 }, loudness_rate: { min: -50, max: 100 } };
 export const NUMERIC_RANGE: Record<string, Record<string, { min: number; max: number }>> = {
-  seed_audio: { speech_rate: { min: -50, max: 100 }, pitch_rate: { min: -12, max: 12 }, loudness_rate: { min: -50, max: 100 } },
+  seed_audio: SEED_AUDIO_RANGE,
+  seed_audio_1_5: SEED_AUDIO_RANGE, // 2026-12-29 견적: 경계 밖(-51·101·±13) 거부
   qwen_audio_tts: { speech_rate: { min: 0.5, max: 2 }, pitch_rate: { min: 0.5, max: 2 }, volume: { min: 0, max: 100 } },
 };
 export function numericRange(
@@ -268,7 +281,8 @@ export function correctedOptions(
       const p = params.find((x) => x.name === pname);
       const ordered = (p?.enum || []).filter((v) => c.allow.has(v));
       const snap = ordered.length ? ordered[ordered.length - 1] : [...c.allow][0];
-      if (snap != null) (next ||= { ...optionValues })[pname] = snap;
+      // 숫자 칸(Seed Audio 1.5 sample_rate)은 숫자로 — 글자로 두면 음성 옵션 검사가 막는다
+      if (snap != null) (next ||= { ...optionValues })[pname] = typeof optionValues[pname] === "number" ? Number(snap) : snap;
     }
   }
   // ② 정수 범위 제약 → 범위 밖이면 클램프

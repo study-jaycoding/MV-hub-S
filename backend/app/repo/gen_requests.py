@@ -1720,7 +1720,7 @@ _MEDIA_V2_GATE = (
 _AUDIO_MODELS_V1_GATE = (
     " AND NOT (json_valid(payload) AND ("
     "coalesce(json_extract(payload, '$.media_protocol'), '')='audio-models-v1' OR "
-    "coalesce(json_extract(payload, '$.model'), '') IN ('seed_audio','elevenlabs_v4','elevenlabs_v4_turbo','qwen_audio_tts')))"
+    "coalesce(json_extract(payload, '$.model'), '') IN ('seed_audio','seed_audio_1_5','elevenlabs_v4','elevenlabs_v4_turbo','qwen_audio_tts')))"
 )
 
 # 보이스 체인지·번역(2-B) — 이 표시를 알리지 않는 에이전트는 목록·claim 어디서도 받지 못한다.

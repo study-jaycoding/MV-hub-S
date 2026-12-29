@@ -3315,6 +3315,11 @@ def test_reference_count_error_follows_the_measured_per_model_limits():
         ("muse_image_2_0", refs(image=10), False), ("muse_image_2_0", refs(image=11), True),
         ("muse_video_2_0", refs(image=20, video=5, audio=5), False), ("muse_video_2_0", refs(image=21), True),
         ("muse_video_2_0", refs(video=6), True), ("muse_video_2_0", refs(audio=6, image=1), True),
+        # 2026-12-29 견적: 2.6 이미지 31·합계 51, Flash 이미지 11·영상 6, MAGI-2.5 영상 11 을 거부
+        ("seedance_2_6", refs(image=30, video=10, audio=10), False), ("seedance_2_6", refs(image=31), True), ("seedance_2_6", refs(video=11), True),
+        ("seedance_2_6_flash", refs(image=10, video=5, audio=5), False), ("seedance_2_6_flash", refs(image=11), True),
+        ("seedance_2_6_flash", refs(video=6), True), ("seedance_2_6_flash", refs(audio=6), True),
+        ("magi_2_5", refs(image=40, video=10), False), ("magi_2_5", refs(video=11), True),
         # 모든 모델 공통 합계 70(서버 제출 허가 상한) — 한도 표에 없는 모델·종류 제한 없는 칸도
         ("gpt_image_2_6", refs(image=70), False), ("gpt_image_2_6", refs(image=71), True),
         ("seedance_2_5", refs(image=29, start=1, video=10, audio=10), False), ("seedance_2_5", refs(image=30, video=11, audio=10), True),
@@ -3337,14 +3342,15 @@ def _rule_submit(model, params, roles=(), prompt="장면"):
     request = {**_submission_request(), "model": model, "params": params, "references": refs, "prompt": prompt}
     ref_id = "12345678-1234-1234-1234-123456789abc"
     cache = {ref["file_path"]: f"{ref_id[:-3]}{index:03d}" for index, ref in enumerate(refs)}
-    if model == "seedance_2_5":
+    if model in agent._OMNI_MODE_MODELS:
         modes = {"t2v", "omni_reference", "video_edit", "video_extension"}
     elif model in {"kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2"}:
         modes = {"text-to-video", "image-to-video", "reference-to-video", "video-edit", "edit", "extend"}
     else:
         modes = set()
+    resolutions = {"720p", "1080p"} if model == "seedance_2_6_flash" else set()  # 빈 집합 = 스키마를 모름(검사 안 함)
     with patch.object(agent, "_allowed_params", return_value=set(params) | {"mode"}), \
-         patch.object(agent, "_param_enum", return_value=modes), \
+         patch.object(agent, "_param_enum", side_effect=lambda _model, name: resolutions if name == "resolution" else modes), \
          patch.object(agent, "_ensure_request_workspace", return_value=("ws", None)), \
          patch.object(agent, "_begin_submission", return_value=True) as begin, \
          patch.object(agent, "_fail") as fail, \
@@ -3448,6 +3454,62 @@ def test_seedance_final_mode_uses_frames_and_preserves_draft_finish():
     args, fingerprint, error = _rule_submit(model, draft)
     assert error is None and fingerprint["params"] == draft and args[args.index("--draft_job_id") + 1] == "old-job"
     assert "동시에" in _rule_submit(model, {**draft, "draft": True})[2]
+
+
+@pytest.mark.parametrize("model", ["seedance_2_6", "seedance_2_6_flash", "magi_2_5"])
+def test_new_omni_models_follow_the_same_mode_rules(model):
+    """2026-12-29 견적: 네 모델의 mode 규칙이 같다 — t2v 는 참고를 거부하고, 고치기는 영상 1개, 이어붙이기는 방향이 필수다."""
+    image_flag = "--image" if model == "magi_2_5" else "--image-references"
+    args, fingerprint, error = _rule_submit(model, {"mode": "t2v", "extension_mode": "forward"}, ["@Image1", "@Video1", "@Audio1"])
+    assert error is None and image_flag in args and "--extension_mode" not in args
+    assert fingerprint["params"] == {"mode": "omni_reference"}
+    assert _rule_submit(model, {"mode": "omni_reference"})[1]["params"] == {"mode": "t2v"}  # 참고가 없으면 t2v
+    args, _, error = _rule_submit(model, {}, ["@Start", "@End"])
+    assert error is None and "--start-image" in args and "--end-image" in args
+    for mode in ("video_edit", "video_extension"):
+        assert _rule_submit(model, {"mode": mode, "extension_mode": "forward"}, ["@Start", "@Video1"])[2]
+    assert "정확히 1개" in _rule_submit(model, {"mode": "video_edit"}, ["@Video1", "@Video2"])[2]
+    assert _rule_submit(model, {"mode": "video_edit"}, ["@Video1", "@Image1"])[2] is None
+    assert "extension_mode" in _rule_submit(model, {"mode": "video_extension"}, ["@Video1"])[2]
+    args, _, error = _rule_submit(model, {"mode": "video_extension", "extension_mode": "forward"}, ["@Video1"])
+    assert error is None and args[args.index("--extension_mode") + 1] == "forward"
+    for duration in (4, 30, "4"):
+        assert _rule_submit(model, {"duration": duration})[2] is None, duration
+    for duration in (3, 31, 4.5, "길게"):
+        assert "4~30초" in _rule_submit(model, {"duration": duration})[2], duration
+    # 영상 고치기의 길이 칸은 결과에 안 쓰이지만 CLI 는 범위를 검사한다
+    assert _rule_submit(model, {"mode": "video_edit", "duration": 30}, ["@Video1"])[2] is None
+    assert "4~30초" in _rule_submit(model, {"mode": "video_edit", "duration": 31}, ["@Video1"])[2]
+
+
+@pytest.mark.parametrize("model", ["seedance_2_5", "seedance_2_6", "seedance_2_6_flash", "magi_2_5"])
+def test_omni_models_still_submit_when_the_schema_is_unknown(model):
+    """스키마 조회가 잠깐 실패해도 참고가 t2v 로 새지 않고, 화질을 몰라 정상 요청을 막지도 않는다."""
+    agent = _load_agent()
+    ref_id = "12345678-1234-1234-1234-123456789abc"
+    request = {**_submission_request(), "model": model, "params": {"resolution": "1080p", "duration": 4}, "prompt": "장면",
+               "references": [{"file_path": "ref", "type": "image", "role": "@Image1"}]}
+    with patch.object(agent, "_allowed_params", return_value=set()), patch.object(agent, "_param_enum", return_value=set()), \
+         patch.object(agent, "_ensure_request_workspace", return_value=("ws", None)), \
+         patch.object(agent, "_begin_submission", return_value=True), patch.object(agent, "_fail") as fail, \
+         patch.object(agent, "_upload_for_media", return_value=({"id": ref_id}, False)), \
+         patch.object(agent, "_run_cli_json", return_value=([ref_id], None)) as run, patch.object(agent, "_anchor_tracked_safe"):
+        assert agent._submit_one("http://hub", "token", "hf", "artist@example.com", request, {"ref": ref_id}, {},
+                                 agent.Lock(), agent.Lock(), "agent")
+    fail.assert_not_called()
+    args = run.call_args.args
+    assert args[args.index("--mode") + 1] == "omni_reference" and args[args.index("--resolution") + 1] == "1080p"
+
+
+def test_new_omni_models_keep_their_own_limits():
+    assert "고를 수 없는 화질" in _rule_submit("seedance_2_6_flash", {"resolution": "4k"})[2]
+    assert _rule_submit("seedance_2_6_flash", {"resolution": "1080p"})[2] is None
+    # MAGI-2.5: 글이 늘 필수 · 프레임은 한 장씩이고 다른 참고와 못 섞는다 · 끝은 시작과 함께
+    assert "프롬프트" in _rule_submit("magi_2_5", {}, ["@Image1"], "(no text)")[2]
+    assert "한 장씩" in _rule_submit("magi_2_5", {}, ["@Start", "@Start"])[2]
+    assert "함께 쓸 수 없습니다" in _rule_submit("magi_2_5", {}, ["@Start", "@Image1"])[2]
+    assert _rule_submit("magi_2_5", {}, ["@End"])[2]
+    assert _rule_submit("seedance_2_6", {}, ["@Start", "@Image1"])[2] is None  # Seedance 는 섞을 수 있다
 
 
 @pytest.mark.parametrize("mode", ["video_edit", "video_extend"])

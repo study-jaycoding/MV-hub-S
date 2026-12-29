@@ -13,7 +13,7 @@ import {
   usesMediaRefTokens,
   type SeedanceTokenRoles,
 } from "../../lib/seedancePrompt";
-import { referenceOverLimit } from "../../lib/spotlightPromptConfig";
+import { isSeedAudio, referenceOverLimit, seedAudioRefMax } from "../../lib/spotlightPromptConfig";
 import { addWindowMouseDrag, dragLost, removeWindowMouseDrag } from "../../lib/windowDrag";
 import { MediaThumbnail } from "../MediaThumbnail";
 import { RefOverLine } from "../common/RefOverLine";
@@ -146,8 +146,8 @@ export function SpotlightRefTray({
       <div ref={containerRef} className="sl-reftray-scroll">
       {trayRefs.length === 0 ? (
         <div className="sl-reftray-empty">
-          {videoNote ? videoNote : model === "seed_audio"
-            ? `오디오 ${voiceSelected ? 2 : 3}개까지${voiceSelected ? "" : " 또는 이미지 1개"} · 에셋 창 또는 탐색기에서 드래그하세요`
+          {videoNote ? videoNote : isSeedAudio(model)
+            ? `오디오 ${seedAudioRefMax(model, voiceSelected)}개까지${voiceSelected || model !== "seed_audio" ? "" : " 또는 이미지 1개"} · 에셋 창 또는 탐색기에서 드래그하세요`
             : "에셋 창 또는 탐색기에서 파일을 여기로 드래그하세요 - 번호 순서대로 레퍼런스가 됩니다"}
         </div>
       ) : (

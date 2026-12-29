@@ -1,10 +1,13 @@
 // SpotlightPrompt 옵션 표시/검증 보조값.
 import { hubHasFeature } from "./hubFeatures";
 
-export const AUDIO_MODELS_V1 = ["seed_audio", "elevenlabs_v4", "elevenlabs_v4_turbo", "qwen_audio_tts"] as const;
+export const AUDIO_MODELS_V1 = ["seed_audio", "seed_audio_1_5", "elevenlabs_v4", "elevenlabs_v4_turbo", "qwen_audio_tts"] as const;
+/** 목소리 없이 참고 자료로도 만드는 음성 모델. */
+export const isSeedAudio = (model: string): boolean => model === "seed_audio" || model === "seed_audio_1_5";
 export const AUDIO_PARAMS: Record<string, readonly string[]> = {
   text2speech_v2: ["variant", "voice_id", "voice_type"],
   seed_audio: ["voice_id", "voice_type", "format", "sample_rate", "speech_rate", "pitch_rate", "loudness_rate"],
+  seed_audio_1_5: ["voice_id", "voice_type", "format", "sample_rate", "speech_rate", "pitch_rate", "loudness_rate"],
   elevenlabs_v4: ["voice_id", "voice_type", "stability", "similarity_boost"],
   elevenlabs_v4_turbo: ["voice_id", "voice_type", "stability", "similarity_boost"],
   qwen_audio_tts: ["voice_id", "voice_type", "instruction", "language", "speech_rate", "pitch_rate", "volume", "format", "sample_rate", "seed"],
@@ -80,11 +83,18 @@ export function recommendedVoiceIds(model: string): ReadonlySet<string> | null {
 }
 
 /** 레퍼런스 칸을 보일까 — 레퍼런스를 안 받는 음성 모델이라도 남은 것이 있으면 보인다. 숨기면 지울 길 없이 제출만 막힌다(Codex A-1). */
-export const refTrayShown = (model: string, refCount: number): boolean => !isTtsModel(model) || model === "seed_audio" || refCount > 0;
+export const refTrayShown = (model: string, refCount: number): boolean => !isTtsModel(model) || isSeedAudio(model) || refCount > 0;
+/** Seed Audio 가 받는 오디오 참고 수 — 1.5 는 목소리와 합쳐 6개(2026-12-29 견적), 1.0 은 3개. */
+export const seedAudioRefMax = (model: string, voice: boolean): number => (model === "seed_audio_1_5" ? 6 : 3) - (voice ? 1 : 0);
 
 export function audioReferenceError(model: string, params: Record<string, unknown>, refs: { type: string; file_path?: string }[]): string | null {
   if (!isTtsModel(model)) return null;
-  if (model !== "seed_audio") return refs.length ? "이 음성 모델에는 레퍼런스를 사용할 수 없습니다" : null;
+  if (!isSeedAudio(model)) return refs.length ? "이 음성 모델에는 레퍼런스를 사용할 수 없습니다" : null;
+  if (model === "seed_audio_1_5") { // 이미지 참고 없음(CLI "Model does not accept --image-references")
+    if (refs.some((r) => r.type !== "audio" || !r.file_path)) return "Seed Audio 1.5에는 오디오 파일만 사용할 수 있습니다";
+    return refs.length > seedAudioRefMax(model, !!params.voice_id)
+      ? "Seed Audio 1.5의 오디오 레퍼런스는 목소리 선택 시 5개, 미선택 시 6개까지 사용할 수 있습니다" : null;
+  }
   const images = refs.filter((r) => r.type === "image").length;
   const audios = refs.filter((r) => r.type === "audio").length;
   if (images + audios !== refs.length || refs.some((r) => !r.file_path)) return "Seed Audio에는 이미지 또는 오디오 파일만 사용할 수 있습니다";
@@ -98,16 +108,17 @@ export function audioReferenceError(model: string, params: Record<string, unknow
 export function audioParamsError(model: string, params: Record<string, unknown>): string | null {
   if (!isTtsModel(model)) return null;
   if (Object.keys(params).some((key) => !AUDIO_PARAMS[model].includes(key))) return "지원하지 않는 음성 생성 옵션입니다";
-  if (model !== "seed_audio" || params.voice_id != null || params.voice_type != null) {
+  if (!isSeedAudio(model) || params.voice_id != null || params.voice_type != null) {
     if (typeof params.voice_id !== "string" || !params.voice_id.trim() || params.voice_type !== "preset") return "공식 프리셋 목소리를 선택하세요";
   }
   for (const [key, value] of Object.entries(params)) {
     if (["stability", "similarity_boost", "speech_rate", "pitch_rate", "loudness_rate", "volume", "sample_rate", "seed"].includes(key)) {
-      const integer = ["volume", "sample_rate", "seed", "loudness_rate"].includes(key) || model === "seed_audio";
+      const integer = ["volume", "sample_rate", "seed", "loudness_rate"].includes(key) || isSeedAudio(model);
       if (typeof value !== "number" || !Number.isFinite(value) || integer && !Number.isSafeInteger(value)) return "음성 생성 숫자 옵션을 확인하세요";
       if (["stability", "similarity_boost"].includes(key) && (value < 0 || value > 1)) return "안정성과 유사도는 0~100% 범위에서 선택하세요";
     } else if (typeof value !== "string") return "음성 생성 옵션의 형식이 올바르지 않습니다";
   }
+  if (model === "seed_audio_1_5" && params.format === "ogg_opus" && params.sample_rate != null && params.sample_rate !== 48000) return "ogg_opus 는 48000Hz 로만 만들 수 있습니다";
   if (params.language != null && !["zh", "en", "fr", "de", "ja", "ko", "ru", "pt", "th", "id", "vi", "it", "ms"].includes(String(params.language))) return "지원하지 않는 음성 언어입니다";
   return null;
 }
@@ -115,6 +126,8 @@ export function audioParamsError(model: string, params: Record<string, unknown>)
 // duration 초 범위 — CLI 스키마(model get)에 min/max 가 없어 모델 스펙(models_explore)으로 보강.
 const DURATION_RANGE: Record<string, { min: number; max: number }> = {
   seedance_2_5: { min: 4, max: 30 }, // 실측(generate cost): 3 거부·30 허용·31 거부. 6.5크레딧/초(720p)
+  seedance_2_6: { min: 4, max: 30 }, // 2026-12-29 견적·힉스필드 설명. 7크레딧/초(720p)
+  seedance_2_6_flash: { min: 4, max: 30 }, // 같은 날. 1.5크레딧/초(720p)
   seedance_2_0: { min: 4, max: 15 },
   seedance_2_0_mini: { min: 4, max: 15 },
   gemini_omni: { min: 4, max: 10 }, // 실측(generate cost): 4 미만/10 초과 거부
@@ -127,6 +140,7 @@ const DURATION_RANGE: Record<string, { min: number; max: number }> = {
   minimax_h3: { min: 5, max: 15 }, // 견적: 2·3 거부, 4·5·10·15 허용, 16·20 거부 — 그러나 4초는 실제 생성이 세 번 실패(11-19 R&D)해 5초부터
   minimax_h3_max: { min: 5, max: 15 }, // 2·3·4 거부, 5·6·10·15 허용(15 위는 재지 않음)
   magi_2: { min: 4, max: 30 }, // 2026-11-27 견적: 3·31 거부, 4·30 허용(정수)
+  magi_2_5: { min: 4, max: 30 }, // 2026-12-29 견적: 3·31 거부, 4·30 허용
   happy_wan: { min: 2, max: 45 }, // 2026-12-08 견적: 1·46 거부, 2·45 허용(정수)
   happy_wan_prime: { min: 2, max: 45 }, // 같은 날 견적: 1·46 거부, 2·45 허용
   kling_4_5_preview: { min: 3, max: 45 }, // 2026-12-15 견적: 1·2·60 거부, 3·45 허용(힉스필드 설명도 3~45)
@@ -175,7 +189,7 @@ const AUDIO_NEEDS_VISUAL: ReadonlySet<string> = new Set(["minimax_h3", "minimax_
 // 시작·끝 프레임(2026-11-19 generate cost 실측): Kling 4.0·Flash 는 프레임과 다른 참조를 함께 쓸 수 있지만(Flash 는 끝 프레임 없음),
 //  Gemini·Wan·MiniMax 는 프레임을 다른 참조와 못 섞는다("cannot be mixed/combined with reference media"). 끝 프레임은 시작 프레임이 있어야 한다.
 //  Kling 4.5 Preview 도 프레임과 참고 이미지를 못 섞는다(힉스필드 설명 "Cannot be combined with start_image or end_image", 2026-12-18).
-const NO_FRAME_MIX: ReadonlySet<string> = new Set(["gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2",
+const NO_FRAME_MIX: ReadonlySet<string> = new Set(["gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2", "magi_2_5",
   "happy_wan", "happy_wan_prime", "kling_4_5_preview"]);
 // Happy Wan·Prime 은 끝 프레임만 넣어도 된다(힉스필드 설명 "end_image can be used alone" · 2026-12-08 견적 통과) — '끝은 시작과 함께' 검사에서 뺀다.
 //  Kling 4.5 Preview 도 끝 프레임 단독 견적 통과(2026-12-15).
@@ -247,18 +261,22 @@ const REF_COUNT_LIMITS: Record<string, { image?: number; video?: number; audio?:
   minimax_h3: { image: 9, video: 3, audio: 3 }, minimax_h3_max: { image: 9, video: 3, audio: 3 },
   seedance_2_0: { image: 9, video: 3, audio: 3 }, seedance_2_0_mini: { image: 9, video: 3, audio: 3 },
   seedance_2_5: { image: 30, video: 10, audio: 10 }, // 영상·오디오는 힉스필드 모델 설명 값
+  // 2026-12-29 CLI 규칙·힉스필드 설명 값(2.6 이미지 31·합계 51, Flash 이미지 11·영상 6 은 견적이 거부)
+  seedance_2_6: { image: 30, video: 10, audio: 10 }, seedance_2_6_flash: { image: 10, video: 5, audio: 5 },
   nano_banana_2_lite: { image: 14 }, nano_banana_pro: { image: 14 },
   nano_banana_3: { image: 14, video: 10 }, // 힉스필드 모델 설명 값(2026-12-09) — 견적·생성으로 경계는 재지 않았다
   seedream_5_5: { image: 10 }, seedream_v5_pro: { image: 10 }, seedream_5_0_flash: { image: 10 },
   // MAGI-2 — 힉스필드 모델 목록에 적힌 값(2026-11-27). 견적은 개수를 검사하지 않아(11장 통과) 실제 거절 경계는 재지 않았다.
   magi_2: { image: 10, video: 5, audio: 5 },
+  magi_2_5: { video: 10 }, // 2026-12-29 견적이 11 을 거부. 이미지·오디오 한도는 어디에도 안 적혀 있고 101·51 도 견적 통과라 적지 않는다
   // Happy Wan·Prime — 힉스필드 모델 정보 값(이미지 50·영상 10(합계 45초)·오디오 10). 2026-12-08 실제 생성으로 확인: 50+10+10 을 함께 넣어도 생성됨, 이미지 51·오디오 11 은 거절.
   happy_wan: { image: 50, video: 10, audio: 10 }, happy_wan_prime: { image: 50, video: 10, audio: 10 },
   kling_4_5_preview: { image: 10 }, // 힉스필드 설명 "Up to 10 reference images"(2026-12-18) — 견적은 개수를 안 재 실제 경계는 미확인 · 영상·오디오는 videoReferenceError
   // Muse(Meta) 2.0 — 힉스필드 모델 설명 값(2026-12-18): 이미지 2.0 = 참고 이미지 10 · 영상 2.0 = 이미지 20·영상 5(각 4초 이상·합계 30초)·오디오 5. 실제 거절 경계는 재지 않았다.
   muse_image_2_0: { image: 10 }, muse_video_2_0: { image: 20, video: 5, audio: 5 },
 };
-const REF_TOTAL_LIMITS: Record<string, number> = { seedance_2_0: 12, seedance_2_0_mini: 12, minimax_h3_max: 12, seedance_2_5: 50 };
+const REF_TOTAL_LIMITS: Record<string, number> = { seedance_2_0: 12, seedance_2_0_mini: 12, minimax_h3_max: 12, seedance_2_5: 50,
+  seedance_2_6: 50, seedance_2_6_flash: 50 };
 // 모든 모델 공통 레퍼런스 합계 상한 — 서버 제출 허가(models.MAX_SUBMITTED_REFS)·에이전트 _MAX_TOTAL_REFS 와 같은 값.
 const MAX_TOTAL_REFS = 70;
 const COUNT_LABEL = { image: "이미지", video: "영상", audio: "오디오" } as const;
@@ -331,7 +349,13 @@ export function spotlightIgnoredOptions(model: string, mode: unknown): {
   note: string | null;
   billingNote?: string;
 } {
-  if (model === "seedance_2_5") {
+  // MAGI-2.5 도 고치기 요금은 넣은 영상 길이로 매겨진다(2026-12-29 견적). 비율을 무시한다는 근거는 없어 길이만 잠근다.
+  if (model === "magi_2_5" && mode === "video_edit") return {
+    params: ["duration"],
+    note: "길이는 넣은 영상을 따릅니다.",
+    billingNote: "요금도 그 영상 길이로 매겨집니다.",
+  };
+  if (model === "seedance_2_5" || model === "seedance_2_6" || model === "seedance_2_6_flash") {
     if (mode === "video_edit") return {
       params: ["duration", "aspect_ratio"],
       note: "길이·비율은 넣은 영상을 따릅니다.",
@@ -423,9 +447,10 @@ export function modelRows(
       });
     }
   }
-  const audioOrder = ["seed_audio", "elevenlabs_v4", "elevenlabs_v4_turbo", "text2speech_v2:elevenlabs", "qwen_audio_tts", "text2speech_v2:minimax", "text2speech_v2:seed_speech"];
+  const audioOrder = ["seed_audio", "seed_audio_1_5", "elevenlabs_v4", "elevenlabs_v4_turbo", "text2speech_v2:elevenlabs", "qwen_audio_tts", "text2speech_v2:minimax", "text2speech_v2:seed_speech"];
   if (models.every((m) => isTtsModel(m.job_set_type))) {
-    out.sort((a, b) => (audioOrder.indexOf(a.key) < 0 ? 7 : audioOrder.indexOf(a.key)) - (audioOrder.indexOf(b.key) < 0 ? 7 : audioOrder.indexOf(b.key)));
+    const rank = (key: string) => audioOrder.includes(key) ? audioOrder.indexOf(key) : audioOrder.length;
+    out.sort((a, b) => rank(a.key) - rank(b.key));
     for (const row of out) row.description = AUDIO_DESCRIPTIONS[row.key] ?? "저장된 음성 엔진 설정";
   }
   return out;
@@ -433,6 +458,7 @@ export function modelRows(
 
 const AUDIO_DESCRIPTIONS: Record<string, string> = {
   seed_audio: "목소리 또는 오디오·이미지 참고로 음성 생성",
+  seed_audio_1_5: "목소리 또는 오디오 참고(6개까지)로 음성 생성",
   elevenlabs_v4: "안정성과 목소리 유사도를 조절하는 음성 생성",
   elevenlabs_v4_turbo: "빠른 v4 음성 생성",
   "text2speech_v2:elevenlabs": "ElevenLabs 엔진으로 대본 읽기",

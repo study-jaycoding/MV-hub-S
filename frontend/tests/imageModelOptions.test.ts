@@ -63,6 +63,7 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
     expect(r("minimax_h3")).toEqual({ min: 5, max: 15 }); // 4초는 견적만 통과하고 실제 생성이 실패한다
     expect(r("minimax_h3_max")).toEqual({ min: 5, max: 15 });
     expect(r("magi_2")).toEqual({ min: 4, max: 30 }); // 2026-11-27 견적: 3·31 거부
+    for (const m of ["seedance_2_6", "seedance_2_6_flash", "magi_2_5"]) expect(r(m)).toEqual({ min: 4, max: 30 }); // 2026-12-29
     expect(r("happy_wan")).toEqual({ min: 2, max: 45 }); // 2026-12-08 견적: 1·46 거부
     expect(r("happy_wan_prime")).toEqual({ min: 2, max: 45 });
   });
@@ -135,6 +136,14 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
     expect(referenceCountError("seedream_5_5", of("image", 11))).toContain("10개까지");
     expect(referenceCountError("magi_2", [...of("image", 10), ...of("video", 5), ...of("audio", 5)])).toBeNull();
     expect(referenceCountError("magi_2", of("audio", 6))).toContain("오디오");
+    // 2026-12-29 견적: 2.6 이미지 31·합계 51, Flash 이미지 11·영상 6, MAGI-2.5 영상 11 을 거부(에이전트 _REF_COUNT_LIMITS 와 같은 표)
+    expect(referenceCountError("seedance_2_6", [...of("image", 30), ...of("video", 10), ...of("audio", 10)])).toBeNull();
+    expect(referenceCountError("seedance_2_6", of("image", 31))).toContain("30개까지");
+    expect(referenceCountError("seedance_2_6_flash", [...of("image", 10), ...of("video", 5), ...of("audio", 5)])).toBeNull();
+    expect(referenceCountError("seedance_2_6_flash", of("image", 11))).toContain("10개까지");
+    expect(referenceCountError("seedance_2_6_flash", of("video", 6))).toContain("5개까지");
+    expect(referenceCountError("magi_2_5", [...of("image", 40), ...of("video", 10)])).toBeNull();
+    expect(referenceCountError("magi_2_5", of("video", 11))).toContain("10개까지");
     for (const model of ["happy_wan", "happy_wan_prime"]) { // 50·10·10 — 12-08 실제 생성으로 함께 넣어도 된다
       expect(referenceCountError(model, [...of("image", 50), ...of("video", 10), ...of("audio", 10)])).toBeNull();
       expect(referenceCountError(model, of("image", 51))).toContain("50개까지");
@@ -166,7 +175,8 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
       expect(videoReferenceError(model, [start, end])).toBeNull();
     }
     expect(videoReferenceError("kling_4_0_flash", [start, end])).toContain("Flash");
-    for (const model of ["gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2"]) {
+    expect(videoReferenceError("magi_2_5", [end])).toContain("시작 프레임");
+    for (const model of ["gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2", "magi_2_5"]) {
       expect(videoReferenceError(model, [start, ref])).toContain("함께 쓸 수 없습니다");
     }
     for (const model of ["kling4_0", "kling_4_0_flash"]) expect(videoReferenceError(model, [start, ref])).toBeNull(); // Kling 은 프레임+참조 가능

@@ -469,6 +469,24 @@ describe("CLI 모드별 제출 조합", () => {
     expect(submit("seedance_2_5", { mode: "video_edit" }, [still, video], "장면 @simage1").error).toContain("레퍼런스 모드");
   });
 
+  it.each(["seedance_2_6", "seedance_2_6_flash", "magi_2_5"])("%s: 참고 유무로 mode 를 맞추고, 고치기·이어붙이기 규칙은 2.5 와 같다(12-29)", (model) => {
+    expect(submit(model, { mode: "omni_reference", duration: 4 }).body?.params).toEqual({ mode: "t2v", duration: 4 });
+    expect(submit(model, { mode: "t2v", extension_mode: "forward" }, [still]).body?.params).toEqual({ mode: "omni_reference" });
+    const frame = submit(model, { mode: "t2v" }, [still], "장면 @simage1");
+    expect(frame.body?.params).toEqual({ mode: "omni_reference" });
+    expect(frame.body?.references?.[0].role).toBe("@Start");
+    expect(submit(model, { mode: "video_edit" }, [video]).error).toBeNull();
+    expect(submit(model, { mode: "video_edit" }, [video, video]).error).toContain("1개만");
+    expect(submit(model, { mode: "video_extension" }, [video]).error).toContain("extension_mode");
+    expect(submit(model, { mode: "video_extension", extension_mode: "forward" }, [video]).body?.params?.extension_mode).toBe("forward");
+  });
+
+  it("MAGI-2.5 는 글이 늘 필요하고 프레임과 다른 참고를 못 섞는다", () => {
+    expect(submit("magi_2_5", { mode: "omni_reference" }, [still], "").error).toBe("이 모델은 프롬프트 글이 있어야 합니다");
+    expect(submit("magi_2_5", { mode: "omni_reference" }, [still, video], "장면 @simage1").error).toContain("함께 쓸 수 없습니다");
+    expect(submit("seedance_2_6", { mode: "omni_reference" }, [still, video], "장면 @simage1").error).toBeNull();
+  });
+
   it("Kling 720p SDR와 Seedance Fast 720p는 유지하고 금지 조합을 거절한다", () => {
     expect(submit("kling4_0", { resolution: "720p", dynamic_range: "sdr" }).error).toBeNull();
     expect(submit("kling4_0", { resolution: "720p", dynamic_range: "hdr" }).error).toContain("SDR");
