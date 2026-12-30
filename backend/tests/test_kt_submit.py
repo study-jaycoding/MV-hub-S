@@ -214,6 +214,88 @@ def test_two_windows_press_only_once(queue):
     assert (late["state"], late["existing"], queue.presses) == ("unknown", True, 1)
 
 
+def _pages():
+    ws = kt_window._connect(kt_window.profile_dir("", "local"))
+    try:
+        found = kt_window._Tab(ws, time.monotonic() + 5).send("Target.getTargets")["targetInfos"]
+        return sorted(page["url"].rpartition("/projects/")[2] for page in found if page["type"] == "page")
+    finally:
+        ws.close()
+
+
+def test_accepted_requests_share_one_tab(queue):
+    for count, (shot, words) in enumerate([(1, "하나"), (2, "둘"), (1, "셋")], 1):
+        queue.arrive = lambda number: [_job(number)]
+        got = queue.submit(shot, prompt=words)
+        assert (got["state"], got["existing"], queue.presses) == ("accepted", False, count)
+        assert _pages() == ["about:blank"]
+
+
+def test_only_our_own_accepted_tab_is_cleared(queue, monkeypatch):
+    shot = "1/sequences/1/shots/1"
+    values = dict(url=f"{kt_window.KT_ORIGIN}/projects/{shot}", model=MODEL, ratio="16:9", resolution="1K", format="png", background="auto", image=_png())
+    kt_window.fill(kt_window.KtImageFill(**values, prompt="입력만"), "local", extra=("--headless=new",))
+    assert _pages() == [shot]  # [KT 입력]으로 채운 탭
+    assert queue.submit(prompt="하나")["state"] == "accepted" and _pages() == [shot, "about:blank"]
+    answer, queue.answer = queue.answer, lambda number: None
+    assert queue.submit(prompt="모름")["state"] == "unknown" and _pages() == [shot, shot]
+    queue.answer, real = answer, kt_submit._accepted
+
+    def then(happen):
+        def accepted(tab, *args):
+            job = real(tab, *args)
+            happen(tab)
+            return job
+        monkeypatch.setattr(kt_submit, "_accepted", accepted)
+
+    def click(tab):
+        for kind in ("mousePressed", "mouseReleased"):
+            tab.send("Input.dispatchMouseEvent", type=kind, x=1, y=1, button="left", clickCount=1)
+    then(click)
+    assert queue.submit(prompt="누름")["state"] == "accepted" and _pages() == [shot] * 3
+    then(lambda tab: tab.send("Runtime.evaluate", expression="history.pushState(0, '', '/projects/1/sequences/1/shots/9')"))
+    assert queue.submit(prompt="옮김")["state"] == "accepted" and _pages() == [shot] * 3 + [shot[:-1] + "9"]
+
+    def reload(tab):  # 같은 주소라도 새 문서면 누른 화면이 아니다
+        tab.send("Page.reload")
+        tab.until("ready", 5, lambda got: got == "")
+        time.sleep(0.5)
+    then(reload)
+    assert queue.submit(prompt="새로 고침")["state"] == "accepted" and _pages() == [shot] * 4 + [shot[:-1] + "9"]
+
+
+def test_two_hubs_never_take_the_same_blank_tab(queue):
+    assert queue.submit()["state"] == "accepted" and _pages() == ["about:blank"]
+    links = [kt_window._connect(kt_window.profile_dir("", "local")) for _ in range(2)]  # 허브 둘이 이동하기 전에 함께 잡는다
+    try:
+        one, two = [kt_window._Tab(ws, time.monotonic() + 5) for ws in links]
+        kt_window._attach(one)
+        kt_window._attach(two)
+        assert _pages() == ["about:blank"] * 2
+        assert not kt_window._claim(one, "0" * 32)  # 그사이 닫힌 탭
+    finally:
+        [ws.close() for ws in links]
+    assert queue.submit(prompt="둘")["state"] == "accepted" and _pages() == ["about:blank"] * 3  # 남이 잡은 탭은 쓰지 않는다
+
+
+def test_a_tab_that_cannot_be_cleared_does_not_change_the_result(queue, monkeypatch):
+    def broken(tab):
+        raise kt_window.KtFillError("끊김")
+    monkeypatch.setattr(kt_window, "clear", broken)
+    first = queue.submit()
+    assert first["state"] == "accepted" and queue.submit()["id"] == first["id"] and queue.presses == 1
+
+
+def test_clearing_cuts_a_browser_that_stopped_reading():
+    cut = threading.Event()
+    ws = SimpleNamespace(send=lambda raw: cut.wait(10), recv=lambda timeout: pytest.fail("끊긴 뒤에는 받지 않는다"),
+                         socket=SimpleNamespace(shutdown=lambda how: cut.set()))
+    start = time.monotonic()
+    with pytest.raises(kt_window.KtFillError):  # 막힌 보내기는 끊어야 풀린다
+        kt_window.clear(kt_window._Tab(ws, start + 300, SHOT))
+    assert cut.is_set() and time.monotonic() - start < 6
+
+
 def test_broken_or_interrupted_record_is_unknown_without_opening_a_window(monkeypatch, tmp_path):
     monkeypatch.setattr(kt_submit, "folder", lambda account: tmp_path)
     monkeypatch.setattr(kt_window, "fill", lambda *args, **more: pytest.fail("창을 열면 안 된다"))
@@ -278,6 +360,11 @@ def test_route_says_not_sent_when_nothing_was_pressed(route, monkeypatch):
         raise kt_window.KtFillError("까닭")
     monkeypatch.setattr(kt_submit, "submit", fail)
     assert route.post().json() == {"state": "failed", "note": "까닭"}
+
+    def busy(*args):
+        raise kt_window.KtBusy("바쁨")
+    monkeypatch.setattr(kt_submit, "submit", busy)
+    assert route.post().json() == {"state": "failed", "busy": True, "note": "바쁨"}
 
 
 def test_attempt_route(api, monkeypatch, tmp_path):  # noqa: F811

@@ -370,6 +370,8 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
         return kt_submit.submit(values, account, before_press, again, context=metadata)
     except sqlite3.Error:
         return {"state": "failed", "note": "DB 확인 실패 · KT 생성 요청 안 함"}
+    except kt_window.KtBusy as error:  # 누르기 전에만 난다 — 화면이 차례를 지키며 다시 묻는다
+        return {"state": "failed", "busy": True, "note": str(error)}
     except kt_window.KtFillError as error:
         return {"state": "failed", "note": str(error)}
 

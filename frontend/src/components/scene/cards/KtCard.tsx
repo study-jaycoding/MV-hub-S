@@ -14,7 +14,7 @@ import { useT } from "../../../lib/i18n";
 import { KT_FRAMES_FEATURE, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_SET_FEATURE, hubFeaturesKnown, hubHasFeature, KT_RESULT_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE, subscribeHubFeatures } from "../../../lib/hubFeatures";
 import {
   KT_BACKGROUNDS, KT_EXTRAS, KT_FORMATS, KT_IMAGE_ROLES,
-  followKtRun, ktChosen, ktFingerprint, ktLibraryCount, ktRunOf, ktShotSteps, ktShotUrl, resolveKtInputs, runKtFill, runKtSubmit, subscribeKtRuns, type KtInputs,
+  followKtRun, ktChosen, ktFingerprint, ktLibraryCount, ktRunOf, ktShotSteps, ktShotUrl, resolveKtInputs, failKtRun, runKtFill, runKtSubmit, subscribeKtRuns, type KtInputs,
 } from "../../../lib/sceneKt";
 import { refMediaSrc, refThumbSrc } from "../../../lib/sceneMedia";
 import { type SceneCard, type SceneEdge, type SceneKtCfg, type ScenePortLane } from "../../../lib/scenes";
@@ -228,7 +228,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
       }
       setAsking({ confirmation, account, blobs, pictures: blobs.map(blob => URL.createObjectURL(blob)) });
     } catch (error) {
-      if (!late()) void runKtSubmit(sceneId, card.id, inputs, () => Promise.reject(error)); // 까닭을 카드에 적는다
+      if (!late()) failKtRun(sceneId, card.id, inputs, error);
     } finally {
       if (reading.current === mine) reading.current = null;
     }
@@ -262,6 +262,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
         {state === "queued" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT 큐에 등록됨</b><span>{run?.note ?? "KT에서 만드는 중"}</span>{openShot(inputs)}</div>}
         {state === "done" && !asset && <div className="scene-kt-state"><span className="mark">✓</span><b>KT에서 완료</b><span>{run?.note ?? "결과는 KT 샷에서 확인"}</span>{openShot(inputs)}</div>}
         {(state === "failed" || (state === "done" && asset && run?.note)) && <div className="scene-kt-state failed"><span className="mark">!</span><b>실패</b><span>{describe(run?.note ?? "생성 요청 안 됨")}</span></div>}
+        {state === "waiting" && <div className="scene-kt-state"><b>차례 기다리는 중</b><span>앞 요청이 접수되면 보냄</span></div>}
         {/* 모습은 마크만(시안), 글은 설명 창과 아래 설정 칸에 */}
         {state === "filling" && <div className="scene-kt-state" title={BUSY_TIP}><img src={ktLogo} alt={BUSY_TIP.replace("\n", " · ")} className="scene-genloading-logo scene-kt-logo" draggable={false} /></div>}
         {notices && <div className="scene-kt-notice" role="status" title={notices}>{notices}</div>}
@@ -275,9 +276,9 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
       {open && (
         <div className="scene-kt-below" onMouseDown={stop} onClick={stop} onDoubleClick={stop}>
           <div className="scene-cardgen-bar">
-            <button type="button" className="scene-kt-btn" disabled={blocked || state === "unknown" || state === "queued" || state === "filling"}
+            <button type="button" className="scene-kt-btn" disabled={blocked || state === "unknown" || state === "queued" || state === "filling" || state === "waiting"}
               title={FILL_TIP} onClick={() => void runKtFill(sceneId, card.id, inputs, fillKt)}>KT 입력</button>
-            <button type="button" className="scene-cardgen-go" disabled={blocked || !!setIssue || !canSubmit || state === "unknown" || state === "filling"}
+            <button type="button" className="scene-cardgen-go" disabled={blocked || !!setIssue || !canSubmit || state === "unknown" || state === "filling" || state === "waiting"}
               title={!canSubmit ? "생성은 KT 화면에서 직접 누름" : SUBMIT_TIP} onClick={() => void ask()}>KT 생성</button>
           </div>
           <div className="scene-kt-pop">
@@ -311,7 +312,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
       )}
       {asking?.confirmation === confirmation && (
         <HostConfirm label="KT 생성 요청" title="KT에 생성을 요청할까요?" confirmLabel="생성 요청" danger={false} accent
-          onConfirm={() => { setAsking(null); const { account, blobs } = asking; void runKtSubmit(sceneId, card.id, inputs, (sent, again) => account === getAccountNamespace() ? submitKt(sent, blobs, again, workspace ? { workspace, card_id: card.id, scene_id: sceneId } : undefined) : Promise.reject(new Error("계정이 바뀌어 멈춤"))); }} onCancel={() => setAsking(null)}>
+          onConfirm={() => { setAsking(null); const { account, blobs } = asking; void runKtSubmit(sceneId, card.id, inputs, (sent, again, until) => account === getAccountNamespace() ? submitKt(sent, blobs, again, workspace ? { workspace, card_id: card.id, scene_id: sceneId } : undefined, until) : Promise.reject(new Error("계정이 바뀌어 멈춤"))); }} onCancel={() => setAsking(null)}>
           <Summary inputs={inputs} pictures={asking.pictures} />
           <span className="scene-kt-once">{run?.attempt ? "이미 등록한 값입니다. KT 큐에 한 번 더 등록합니다." : "KT 큐에 한 번만 등록합니다."} 비용이 들 수 있습니다.</span>
         </HostConfirm>

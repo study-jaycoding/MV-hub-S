@@ -115,11 +115,12 @@ export async function fillKt(inputs: KtInputs): Promise<void> {
 }
 
 /** 큐에 한 번 등록한다. Error = 누르지 않았다. picture = 확인 창에서 본 파일 그대로, again = 사람이 한 번 더 승인한 앞 요청 번호 */
-export async function submitKt(inputs: KtInputs, picture: Blob[] | undefined, again?: string, context?: KtLink): Promise<KtAttempt> {
+export async function submitKt(inputs: KtInputs, picture: Blob[] | undefined, again?: string, context?: KtLink, until = Infinity): Promise<KtAttempt> {
   if (!hubHasFeature(KT_SUBMIT_FEATURE)) throw new Error("이 허브에서는 KT 생성 요청이 꺼져 있음");
   if (inputs.setIssue) throw new Error(inputs.setIssue);
   if (inputs.media.length && !picture) throw new Error("확인한 파일이 바뀜");
   const { account, form, timeout } = await ktForm(inputs, picture);
+  if (Date.now() > until) throw new Error("다른 KT 입력이 진행 중"); // 파일을 준비하는 사이 다시 물을 시한이 지났다
   if (again) form.append("again", again);
   const link = context && hubHasFeature(KT_RESULT_FEATURE) ? context : undefined;
   const assignment = inputs.assignment;

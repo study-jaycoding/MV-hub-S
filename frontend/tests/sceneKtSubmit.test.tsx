@@ -5,9 +5,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { KtCard } from "../src/components/scene/cards/KtCard";
 import { setAccountScope } from "../src/lib/accountScope";
-import { resumeKtAttempts } from "../src/lib/ktApi";
+import { resumeKtAttempts, submitKt } from "../src/lib/ktApi";
 import { setLang } from "../src/lib/i18n";
 import { setHubFeatures } from "../src/lib/hubFeatures";
+import { KT_BUSY_MS, ktFingerprint, ktRunOf, runKtSubmit, type KtAttempt, type KtInputs } from "../src/lib/sceneKt";
 import type { SceneCard, SceneCardKind, SceneEdge } from "../src/lib/scenes";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -279,6 +280,73 @@ it("한 번 더가 실패해도 앞서 등록한 작업은 계속 따라간다",
   attempt = () => new Response(JSON.stringify({ state: "done", id: "a-1" }));
   await tick();
   expect(host.textContent).toContain("KT에서 완료");
+});
+
+const OTHER = SHOT.replace("shots/3", "shots/4");
+/** 첫 답을 붙잡아 둔다 — 돌려준 함수를 불러야 답이 간다 */
+const hold = () => {
+  let answer!: (response: Response) => void;
+  submit = () => new Promise(done => { answer = done; });
+  return (body: object) => answer(Response.json(body));
+};
+
+it.each([
+  { state: "accepted", id: "a-1" }, { state: "failed", note: "안 됨" }, { state: "unknown", id: "a-1" },
+])("앞 요청의 답을 기다렸다가 다음 요청을 보낸다 — $state", async first => {
+  const answer = hold();
+  await draw();
+  await request();
+  scene++; picture = "other"; // 다른 카드, 다른 그림
+  await draw("nano_banana_3", OTHER);
+  await request();
+  expect(sent).toHaveLength(1);
+  expect(host.textContent).toContain("차례 기다리는 중");
+  expect([button("KT 생성").disabled, button("KT 입력").disabled]).toEqual([true, true]);
+  submit = async () => Response.json({ state: "accepted", id: "a-2" });
+  answer(first);
+  await settle();
+  expect(sent.map(form => JSON.parse(form.get("spec") as string).url)).toEqual([SHOT, OTHER]); // 앞 요청은 다시 보내지 않는다
+  expect(sent.map(form => [(form.get("image") as Blob).size, form.get("again")])).toEqual([[3, null], [5, null]]);
+  expect(host.textContent).toContain("KT 큐에 등록됨");
+});
+
+it("차례를 기다리는 사이 계정이 바뀌면 보내지 않는다", async () => {
+  const answer = hold();
+  await draw();
+  await request();
+  await draw("nano_banana_3", OTHER);
+  await request();
+  setAccountScope("other@test");
+  answer({ state: "accepted", id: "a-1" });
+  await settle();
+  setAccountScope(null);
+  expect(sent).toHaveLength(1);
+});
+
+it("다른 창이 KT 창을 쓰는 동안만 차례를 지키며 다시 묻고, 11분이 지나면 그만둔다", async () => {
+  vi.useFakeTimers();
+  const inputs = (prompt: string) => ({ issues: [], target: { id: "s" }, kind: "video", model: { id: "m" }, media: [], image: null, extras: {}, ktIds: [], prompt }) as unknown as KtInputs;
+  const stateOf = (prompt: string) => ktRunOf("line", "a", ktFingerprint(inputs(prompt)));
+  const busy: KtAttempt = { state: "failed", busy: true, note: "다른 KT 입력이 진행 중" };
+  const first = vi.fn(async (): Promise<KtAttempt> => first.mock.calls.length === 1 ? busy : { state: "unknown", id: "u-1" });
+  const second = vi.fn(async () => busy);
+  void runKtSubmit("line", "a", inputs("하나"), first);
+  void runKtSubmit("line", "a", inputs("둘"), second);
+  await vi.advanceTimersByTimeAsync(KT_BUSY_MS - 1);
+  expect([first.mock.calls.length, second.mock.calls.length, stateOf("하나")?.state]).toEqual([1, 0, "waiting"]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect([first.mock.calls.length, second.mock.calls.length, stateOf("하나")?.state]).toEqual([2, 1, "unknown"]);
+  await vi.advanceTimersByTimeAsync(700_000);
+  expect(stateOf("둘")).toMatchObject({ state: "failed", note: busy.note });
+  expect([first.mock.calls.length, second.mock.calls.length]).toEqual([2, 133]); // 0초부터 660초까지 5초마다
+  const slept = vi.fn(async () => busy);
+  void runKtSubmit("line", "a", inputs("셋"), slept);
+  await vi.advanceTimersByTimeAsync(1);
+  vi.setSystemTime(Date.now() + 700_000); // 기다리는 사이 PC 가 잠들었다 깼다
+  await vi.advanceTimersByTimeAsync(KT_BUSY_MS);
+  expect([slept.mock.calls.length, stateOf("셋")?.state]).toEqual([1, "failed"]);
+  await expect(submitKt(inputs("넷"), undefined, undefined, undefined, Date.now() - 1)).rejects.toThrow("진행 중");
+  expect(sent).toHaveLength(0);
 });
 
 it("F8 shows the previous result under the failure reason", async () => {

@@ -309,6 +309,29 @@ def test_existing_or_late_receipt_prevents_repeated_upload_or_press(library, mon
     assert len(library.uploads) == 2
 
 
+def test_window_taken_after_upload_is_not_asked_again(library, monkeypatch):
+    def fill(*args, **more):
+        raise kt_window.KtBusy("바쁨")
+    monkeypatch.setattr(kt_window, "fill", fill)
+    with pytest.raises(kt_window.KtFillError) as caught:
+        kt_submit.submit(library.spec, "local", lambda: None)
+    assert len(library.uploads) == 2 and not isinstance(caught.value, kt_window.KtBusy)  # 화면은 KtBusy 만 다시 보낸다
+
+
+def test_same_request_started_elsewhere_during_upload_is_not_asked_again(library, monkeypatch):
+    path = kt_submit.folder("local") / (kt_submit._fingerprint(library.spec) + "-1.json")
+    turns = []
+
+    def recheck():
+        turns.append(1)
+        if library.uploads and not path.exists():
+            path.write_text('{"state": "submitting"}', encoding="utf-8")
+            monkeypatch.setattr(kt_window, "busy", lambda: True)
+    with pytest.raises(kt_window.KtFillError, match="진행 중") as caught:
+        kt_submit.submit(library.spec, "local", recheck)
+    assert library.uploads and not isinstance(caught.value, kt_window.KtBusy)
+
+
 def test_fill_also_refuses_already_submitted_values(api, library):
     spec = replace(library.spec, **SPEC)
     folder = kt_submit.folder("local")

@@ -45,6 +45,7 @@ _PRESS_JS = r"""(kt => {
   if (Object.keys(got).length !== Object.keys(want).length || Object.keys(want).some(key => got[key] !== want[key])) return 'changed';
   const found = [...(kt.area()?.querySelectorAll('button') ?? [])].filter(b => /%s/.test(b.textContent.trim()) && b.checkVisibility({ checkVisibilityCSS: true }));
   if (found.length !== 1 || !kt.pressable(found[0]) || found[0].getAttribute('aria-busy') === 'true') return 'button';
+  window.__mvhubPressed = true;  // 이 문서에서 눌렀다(kt_window.clear)
   found[0].click();
   return 'pressed ' + (from + 10);
 })(%s)
@@ -145,6 +146,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
     """
     home, fingerprint = folder(account), _fingerprint(spec)
     home.mkdir(parents=True, exist_ok=True)
+    busy = kt_window.KtBusy  # 화면은 이것만 저절로 다시 보낸다
 
     def next_path() -> tuple[Path, bool]:
         """(이번에 만들 기록, False) 또는 (막는 앞 기록, True)"""
@@ -158,7 +160,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
     def show(path: Path, *, in_window: bool = False) -> dict:
         record = _read(path)
         if not in_window and record["state"] == "unknown" and kt_window.busy():
-            raise kt_window.KtBusy("다른 KT 입력이 진행 중")
+            raise busy("다른 KT 입력이 진행 중")
         return {"id": path.stem, "existing": True, **_public(record)}
 
     path, taken = next_path()
@@ -169,6 +171,8 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
     library = None
     if kt_library.needed(spec):
         kt_catalog.check(spec)
+
+        busy = kt_window.KtFillError  # 보관함에 올린 뒤에는 저절로 다시 보내 또 올리지 않게
 
         def before_upload():
             (check_account or recheck)()
@@ -248,11 +252,18 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
                 out.update(record)
         except Exception as error:
             log.warning("KT 접수 확인 못함: %s", type(error).__name__)
+        if out["state"] == "accepted":
+            try:
+                kt_window.clear(tab)
+            except Exception as error:  # 접수는 이미 기록했다 — 못 비운 탭은 남기고 다음 요청이 새 탭을 연다
+                log.warning("KT 탭을 비우지 못함: %s", type(error).__name__)
 
     try:
         kt_window.fill(spec, account, then=press, extra=extra, library=library)
-    except kt_window.KtFillError:
+    except kt_window.KtFillError as error:
         if not out:
+            if isinstance(error, kt_window.KtBusy):
+                raise busy(str(error)) from None
             raise  # 누른 뒤 창 연결을 닫다 난 오류는 결과를 바꾸지 않는다
     return out
 

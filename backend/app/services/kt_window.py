@@ -241,14 +241,43 @@ def _open(exe: str, profile: Path, deadline: float, extra: tuple[str, ...]):
     raise KtFillError("KT 창이 열리지 않음")
 
 
+def _claim(tab: _Tab, target: str) -> bool:
+    """빈 탭을 먼저 잡은 쪽만 쓴다 — 같은 폴더에서 켠 다른 허브(같은 크롬)와 한 탭에 함께 채우지 않게. 그사이 닫힌 탭이면 거짓."""
+    tab.session = None
+    try:
+        tab.session = tab.send("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+        if tab.run("(location.href === 'about:blank' && !window.__mvhubTaken && (window.__mvhubTaken = true))", anywhere=True):
+            tab.send("Page.enable")
+            tab.send("Page.bringToFront")
+            return True
+    except KtFillError:
+        pass
+    tab.session = None
+    return False
+
+
 def _attach(tab: _Tab) -> None:
     """빈 탭이나 새 탭에만 채운다 — KT 가 열린 탭을 옮겨 쓰면 사람이 거기 넣던 값이 지워진다."""
-    pages = [t for t in tab.send("Target.getTargets")["targetInfos"] if t["type"] == "page"]
-    found = next((t for t in pages if t["url"] == "about:blank"), None)
-    target = found["targetId"] if found else tab.send("Target.createTarget", url="about:blank")["targetId"]
-    tab.session = tab.send("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
-    tab.send("Page.enable")
-    tab.send("Page.bringToFront")
+    blank = [t["targetId"] for t in tab.send("Target.getTargets")["targetInfos"] if t["type"] == "page" and t["url"] == "about:blank"]
+    for target in [*blank, None, None]:
+        if _claim(tab, target or tab.send("Target.createTarget", url="about:blank")["targetId"]):
+            break
+    else:
+        raise KtFillError("KT 창에 빈 탭을 열지 못함")
+
+
+def clear(tab: _Tab) -> None:
+    """접수가 확인된 탭을 비워 다음 요청이 다시 쓰게 한다. 사람이 누르거나 친 탭, 새로 고친 탭, 다른 화면으로 옮긴 탭은 남긴다."""
+    tab.deadline = min(tab.deadline, time.monotonic() + 3)
+    guard = threading.Timer(tab.left() + 1, _cut, (tab.ws,))  # 보내기에는 시한이 없다 — fill 의 것보다 먼저 끊는다
+    guard.daemon = True
+    guard.start()
+    try:
+        if tab.run("(window.__mvhubPressed && !navigator.userActivation.hasBeenActive ? (location.replace('about:blank'), true) : false)"):
+            while tab.run("location.href", anywhere=True) != "about:blank":  # 비워지기 전에 잠금을 풀면 다음 요청이 새 탭을 연다
+                time.sleep(0.05)
+    finally:
+        guard.cancel()
 
 
 def _holds(tab: _Tab, want: dict) -> bool:
