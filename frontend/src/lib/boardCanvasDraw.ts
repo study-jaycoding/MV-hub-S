@@ -20,6 +20,7 @@ import { resultMark, isKtDraft } from "./resultOrigin";
 import comfyLogo from "../assets/comfy-logo.svg";
 import ktLogo from "../assets/kt-logo.svg";
 import { isDraftGeneration, normalizeSeedanceDraftParams } from "./seedanceDraft";
+import { t } from "./i18n";
 import { parseSceneSetTags, sceneSetListRows } from "./sceneSet";
 import { spotlightParamLabel, spotlightValueLabel } from "./spotlightPromptConfig";
 import { TEXT_TOKEN_SRC, textTokenInfo, textViewBudget, cutTextForView, type TextTokenKind } from "./textNodeTokens";
@@ -46,7 +47,7 @@ export type BoardItem = RegisteredBoardItem | Box & (
       dim: boolean; final: boolean; shared: boolean; held: boolean; color: string | null; draft: boolean; mark?: "kt" | "comfy"; folder?: boolean; logo: string;
       media: Media; disabled: boolean; unshared: boolean; lastViewed: boolean; sel: boolean }
   | ({ kind: "head"; text: string; color: string; fontSize: number } & HeadStyle)
-  | { kind: "set"; project: string | null; steps: string[]; tags: string[]; asset?: boolean; assetCount?: number | null }
+  | { kind: "set"; shot?: { names: readonly string[]; issue?: string }; project: string | null; steps: string[]; tags: string[]; asset?: boolean; assetCount?: number | null }
 );
 
 export interface BoardBuildContext {
@@ -54,6 +55,7 @@ export interface BoardBuildContext {
   generationBody?: (card: SceneCard, box: Box) => { item: BoardItem; sources: string[]; draw: (g: Ctx2D, box: Box, imageOf: ImageOf) => void } | null;
   kinds?: BoardKindContext;
   measurement?: (card: SceneCard) => BoardMeasurement | undefined;
+  setShots?: ReadonlyMap<string, Extract<BoardItem, { kind: "set" }>["shot"]>;
   assetFolderCounts?: Record<string, number | null>;
   workspaceId: string;
   fill: boolean;
@@ -152,7 +154,7 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
     return { ...box, kind: "set", project: folder ? folder.projectName || (folder.kind === "asset" ? folder.project : folder.projectId) : null,
       ...(folder?.kind === "asset" ? { asset: true, assetCount: ctx.assetFolderCounts?.[card.id] ?? null } : {}),
       steps: folder ? (folder.path || "루트").split("/") : [],
-      tags: parseSceneSetTags(card.setCfg?.tagsText || "") };
+      shot: ctx.setShots?.get(card.id), tags: parseSceneSetTags(card.setCfg?.tagsText || "") };
   }
   if (card.kind === "model") {
     const cfg = card.modelCfg;
@@ -971,12 +973,13 @@ function drawSet(g: Ctx2D, item: Extract<BoardItem, { kind: "set" }>): void {
   const placeholder = (icon: string, s: string) => {
     roundRect(g, px, cy, pw, 24, 8);
     g.save();
+    if (!icon) g.setLineDash([3, 2]);
     g.strokeStyle = "rgba(232,195,65,0.55)";
     g.lineWidth = 1;
     g.stroke();
     g.restore();
-    text(g, icon, px + 10 + 7, cy + 16, 11, MUTED, 600, "center");
-    text(g, s, px + 10 + 14 + 5, cy + 16, 11, MUTED, 600);
+    if (icon) text(g, icon, px + 10 + 7, cy + 16, 11, MUTED, 600, "center");
+    text(g, s, px + 10 + (icon ? 19 : 0), cy + 16, 11, MUTED, 600);
     cy += 24;
   };
   label("폴더");
@@ -1002,6 +1005,30 @@ function drawSet(g: Ctx2D, item: Extract<BoardItem, { kind: "set" }>): void {
   label("태그");
   if (item.tags.length) chips(item.tags.map((s) => ({ s, hash: true })), 4);
   else placeholder("#", "태그1, 태그2");
+  if (item.shot) {
+    cy += 7;
+    label(t("KT 샷"));
+    cy += 6;
+    const { names, issue } = item.shot;
+    if (!names.length && !issue) placeholder("", t("KT 샷 고르기"));
+    const pills = issue && !names.length ? [t("KT 샷 고르기")] : names;
+    for (const [i, name] of pills.entries()) {
+      const missing = issue && (i === 2 || !names.length);
+      g.save();
+      roundRect(g, px, cy, pw, 24, 8);
+      g.fillStyle = missing ? "rgba(255,107,107,.12)" : "rgba(232,195,65,.22)";
+      g.fill();
+      g.strokeStyle = missing ? "#ff6b6b" : SET_PC;
+      g.lineWidth = 1;
+      if (missing) g.setLineDash([3, 2]);
+      g.stroke();
+      g.clip();
+      text(g, name, px + 10, cy + 16, 11, TEXT, 700);
+      g.restore();
+      cy += 28;
+    }
+    if (issue) text(g, t(issue), px, cy + 10, 10, "#ff6b6b", 700);
+  }
   g.restore();
 }
 

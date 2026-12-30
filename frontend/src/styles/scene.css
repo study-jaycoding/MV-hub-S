@@ -712,6 +712,16 @@
   display: flex; align-items: center; gap: 6px; /* 어셋 폴더면 SET 옆에 알약(.scene-setnode-asset) */
 }
 .scene-setnode-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 7px; padding: 8px 9px; }
+.scene-setnode-shot { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 118px; align-content: start; gap: 4px; min-width: 0; font-size: 10px; }
+.scene-setnode-shot .scene-setnode-label { display: flex; align-items: center; justify-content: space-between; height: 16px; margin: 0; }
+.scene-setnode-shot .scene-setnode-clear { line-height: 16px; }
+.scene-setnode-shot select { appearance: auto; cursor: pointer; }
+.scene-setnode-shot option { background: #1b1e24; color: var(--text); }
+.scene-setnode-shot select:has(option:disabled:checked) { color: var(--muted); }
+.scene-setnode-shot .scene-setnode-pill.missing { border: 1px dashed #ff6b6b; background: rgba(255,107,107,.12); color: var(--text); }
+.scene-setnode-shot > span { overflow: hidden; white-space: nowrap; }
+.scene-setnode-current, .scene-setnode-missing { line-height: 14px; }
+.scene-setnode-missing { color: #ff6b6b; font-weight: 700; }
 .scene-setnode-label {
   display: block; color: color-mix(in srgb, var(--pc) 70%, #9ca486); font-size: 9px; font-weight: 800; letter-spacing: 0.06em;
   text-transform: uppercase; margin-bottom: 3px;

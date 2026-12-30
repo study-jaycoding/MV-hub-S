@@ -2,13 +2,17 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { copySceneSelection } from "../src/lib/sceneInteractions";
+import { readStoredScene } from "../src/lib/scenes";
+import { sceneSetListRows } from "../src/lib/sceneSet";
 import { KtCard } from "../src/components/scene/cards/KtCard";
+import { setAccountScope } from "../src/lib/accountScope";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { pasteSceneClipboard } from "../src/lib/sceneInteractions";
 import { planAutoConnections } from "../src/lib/sceneAutoConnect";
 import { canConnect, resolveEdgeRole } from "../src/lib/sceneEdges";
-import { KT_FILLED_MS, ktFingerprint, ktShotSteps, ktShotUrl, resolveKtInputs, type KtCatalog } from "../src/lib/sceneKt";
+import { KT_FILLED_MS, ktFingerprint, runKtFill, runKtSubmit, ktShotSteps, ktShotUrl, resolveKtInputs, type KtCatalog } from "../src/lib/sceneKt";
 import { exportSceneText, parseSceneImport, sceneExportVersion, type Scene, type SceneCard, type SceneCardKind, type SceneEdge } from "../src/lib/scenes";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 
@@ -29,6 +33,52 @@ const resolve = (card: SceneCard, others: SceneCard[], edges?: SceneEdge[], cata
 };
 
 describe("KT 노드 입력", () => {
+  const ktShot = { url: SHOT + "1", names: ["MV", "seq", "cut"] as [string, string, string] };
+  const set = at("s", "set", { setCfg: { ktShot } });
+  it("SET 샷은 파일·공책·복제에 남고 지우면 이전 버전으로 돌아간다", () => {
+    const empty = { cards: [at("s", "set")], edges: [], groups: [] };
+    const edited = applyCanvasEdit(empty, { type: "setSetKtShot", cardId: "s", ktShot }, {})!.snapshot;
+    const scene = { id: "s", name: "s", created_at: 1, ...edited } as unknown as Scene;
+    const file = exportSceneText(scene);
+    expect(JSON.parse(file).version).toBe(4);
+    expect(parseSceneImport(file).cards[0].setCfg?.ktShot).toEqual(ktShot);
+    expect(readStoredScene(JSON.parse(JSON.stringify(scene))).cards[0].setCfg?.ktShot).toEqual(ktShot);
+    const copy = pasteSceneClipboard([], [], copySceneSelection([set], [], ["s"]), () => "copy");
+    expect(copy.cards[0].setCfg?.ktShot).toEqual(ktShot);
+    expect(sceneSetListRows([set]).rows[0].name).toBe("cut");
+    const clear = applyCanvasEdit(edited, { type: "setSetKtShot", cardId: "s" }, {})!.snapshot;
+    expect(sceneExportVersion(clear)).toBe(1);
+    expect(edited.cards[0].setCfg?.ktShot).toEqual(ktShot);
+    expect(empty.cards[0].setCfg).toBeUndefined();
+    const bad = JSON.parse(file);
+    bad.scene.cards[0].setCfg.ktShot.url = "oops";
+    expect(resolve(kt(), parseSceneImport(JSON.stringify(bad)).cards).issues).toContain("SET 샷 주소 확인 필요");
+  });
+
+  it("중첩 List에서 같은 주소는 한 번만 쓰고 충돌·목록 실패·없는 샷은 막는다", async () => {
+    const catalog = { shots: [ktShot], models: [{ id: "dreamina-seedance-2-5-260628", blocked: false, ratios: [], resolutions: [] }] };
+    const cards = [at("t", "text", { text: "sun" }), set, at("a", "list"), at("b", "list"), at("empty", "set")];
+    const edges = [link("t"), link("s", "a"), link("a", "b"), link("b"), link("empty")];
+    const read = (url: string) => resolve(kt(), [...cards, at("s2", "set", { setCfg: { ktShot: { ...ktShot, url } } })], [...edges, link("s2")], catalog);
+    expect(resolve(kt(), cards, edges, catalog).target?.id).toBe(ktShot.url);
+    expect(read(ktShot.url).target?.id).toBe(ktShot.url);
+    expect(read(ktShot.url).issues).toEqual([]);
+    expect(resolve(kt(), cards, [...edges, link("b", "a")], catalog).issues).toContain("List에는 참고 파일이나 SET만");
+    expect(resolve(kt(), cards, edges, null).issues).toContain("KT 목록을 못 읽음");
+    expect(read(SHOT).issues).toContain("SET 샷이 서로 다름");
+    expect(read("bad").issues).toContain("SET 샷 주소 확인 필요");
+    expect(resolve(kt(), cards, edges).issues).toContain("KT 목록을 읽는 중");
+    expect(resolve(kt(), cards, edges, { ...catalog, shots: [] }).issues).toContain("KT에 없는 샷");
+    expect(resolve(kt(), cards, []).target?.id).toBe(SHOT);
+    const send = vi.fn();
+    for (const inputs of [read(SHOT), read("bad"), resolve(kt(), cards, edges), resolve(kt(), cards, edges, { ...catalog, shots: [] })]) {
+      expect(inputs.issues).toHaveLength(1);
+      await runKtFill("test", "k", inputs, send);
+      await runKtSubmit("test", "k", inputs, send);
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("연결한 값을 읽고 Text 는 위에서 아래, 같은 높이면 왼쪽부터 합친다", () => {
     const got = resolve(kt(), [model({ aspect_ratio: "auto", duration: "8", resolution: "1080p", generate_audio: false, genre: "x" }), at("r", "reference", { refs: [image] }),
       at("t2", "text", { y: 50, text: "둘째\n줄" }), at("t1", "text", { y: 10, text: "첫째" })]);
@@ -249,6 +299,31 @@ describe("KT 카드 화면", () => {
     const item = field(name)!;
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(item), "value")!.set!.call(item, value);
     item.dispatchEvent(new Event(item.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+  });
+
+  it("닫힌 KT 카드는 SET 샷이 있을 때만 처음 목록을 한 번 읽고 준비된다", async () => {
+    vi.useFakeTimers();
+    try {
+      act(() => setAccountScope("test-kt"));
+      setHubFeatures(["kt_options_v1", "kt_result_v1", "kt_set_v1"]);
+      const ktShot = { url: SHOT, names: ["P", "S", "C"] as [string, string, string] };
+      fetchSpy.mockImplementation(async () => Response.json({ shots: [ktShot], models: [{ id: "dreamina-seedance-2-5-260628", blocked: false, ratios: [], resolutions: [] }] }));
+      draw("closed", kt(), false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const cards = [kt({}), text, model({}), at("s", "set", { setCfg: { ktShot } })];
+      act(() => root.render(<KtCard sceneId="closed" card={cards[0]} open={false} workspace={{ scope: "personal", id: null, name: null }}
+        cardsById={new Map(cards.map(item => [item.id, item]))} edges={cards.slice(1).map(item => link(item.id))}
+        laneDelta={() => 0} onConfig={() => {}} />));
+      expect(host.textContent).toContain("KT 목록을 읽는 중");
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(host.querySelector(".scene-kt-foot")?.textContent).toContain("P · S · C");
+      await act(async () => vi.advanceTimersByTimeAsync(61000));
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => root.render(null));
+      setAccountScope(null);
+      vi.useRealTimers();
+    }
   });
 
   it("빠진 것이 있으면 두 단추를 막는다", () => {

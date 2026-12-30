@@ -66,7 +66,7 @@ it("asset_folder_set_exports_v3 — 1359 가 라이브러리 폴더로 읽지 �
   }
   expect(JSON.parse(exportSceneText(set({ projectId: "p", path: "ep01" }))).version).toBe(1);
   expect(sceneExportVersion({ cards: [{ kind: "comfy" }, asset.cards[0]] })).toBe(3);
-  expect(() => parseSceneImport(JSON.stringify({ ...JSON.parse(exportSceneText(asset)), version: 4 }))).toThrow("v4");
+  expect(() => parseSceneImport(JSON.stringify({ ...JSON.parse(exportSceneText(asset)), version: 5 }))).toThrow("v5");
 });
 
 it("page relation and trash marks export v3 — empty trash fields keep the old judgement", () => {
@@ -91,10 +91,10 @@ it("public scene export scrubs each Comfy copy while private keeps preserve all 
   expect(scene).toEqual(before);
 });
 
-it("accepts_only_versions_1_to_3", () => {
+it("accepts_only_versions_1_to_4", () => {
   const file = { format: SCENE_EXPORT_FORMAT, scene: { name: "S", cards: [], edges: [] } };
-  for (const version of [1, 2, 3]) expect(parseSceneImport(JSON.stringify({ ...file, version })).cards).toEqual([]);
-  for (const version of [null, true, false, "1", "2", "3", 0, -1, 1.5, 4])
+  for (const version of [1, 2, 3, 4]) expect(parseSceneImport(JSON.stringify({ ...file, version })).cards).toEqual([]);
+  for (const version of [null, true, false, "1", "2", "3", 0, -1, 1.5, 5])
     expect(() => parseSceneImport(JSON.stringify({ ...file, version }))).toThrow("지원하지 않는 씬 파일 버전");
 });
 

@@ -863,7 +863,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `cards/ReferenceCard.tsx`(126줄) | 레퍼런스 카드 — 썸네일 격자·정보/미리보기 | `ReferenceCard` |
 | `cards/HeadCard.tsx` | 제목(Head) 본문·편집·읽기 — 스타일은 `lib/sceneHead.ts`, 조절은 `SceneHeadToolbar.tsx` | `HeadCard` |
 | `cards/KtCard.tsx` | KT 노드 본문 — 상태·아래 단추 막대와 설정(샷 세 칸·모델별 옵션)·생성 요청 확인 창 | `KtCard` |
-| `cards/SetCard.tsx`(100줄) | Set 노드 — 폴더 드롭 + 태그 텍스트 | `SetCard` |
+| `cards/KtPick.tsx` | KT와 SET이 함께 쓰는 선택 칸 | `Pick` |
+| `cards/SetCard.tsx` | Set 노드 — 폴더 드롭 + 태그 텍스트·KT 샷 지정 | `SetCard` |
 | `cards/ViewCard.tsx`(82줄) | View 노드 — 합쳐진 영상 미리보기·텍스트 모달 진입 | `ViewCard` |
 | `cards/ModelCard.tsx`(73줄) | 모델 노드 — 저장된 모델·파라미터 표시, 그룹 차단 표시 | `ModelCard` |
 | `cards/InputCard.tsx`(67줄) | Input(무선 수신) — output 채널 선택 · 색 = 고른 OUTPUT 의 무리 | `InputCard` |

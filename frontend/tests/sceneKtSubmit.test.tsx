@@ -47,13 +47,19 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); setHubFeatures([]); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise(done => setTimeout(done, 0)); });
-const draw = async (model = "nano_banana_3", targetId = SHOT, pictured = true, withResult = false, setCfg?: SceneCard["setCfg"], refs?: SceneCard["refs"], view: { editable?: boolean; open?: boolean; shot?: string } = {}) => {
+const draw = async (model = "nano_banana_3", targetId = SHOT, pictured = true, withResult = false, setCfg?: SceneCard["setCfg"], refs?: SceneCard["refs"], view: { editable?: boolean; open?: boolean; shot?: string; lists?: number } = {}) => {
   const cards = [at("kt1", "kt", { w: 200, h: 154, ktCfg: { targetId }, ...(withResult && { genId: "old" }) }), at("r1", "reference", { refs: refs ?? [{ file_path: "/media/a.png", type: "image", name: "a" }] }),
     at("t1", "text", { text: model === "nano_banana_3" ? "@image1 노을" : "노을" }), at("m1", "model", { modelCfg: { model, modelName: model, params: {} } as never })];
   const edges = model === "nano_banana_3" ? [...EDGES] : EDGES.filter(edge => edge.to !== "t1" && (pictured || edge.from !== "r1"));
   if (setCfg) {
     cards.push(at("s", "set", { setCfg }));
-    edges.push(link("s", "kt1"));
+    let source = "s";
+    for (let i = 0; i < (view.lists ?? 0); i++) {
+      cards.push(at("list" + i, "list"));
+      edges.push(link(source, "list" + i));
+      source = "list" + i;
+    }
+    edges.push(link(source, "kt1"));
   }
   act(() => root.render(<KtCard workspace={{ scope: "personal", id: null, name: null }} generations={withResult ? { old: { id: "old", generator: "kt", status: "done", prompt: "old", tags: [], assets: [{ file_path: "/media/old.png", type: "image" }], params: { shot_name: view.shot, extras: { stage: "draft" } } } as never } : undefined} card={cards[0]} sceneId={"submit" + scene} cardsById={new Map(cards.map(card => [card.id, card]))} edges={edges} laneDelta={() => 0} open={view.open ?? true} editable={view.editable} onConfig={() => {}} />));
   await settle();
@@ -394,6 +400,44 @@ it("F8 keeps a retry failure readable after the previous attempt finished", asyn
   expect(host.textContent).toContain("재요청 실패 이유");
 });
 
+
+it.each([0, 1, 2])("SET과 List %i개를 거친 KT 입력·생성 주소와 연결 해제", async lists => {
+  setHubFeatures([...ALL, "kt_result_v1", "kt_set_v1"]);
+  const linked = () => draw("kling4_0", SHOT, false, false, { ktShot: { url: OTHER, names: ["P", "S", "C"] } }, undefined, { lists });
+  await linked();
+  await press("KT 입력");
+  await draw("kling4_0", SHOT, false);
+  await press("KT 입력");
+  const fills = vi.mocked(fetch).mock.calls.filter(([path]) => String(path).endsWith("kt-fill"));
+  expect(fills.map(([, init]) => JSON.parse(String((init?.body as FormData).get("spec"))).url)).toEqual([OTHER, SHOT]);
+  await linked();
+  await request();
+  expect(JSON.parse(String(sent[0].get("spec"))).url).toBe(OTHER);
+});
+
+it("SET 샷 변경은 확인을 닫고, 잘못된 주소와 없는 샷은 입력과 생성을 모두 막는다", async () => {
+  setHubFeatures([...ALL, "kt_result_v1", "kt_set_v1"]);
+  const show = (url: string) => draw("kling4_0", SHOT, false, false, { ktShot: { url, names: ["P", "S", "C"] } });
+  for (const url of ["bad", SHOT + "4"]) {
+    await show(url);
+    expect(button("KT 입력").disabled).toBe(true);
+    expect(button("KT 생성").disabled).toBe(true);
+    await press("KT 입력");
+    await press("KT 생성");
+    expect(sent).toHaveLength(0);
+    expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).endsWith("kt-fill"))).toBe(false);
+  }
+  await show(SHOT);
+  await press("KT 생성");
+  expect(button("생성 요청")).toBeDefined();
+  await show(OTHER);
+  expect(button("생성 요청")).toBeUndefined();
+  expect(host.querySelectorAll(".scene-kt-dot.set").length).toBeGreaterThanOrEqual(3);
+  await request();
+  await show(SHOT);
+  expect(JSON.parse(String(sent[0].get("spec"))).url).toBe(OTHER);
+  expect(JSON.parse(String(sent[0].get("context"))).shot_name).toBe("c_002");
+});
 
 it("SET 변경은 확인 창만 닫고 재등록 경고는 유지한다", async () => {
   const show = (path: string) => draw("kling4_0", SHOT, false, false, { folder: { projectId: "p", projectName: "RnD", path }, tagsText: "sky, sky" });

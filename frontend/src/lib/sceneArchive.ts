@@ -24,11 +24,11 @@ import {
 import { readStoredScene, sceneExportVersion, listPersistedScenes, listPersistedSceneTexts, uid, variantIds, type Scene, type ScenesByProject } from "./scenes";
 
 export const SCENE_ARCHIVE_FORMAT = "mvhub-scenes-full";
-export const SCENE_ARCHIVE_VERSION = 3;
+export const SCENE_ARCHIVE_VERSION = 4;
 
 // 담긴 씬·충돌 사본 판정의 최댓값. 겉모양이 깨진 곳은 최소 2로 치되 읽을 수 있는 씬은 끝까지 본다 —
 // 1359 는 배열이 아닌 conflicts 를 빈 목록으로 읽고 나머지 씬을 받는다(1181d5b7 sceneArchive.ts:208).
-function archiveVersion(buckets: unknown, conflicts: unknown): 1 | 2 | 3 {
+function archiveVersion(buckets: unknown, conflicts: unknown): 1 | 2 | 3 | 4 {
   let version = isRecord(buckets) && Array.isArray(conflicts) ? 1 : 2;
   for (const scenes of isRecord(buckets) ? Object.values(buckets) : []) {
     if (!Array.isArray(scenes)) { version = Math.max(version, 2); continue; }
@@ -40,7 +40,7 @@ function archiveVersion(buckets: unknown, conflicts: unknown): 1 | 2 | 3 {
       if (side != null) version = Math.max(version, sceneExportVersion(side));
     }
   }
-  return version as 1 | 2 | 3;
+  return version as 1 | 2 | 3 | 4;
 }
 export interface StorageRecovery {
   account: string; baseFresh: boolean; canvases: RestoreArchive[]; mirror: MirrorRecovery | null;

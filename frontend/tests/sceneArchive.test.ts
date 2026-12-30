@@ -112,6 +112,22 @@ it.each([
   expect(JSON.parse(download.mock.calls.at(-1)![1]).schemaVersion).toBe(3);
 });
 
+it("SET 샷은 전체 백업과 충돌 양쪽에서 v4로 남는다", async () => {
+  await initSceneStore(() => null, null, () => true);
+  const ktShot = { url: "broken", names: ["MV", "sq", "cut"] as [string, string, string] };
+  const scene: Scene = { ...mk("s"), cards: [{ id: "set", kind: "set", x: 0, y: 0, setCfg: { ktShot } }] };
+  const buckets = { [BUCKET]: [scene] };
+  const conflicts = [{ bucket: BUCKET, sceneId: "s", mine: scene, theirs: scene }];
+  for (const dump of [{ buckets, conflicts: [] }, { buckets: {}, conflicts }]) {
+    vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce(dump);
+    const text = await exportSceneArchiveText();
+    expect(JSON.parse(text).schemaVersion).toBe(4);
+    const read = parseSceneArchive(text);
+    for (const copy of [...(read.buckets[BUCKET] ?? []), ...read.conflicts.flatMap(c => [c.mine, c.theirs])])
+      expect(copy?.cards[0].setCfg?.ktShot).toEqual(ktShot);
+  }
+});
+
 it("v3_archive_keeps_trash_marks_and_asset_set", () => {
   const set: Scene = { ...mk("set"), cards: [{ id: "s", kind: "set", x: 0, y: 0, setCfg: { folder: { kind: "asset", project: "P", path: "CH/a" } } }] };
   const trashed: Scene = { ...mk("t"), trashedAt: 5, trashBatch: "b", trashRoot: "t" };
@@ -151,7 +167,7 @@ it("archive_versions_keep_the_same_body_reader", () => {
     edges: [{ id: "e", from: "c", to: "c", comfyInput: "1|text", comfySourceIndex: 0 }] };
   const file = { format: SCENE_ARCHIVE_FORMAT, buckets: { [BUCKET]: [value] }, conflicts: [{ bucket: BUCKET, sceneId: "c", mine: value, theirs: value }] };
   const read = (schemaVersion: number) => parseSceneArchive(JSON.stringify({ ...file, schemaVersion }));
-  for (const version of [-1, 0, 0.5, 1, 1.5, 2, 3]) expect(read(version)).toEqual(read(1));
+  for (const version of [-1, 0, 0.5, 1, 1.5, 2, 3, 4]) expect(read(version)).toEqual(read(1));
   expect(read(2).buckets[BUCKET][0].cards[0].comfyCfg?.inputBindingVersion).toBe(2);
   expect(read(2).buckets[BUCKET][0].edges).toEqual(value.edges);
 });
@@ -159,7 +175,7 @@ it("archive_versions_keep_the_same_body_reader", () => {
 it("future_archive_is_rejected_before_write", async () => {
   await initSceneStore(() => null, null, () => true);
   const before = await dumpSceneStore();
-  const file = { format: SCENE_ARCHIVE_FORMAT, schemaVersion: 4, buckets: { [BUCKET]: [mk("new")] }, conflicts: [] };
+  const file = { format: SCENE_ARCHIVE_FORMAT, schemaVersion: 5, buckets: { [BUCKET]: [mk("new")] }, conflicts: [] };
   revive.mockClear();
   await expect(importSceneArchiveText(JSON.stringify(file))).rejects.toThrow("업데이트");
   expect(await dumpSceneStore()).toEqual(before);

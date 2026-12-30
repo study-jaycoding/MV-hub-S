@@ -7,9 +7,11 @@ export function sceneSetListRows(cards: SceneCard[]) {
     const asset = folder?.kind === "asset";
     const project = folder ? folder.projectName || (folder.kind === "asset" ? folder.project : folder.projectId) : "";
     const steps = folder?.path.split("/").filter(Boolean) || [];
+    const tags = parseSceneSetTags(card.setCfg?.tagsText).map((tag) => `#${tag}`).join(" ");
+    const shot = card.setCfg?.ktShot?.names?.[2];
     if (folder) (asset ? assets : libraries).add(JSON.stringify([folder.projectId || project, folder.path]));
-    return { id: card.id, asset, name: steps[steps.length - 1] || (folder ? project : "태그만"),
-      parent: steps[steps.length - 2] || project, tags: parseSceneSetTags(card.setCfg?.tagsText).map((tag) => `#${tag}`).join(" ") };
+    return { id: card.id, asset, name: steps[steps.length - 1] || (folder ? project : !tags && typeof shot === "string" ? shot : "태그만"),
+      parent: steps[steps.length - 2] || project, tags };
   });
   return { rows, label: `폴더 ${assets.size + libraries.size}곳 · 어셋 ${assets.size} · 라이브러리 ${libraries.size}`,
     error: libraries.size > 1 ? "라이브러리 폴더는 한 곳만 지정하세요." : undefined };

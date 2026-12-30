@@ -5,6 +5,7 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setHubFeatures, KT_OPTIONS_FEATURE } from "../src/lib/hubFeatures";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import type { Scene, SceneCard, SceneComfyCfg } from "../src/lib/scenes";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
@@ -37,7 +38,7 @@ beforeEach(async () => {
     return this.matches(".scene-setnode-body, .scene-comfynode-body") ? client(this) : 0;
   });
   vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
-    if (this.matches(".scene-setnode-body")) return Math.max(client(this), 60 + 14 * this.querySelectorAll(".scene-setnode-tag").length);
+    if (this.matches(".scene-setnode-body")) return Math.max(client(this), 60 + (this.querySelector(".scene-setnode-shot") ? 100 : 0) + 14 * this.querySelectorAll(".scene-setnode-tag").length);
     if (this.matches(".scene-comfynode-body")) return Math.max(client(this), 40 + 22 * this.querySelectorAll(".scene-comfynode-param").length);
     return 0;
   });
@@ -80,6 +81,60 @@ const typeTags = async (text: string) => {
 };
 const tagPills = () => [...cardEl("s").querySelectorAll(".scene-setnode-tag")].map((el) => el.textContent);
 const set = (extra: Partial<SceneCard> = {}): SceneCard => ({ id: "s", kind: "set", x: 0, y: 0, w: 160, h: 136, setCfg: { tagsText: "" }, ...extra });
+
+it("SET 샷을 고르고 지운 뒤 되돌리기 한 번이면 샷이 돌아온다", async () => {
+  const url = "http://10.44.12.1:8080/projects/3/sequences/3/shots/3";
+  const ktShot = { url, names: ["P", "S", "C"] };
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (!String(path).endsWith("kt-catalog")) throw new Error("Unexpected network");
+    return Response.json({ shots: [ktShot], models: [] });
+  }));
+  setHubFeatures([KT_OPTIONS_FEATURE, "kt_result_v1", "kt_set_v1"]);
+  try {
+    const cards = [set(), { id: "k", kind: "kt", x: 250, y: 0, ktCfg: {} }];
+    const scene = { id: "pick", name: "S", created_at: 0, cards, edges: [{ id: "e", from: "s", to: "k" }] } as Scene;
+    await act(async () => root.render(<Host initial={scene} />));
+    await act(async () => vi.advanceTimersByTimeAsync(61000));
+    const requests = () => vi.mocked(fetch).mock.calls.filter(([path]) => String(path).endsWith("kt-catalog")).length;
+    expect(requests()).toBe(1);
+    const project = cardEl("s").querySelector("select")!;
+    act(() => project.focus());
+    await act(async () => vi.advanceTimersByTimeAsync(30000));
+    expect(requests()).toBe(3); // 초점이 들어올 때 오래된 목록을 갱신하고 30초 뒤 다시 읽는다
+    act(() => project.blur());
+    await act(async () => vi.advanceTimersByTimeAsync(31000));
+    expect(requests()).toBe(3);
+    for (let i = 0; i < 3; i++) await act(async () => {
+      const el = cardEl("s").querySelectorAll("select")[i];
+      el.value = el.options[el.options.length - 1].value;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const value = () => saved.find(card => card.id === "s")?.setCfg?.ktShot;
+    expect(value()).toEqual(ktShot);
+    expect(cardEl("s").querySelector(".scene-setnode-current")).toBeNull();
+    await act(async () => cardEl("s").querySelector<HTMLButtonElement>(".scene-setnode-shot button")!.click());
+    expect(value()).toBeUndefined();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true })); });
+    expect(value()).toEqual(ktShot);
+    expect(saved.find(card => card.id === "k")?.ktCfg).toEqual({});
+  } finally { vi.useRealTimers(); act(() => setHubFeatures([])); }
+});
+
+it("같은 SET에 선만 이으면 칸을 드러내고 처음 한 번 높이를 맞춘다", async () => {
+  const cards = [set(), { id: "k", kind: "kt", x: 250, y: 0 } as SceneCard];
+  const render = (linked: boolean) => act(async () => {
+    const scene = { id: "fit", name: "S", created_at: 0, cards, edges: linked ? [{ id: "e", from: "s", to: "k" }] : [] } as Scene;
+    root.render(<SceneBoard scene={scene} onChange={patch => { if (patch.cards) saved = patch.cards; }} />);
+  });
+  await render(false);
+  expect(cardEl("s").querySelector(".scene-setnode-shot")).toBeNull();
+  await render(true);
+  expect(cardEl("s").textContent).toContain("KT 샷");
+  expect(saved.find(card => card.id === "s")?.h).toBe(186);
+  await render(false);
+  expect(cardEl("s").querySelector(".scene-setnode-shot")).toBeNull();
+});
 
 it("SET — 맨 위 막대·빈 알약 문구 · 태그를 치고 벗어나면 태그마다 '#태그' 알약, 저장 값은 친 글 그대로", async () => {
   await open(set());

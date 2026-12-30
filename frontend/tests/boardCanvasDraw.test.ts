@@ -17,6 +17,7 @@ function recorder() {
     },
     set(target, key: string, value) {
       target[key] = value;
+      if (key === "strokeStyle") calls.push([key, value]);
       if (key === "globalAlpha") calls.push(["alpha", value]);
       return true;
     },
@@ -52,6 +53,24 @@ it("GPU Render uses the connected card's selected output instead of the generati
 
 beforeEach(() => {
   statuses.map = {};
+});
+
+it("같은 SET의 연결과 KT 목록만 달라져도 GPU 그림이 바뀐다", () => {
+  const card: SceneCard = { id: "s", kind: "set", x: 0, y: 0 };
+  const paint = (names?: string[], issue?: string) => {
+    const item = buildBoardItem(card, box("s"), ctx({ setShots: names && new Map([["s", { names, issue }]]) }))!;
+    const draw = recorder();
+    drawBoardItem(draw.g, item, () => null);
+    if (issue) {
+      expect(draw.calls.filter(([key]) => key === "setLineDash")).toEqual([["setLineDash", [3, 2]]]);
+      expect(draw.calls).toContainEqual(["strokeStyle", "#ff6b6b"]);
+    }
+    return draw.texts();
+  };
+  expect(paint()).not.toContain("KT 샷");
+  expect(paint([])).toContain("KT 샷 고르기");
+  expect(paint(["P", "S", "C"])).toEqual(expect.arrayContaining(["P", "S", "C"]));
+  expect(paint(["P", "S", "C"], "KT에 없는 샷")).toContain("KT에 없는 샷");
 });
 
 it("어셋 SET의 GPU 그림도 머리띠 ASSET 알약·재귀 파일 수(숫자만)를 그리고 수가 바뀌면 자료가 달라진다", () => {

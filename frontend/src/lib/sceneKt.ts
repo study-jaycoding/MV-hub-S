@@ -118,7 +118,7 @@ export function ktShotUrl(value: unknown): string | null {
   const url = typeof value === "string" ? value.trim().replace(/[?#].*$/, "").replace(/\/$/, "") : "";
   return KT_SHOT.test(url) ? url : null;
 }
-const SHOT_STEPS = ["프로젝트", "시퀀스", "샷"] as const;
+export const SHOT_STEPS = ["프로젝트", "시퀀스", "샷"] as const;
 /** 샷마다 세 단계의 주소와 보일 이름. 한 자리에 같은 이름이 있으면 그 자리의 모두에 KT 번호를 붙인다(일부만 붙이면 'MV (1)' 이라는 진짜 이름과 겹친다) */
 function ktPaths({ shots }: KtCatalog) {
   const seen = new Map<string, string>(), mixed = new Set<string | undefined>();
@@ -158,6 +158,7 @@ export interface KtInputs {
   /** 글의 @simage·@eimage 로 정한 프레임 — media 는 [시작] 또는 [시작, 끝] */
   framed?: boolean;
   setLinked?: boolean;
+  setShot?: boolean;
   assignment?: SceneGenerationAssignment;
   projectName?: string; // 화면에 보일 이름 — SET 에 이름이 없으면 번호(SET 카드와 같음)
   setIssue?: string; // KT 입력은 허용하고 생성만 막는다.
@@ -246,28 +247,60 @@ function ktPrompt(texts: SceneCard[], cards: Map<string, SceneCard>, links: Scen
   }).filter(text => text.trim()).join("\n").replace(/\r\n?/g, "\n");
 }
 
+export function ktSetInputs(sources: SceneCard[], cards: Map<string, SceneCard>, resolved: SceneEdge[]) {
+  const lists = new Map(sources.filter(item => item.kind === "list").map(item => [item.id, collectListInputs(item.id, cards, resolved)]));
+  const ids = sources.flatMap(item => item.kind === "set" ? [item.id] : lists.get(item.id)?.setCardIds ?? []);
+  return { lists, ids };
+}
+
+export function setShotDisplay(card: SceneCard, catalog?: KtCatalog | null) {
+  const shot = card.setCfg?.ktShot;
+  if (shot === undefined) return { names: [] };
+  const url = ktShotUrl(shot?.url);
+  if (!url || !shot || !Array.isArray(shot.names) || shot.names.length !== 3 ||
+      !shot.names.every(name => typeof name === "string" && name.trim())) return { names: [], issue: "SET 샷 주소 확인 필요" };
+  const match = catalog?.shots.find(item => item.url === url);
+  return { url, names: match?.names ?? shot.names, issue: catalog && !match ? "KT에 없는 샷" : undefined };
+}
+
 export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, SceneCard>, edges: readonly SceneEdge[], catalog?: KtCatalog | null, generations: Record<string, Generation> = {}, missingIds?: ReadonlySet<string>): KtInputs {
   const cfg = card.ktCfg ?? {};
   const issues: string[] = [];
   const incoming = edges.filter(edge => edge.to === card.id);
   const sources = incoming.map(edge => cardsById.get(edge.from)).filter((item): item is SceneCard => !!item)
     .sort((a, b) => a.y - b.y || a.x - b.x);
-  const target = ktTarget(cfg.targetId, catalog);
-  if (!target) issues.push("대상 샷 필요");
-  else if (catalog && !catalog.shots.some(shot => shot.url === target.id)) issues.push("KT에 없는 샷");
   // 연결 규칙(canConnect)이 막지만 손으로 고친 씬 파일로는 들어올 수 있다. 조용히 빼지 않는다.
   if (sources.length !== incoming.length || sources.some(item => !["model", "reference", "generation", "text", "kt", "set", "list"].includes(item.kind)))
     issues.push("쓸 수 없는 연결이 있음");
 
   const map = new Map(cardsById), resolved = resolvePortEdges(map, [...edges]);
-  const lists = new Map(sources.filter(item => item.kind === "list").map(item => [item.id, collectListInputs(item.id, map, resolved)]));
+  const { lists, ids } = ktSetInputs(sources, map, resolved);
+  const shots = ids.map(id => setShotDisplay(map.get(id)!)).filter(shot => shot.url || shot.issue);
+  const setShot = shots.length > 0;
+  const invalid = shots.find(shot => shot.issue);
+  const first = shots[0];
+  const conflict = shots.some(shot => shot.url !== first.url);
+  const targetId = setShot ? first.url : cfg.targetId;
+  const target = invalid || conflict ? null : ktTarget(targetId, catalog);
+  if (invalid?.issue) issues.push(invalid.issue);
+  else if (conflict) issues.push("SET 샷이 서로 다름");
+  else if (!target) issues.push("대상 샷 필요");
+  else {
+    const missing = catalog && !catalog.shots.some(shot => shot.url === target.id);
+    if (setShot && (!catalog || missing)) {
+      target.names = first.names;
+      target.label = target.names.join(" · ");
+      if (!catalog) issues.push(catalog === null ? "KT 목록을 못 읽음" : "KT 목록을 읽는 중");
+    }
+    if (missing) issues.push("KT에 없는 샷");
+  }
   if ([...lists.values()].some(list => !["reference", "generation", "set"].includes(list.kind)))
     issues.push("List에는 참고 파일이나 SET만");
   const assignment = sources.some(item => item.kind === "set" || item.kind === "list") ? collectSceneGenerationAssignment(card.id, map, resolved) : undefined;
-  const setLinked = !!assignment?.error || sources.some(item => item.kind === "set" || lists.get(item.id)?.kind === "set");
+  const setLinked = !!assignment?.error || ids.length > 0;
   let setIssue: string | undefined, projectName: string | undefined;
   if (setLinked) {
-    projectName = sources.flatMap(item => item.kind === "list" ? lists.get(item.id)!.setCardIds : [item.id])
+    projectName = ids
       .map(id => normalizeFolder(map.get(id)?.setCfg?.folder))
       .find(folder => folder?.projectName && folder.projectId === assignment?.projectId)?.projectName ?? assignment?.projectId;
     if (!hubHasFeature(KT_SET_FEATURE) || !hubHasFeature(KT_RESULT_FEATURE)) setIssue = KT_SET_UNAVAILABLE;
@@ -411,6 +444,7 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
 
   return {
     ...(setLinked && { setLinked, assignment, setIssue, projectName }),
+    ...(setShot && { setShot }),
     target, kind: image ? "image" : "video",
     model: !mapped ? { id: "", label: models.length ? linked?.modelName || linked?.model || "없음" : "" } : { id: modelId, label: nano && !references.length ? spec.label + " · 글만" : spec.label },
     choices: { ratios, resolutions, seconds: spec.seconds, roles: spec.roles, thinking: nano },

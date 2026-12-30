@@ -12,12 +12,13 @@ import { flashMsg } from "../../../lib/flash";
 import { HistoryBoardNode } from "../../history/HistoryBoardNode";
 import { historyResultProps, type HistPass } from "./GenerationCard";
 import { variantBadgeText, variantIds } from "../../../lib/scenes";
+import { Pick } from "./KtPick";
 import { attachKtResults, ktAttempts, refreshKtAttempt, subscribeKtAttempts, fillKt, ktCatalogNow, watchKtCatalog, readKtMedia, submitKt, subscribeKtCatalog } from "../../../lib/ktApi";
 import { t as translate, useT } from "../../../lib/i18n";
 import { KT_FRAMES_FEATURE, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_SET_FEATURE, hubFeaturesKnown, hubHasFeature, KT_RESULT_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE, subscribeHubFeatures } from "../../../lib/hubFeatures";
 import {
   KT_BACKGROUNDS, KT_EXTRAS, KT_FORMATS, KT_IMAGE_ROLES,
-  followKtRun, ktChosen, ktFingerprint, ktLibraryCount, ktLibraryVideo, ktRunOf, ktShotSteps, ktShotUrl, resolveKtInputs, failKtRun, runKtFill, runKtSubmit, subscribeKtRuns, type KtInputs,
+  followKtRun, ktChosen, ktFingerprint, ktLibraryCount, ktLibraryVideo, ktRunOf, SHOT_STEPS, ktShotSteps, ktShotUrl, resolveKtInputs, failKtRun, runKtFill, runKtSubmit, subscribeKtRuns, type KtInputs,
 } from "../../../lib/sceneKt";
 import { refMediaSrc, refThumbSrc } from "../../../lib/sceneMedia";
 import { type SceneCard, type SceneEdge, type SceneKtCfg, type ScenePortLane } from "../../../lib/scenes";
@@ -40,15 +41,6 @@ function Row({ name, children }: { name: string; children: ReactNode }) {
 }
 function Dot({ lane }: { lane: ScenePortLane }) {
   return <i className={"scene-kt-dot " + lane} />;
-}
-function Pick({ name, value, options, onPick }: { name: string; value: string; options: ReadonlyArray<readonly [string, string]>; onPick: (value: string) => void }) {
-  return (
-    <select aria-label={name} value={value} onChange={event => onPick(event.target.value)}>
-      {/* 목록에 없는 값(불러온 파일의 옛 값)을 첫 항목인 것처럼 보이지 않게 한다 */}
-      {!options.some(([id]) => id === value) && <option value={value} disabled>고르기</option>}
-      {options.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-    </select>
-  );
 }
 // 따로 저장된 작은 그림(thumb)은 쓰지 않는다 — 보이는 그림이 보낼 파일(file_path)과 같아야 한다
 const thumbOf = ({ image }: KtInputs) => image ? refThumbSrc({ ...image, thumb: undefined }) : undefined;
@@ -159,7 +151,7 @@ function KtCardBody({ hist, editable, sel, width, height, fill, card, sceneId, c
   const result = useKtResult(asset?.file_path);
   // ↻ 는 카드를 고르지 않고도 누른다 — 올려 둔 동안만 목록을 읽는다(KT 에 늘 묻지 않게)
   const [near, setNear] = useState(false);
-  const needsCatalog = open || (near && !!asset && editable !== false);
+  const needsCatalog = open || (near && !!asset && editable !== false) || (inputs.setShot && catalog === undefined);
   useEffect(() => { if (needsCatalog && hub === "ok") return watchKtCatalog(); }, [needsCatalog, hub]);
   const shot = generation?.params?.shot_name;
   // 확인 창을 연 때의 값(지문)·계정과 그때 읽은 그림 — 그사이 파일이 바뀌어도 본 그림이 나간다
@@ -334,10 +326,12 @@ function KtCardBody({ hist, editable, sel, width, height, fill, card, sceneId, c
           <div className="scene-kt-pop">
             {!!count && <span className="scene-kt-once">{t("누르면 이미지 {n}장이 KT 공용 보관함에 올라가 남음 · KT 사용자에게 보일 수 있음").replace("{n}", String(count))}</span>}
             {video && <span className="scene-kt-once">{t("영상은 KT 공용 보관함에 등록됨 · 같은 영상이 있으면 그것을 씀")}</span>}
-            {catalog ? ktShotSteps(catalog, targetId || halfway).map(({ name, value, options }, i) =>
+            {inputs.setShot ? inputs.target?.names.map((label, i) =>
+              <Row key={i} name={SHOT_STEPS[i]}><Dot lane="set" />{label}</Row>)
+              : catalog ? ktShotSteps(catalog, targetId || halfway).map(({ name, value, options }, i) =>
               <Row key={name} name={name}><Pick name={name} value={value} options={options} onPick={key => { if (i < 2) setHalfway(key); onConfig(card.id, { targetId: i < 2 ? "" : key }); }} /></Row>)
               : inputs.target && <Row name="대상 샷">{inputs.target.label}</Row>}
-            {!catalog?.shots.length && <Row name="샷 목록"><span className="none">{catalog ? "KT에 샷이 없음" : hub === "old" ? "MV Hub를 다시 켜야 KT 목록이 나옴" : catalog === null ? "KT 목록을 못 읽음" : "KT 목록을 읽는 중"}</span></Row>}
+            {!inputs.setShot && !catalog?.shots.length && <Row name="샷 목록"><span className="none">{catalog ? "KT에 샷이 없음" : hub === "old" ? "MV Hub를 다시 켜야 KT 목록이 나옴" : catalog === null ? "KT 목록을 못 읽음" : "KT 목록을 읽는 중"}</span></Row>}
             <Row name="모델">{inputs.model.label ? <><Dot lane="model" />{inputs.model.label}</> : <span className="none">Model을 이으면 들어옴</span>}</Row>
             {inputs.media.length ? <MediaRows inputs={inputs} /> : <Row name="이미지"><span className="none">Reference를 이으면 들어옴</span></Row>}
             {!!inputs.media.length && !image && !!inputs.model.id && <Row name="이미지 역할"><Dot lane={inputs.framed ? "text" : "ref"} />

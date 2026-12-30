@@ -93,6 +93,7 @@ export type SceneSetFolder = {
 };
 
 export interface SceneSetCfg {
+  ktShot?: { url: string; names: [string, string, string] };
   folder?: SceneSetFolder;
   tagsText?: string;
 }
@@ -933,8 +934,10 @@ export const SCENE_IMPORT_MAX_BYTES = 5 * 1024 * 1024; // 5MB — 텍스트라 �
 //  v2 = 1329 가 거절. 1359 는 v2 를 받고 모르는 카드 종류(page·memo·table·stroke)에서 거절한다.
 //  v3 = 1359 도 거절 — 1359 가 받되 뜻을 잃는 칸: 페이지 관계·휴지통 표식(readStoredScene 이 버림),
 //       어셋 폴더 SET(folder.kind 를 버리고 라이브러리 폴더로 읽음). 휴지통 칸은 JSON 에 남는 값만 본다.
-export function sceneExportVersion(scene: unknown): 1 | 2 | 3 {
+//  v4 = SET 샷을 버리고 카드의 옛 샷으로 보내는 판에서 열지 못하게 한다.
+export function sceneExportVersion(scene: unknown): 1 | 2 | 3 | 4 {
   if (!isPlain(scene) || !Array.isArray(scene.cards)) return 2;
+  if (scene.cards.some(card => isPlain(card) && card.kind === "set" && isPlain(card.setCfg) && card.setCfg.ktShot !== undefined)) return 4;
   if (scene.pageOf !== undefined || scene.trashedAt !== undefined || scene.trashBatch !== undefined || scene.trashRoot !== undefined
     || scene.cards.some(card => isPlain(card) && card.kind === "set" && isPlain(card.setCfg) && isPlain(card.setCfg.folder) && card.setCfg.folder.kind !== undefined)) return 3;
   return scene.cards.some(card => !isPlain(card) || card.kind === "page" || card.kind === "comfy" || card.kind === "memo" || card.kind === "table" || card.kind === "stroke" || card.kind === "kt") ? 2 : 1;
@@ -1087,6 +1090,7 @@ function cleanRef(raw: unknown): SceneRef | null {
 function cleanSetCfg(raw: SceneSetCfg): SceneSetCfg {
   const folder = normalizeFolder(raw.folder);
   return {
+    ...(raw.ktShot !== undefined ? { ktShot: raw.ktShot } : {}),
     ...(folder ? { folder } : {}),
     ...(typeof raw.tagsText === "string" ? { tagsText: raw.tagsText } : {}),
   };
@@ -1224,7 +1228,7 @@ export function parseSceneImport(text: string): SceneSnapshot {
   }
   const o = obj as Record<string, unknown>;
   if (!o || o.format !== SCENE_EXPORT_FORMAT) throw new Error("MV 씬 파일이 아닙니다.");
-  if (o.version !== 1 && o.version !== 2 && o.version !== 3) throw new Error(`지원하지 않는 씬 파일 버전입니다(v${String(o.version)}).`);
+  if (o.version !== 1 && o.version !== 2 && o.version !== 3 && o.version !== 4) throw new Error(`지원하지 않는 씬 파일 버전입니다(v${String(o.version)}).`);
   return readSceneBody(o.scene, typeof o.name === "string" && o.name ? o.name : "불러온 씬");
 }
 
