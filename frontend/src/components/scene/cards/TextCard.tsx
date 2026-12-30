@@ -7,7 +7,7 @@ import { assetVersionsSnapshot, subscribeAssetVersions } from "../../../lib/asse
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { textNodeRefs } from "../../../lib/textNodeRefs";
 import type { Generation } from "../../../types";
-import { effectiveTextOf } from "../../../lib/sceneEdges";
+import { effectiveTextOf, linkedTextOf } from "../../../lib/sceneEdges";
 import { refThumbSrc } from "../../../lib/sceneMedia";
 import { hideBrokenImg, showLoadedImg, thumbOf } from "../../../lib/media";
 import { copyText } from "../../../lib/flash";
@@ -101,7 +101,7 @@ export const TextCard = memo(function TextCard(props: (TextCardView & TextCardEd
     .map((e) => cardsById.get(e.from))
     .filter((c): c is SceneCard => !!c)
     .sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x))
-    .map((s) => effectiveTextOf(s.id, cardsById, resolvedEdges))
+    .map((s) => linkedTextOf(s.id, cardsById, resolvedEdges))
     .filter((t) => t.trim())
     .join("\n");
   // 표시/사용 텍스트 = 내가 편집한 자기 텍스트 우선, 없으면 들어온 텍스트를 그대로(내가 적은 것처럼).

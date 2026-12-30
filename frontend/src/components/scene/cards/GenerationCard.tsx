@@ -1,4 +1,3 @@
-import { SceneNodeIcon } from "../SceneNodeIcon";
 // 생성 카드 본문 — SceneBoard 렌더 분할(R2, catch-all else 분기). 셸은 부모 소유, Fragment 만 반환.
 //  HistoryBoardNode 는 memo 컴포넌트라 그 props 는 원래 값(안정 참조)을 hist 번들로 받아 '개별로' 풀어
 //  전달한다 — 번들 객체 자체는 매 렌더 새로 만들어져도 HBN 이 받는 각 prop 참조는 이전과 동일해 memo 유지.
@@ -79,6 +78,31 @@ type GenerationCardView = {
 /** 읽기 형태가 받는 표시값 — 필터·폴더(흐리게)와 정보 창(읽기)뿐, 공유·태그·재생성·코멘트 같은 변경은 없다 */
 export type ReadHistPass = Pick<HistPass, "disabledIds" | "typeFilter" | "colorFilter" | "tagFilter" | "sharedOnly" | "reviewFilter" | "resolveKeys" | "commentOnly" | "finalOnly" | "hideFailed" | "folderSel" | "onInfo">;
 
+const noop = () => {};
+
+// New와 KT가 같은 필터와 검토 동작을 쓴다. 카드별 메뉴와 재생성은 호출부에서 연결한다.
+export function historyResultProps(g: Generation, hist?: HistPass) {
+  return {
+    disabled: hist?.disabledIds.has(g.id) ?? false,
+    typeFilter: hist?.typeFilter ?? "all",
+    colorFilter: hist?.colorFilter,
+    tagFilter: hist?.tagFilter,
+    sharedOnly: hist?.sharedOnly ?? false,
+    reviewFilter: hist?.reviewFilter,
+    resolveKeys: hist?.resolveKeys,
+    commentOnly: hist?.commentOnly ?? false,
+    finalOnly: hist?.finalOnly ?? false,
+    folderSel: hist?.folderSel,
+    sConfirm: hist?.sConfirm?.id === g.id ? hist.sConfirm : null,
+    mayFinalize: hist?.canFinalize?.(g) ?? true,
+    onSClick: hist?.onSClick ?? noop,
+    onSConfirmYes: hist?.onSConfirmYes ?? noop,
+    onSConfirmNo: hist?.onSConfirmNo ?? noop,
+    onOpenComments: hist?.onOpenComments,
+    onOpenFolder: hist?.onOpenFolder,
+  } as const;
+}
+
 // memo — 받은 값이 그대로면 다시 그리지 않는다(보드는 카드를 끄는 걸음마다 통째로 다시 그려진다 — ReferenceCard 의 주석 참고).
 //  읽기 형태(mode "read") — GPU 보기 모드의 덧판·숨은 측정 칸. 결과 미리보기·정보만(포트·Generate·태그·결과 창 단추 없음).
 export const GenerationCard = memo(function GenerationCard(props: GenerationCardEditProps | (GenerationCardView & { mode: "read"; hist: ReadHistPass })) {
@@ -136,7 +160,6 @@ function GenerationCardBody({
     menu?.(gen, x, y, button, card.id), [menu, card.id]);
   return (
     <>
-      <div className="scene-card-hd scene-card-hd-float scene-node-icon-label" role="img" aria-label="New"><SceneNodeIcon kind="generation" size={22} /></div>
       {waiting ? (
         // 상류 comfy 가 도는 중 — 완료 결과(HistoryBoardNode)보다 '생성중(회색)'을 최우선으로 덮어
         //  이 노드 전체가 생성 진행 중임을 바로 보인다(컨피 완료 → 실제 생성잡 → 아래 Generating).
@@ -188,29 +211,13 @@ function GenerationCardBody({
           onLine={false}
           offLine={false}
           fill={fill}
-          disabled={hist.disabledIds.has(g.id)}
-          typeFilter={hist.typeFilter}
-          colorFilter={hist.colorFilter}
-          tagFilter={hist.tagFilter}
-          sharedOnly={hist.sharedOnly}
-          reviewFilter={hist.reviewFilter}
-          resolveKeys={hist.resolveKeys}
-          commentOnly={hist.commentOnly}
-          finalOnly={hist.finalOnly}
-          folderSel={hist.folderSel}
-          sConfirm={edit.hist.sConfirm?.id === g.id ? edit.hist.sConfirm : null}
-          mayFinalize={edit.hist.canFinalize ? edit.hist.canFinalize(g) : true}
-          onSClick={edit.hist.onSClick}
-          onSConfirmYes={edit.hist.onSConfirmYes}
-          onSConfirmNo={edit.hist.onSConfirmNo}
+          {...historyResultProps(g, edit.hist)}
           onPreview={getNodePreview(card.id)}
           onInfo={onInfo}
           onRegenerate={onRegenerate}
           onTag={tag ? onTag : undefined}
-          onOpenComments={edit.hist.onOpenComments}
           // 폴더 이름표(Jay 14A, 2026-10-15) — 라이브러리 카드와 같은 글자. 지운 생성물에는 안 단다(휴지통에 안 다는 것과 같이)
           folderChip={genMissing || g.deleted ? undefined : folderChipLabel(g.folder_path)}
-          onOpenFolder={edit.hist.onOpenFolder}
           onItemMenu={genMissing || g.deleted || !menu ? undefined : onItemMenu}
         />
       ) : (
@@ -387,7 +394,7 @@ function GenerationCardEditParts({ card, sel, g, edit }: { card: SceneCard; sel:
           </button>
           <button
             className="scene-cardgen-go"
-            title={"Generate\n연결된 Comfy 가 있으면 먼저 실행하고, 모델·레퍼런스·텍스트로 생성"}
+            title={"Generate\n연결된 Comfy 는 이미 나온 결과를 쓰고(없으면 먼저 실행), 모델·레퍼런스·텍스트로 생성"}
             onClick={(e) => {
               e.stopPropagation();
               void actions.orchestrateGenerate(card.id);

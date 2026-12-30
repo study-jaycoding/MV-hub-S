@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlsplit
@@ -45,6 +46,7 @@ _PRESS_JS = r"""(kt => {
   if (Object.keys(got).length !== Object.keys(want).length || Object.keys(want).some(key => got[key] !== want[key])) return 'changed';
   const found = [...(kt.area()?.querySelectorAll('button') ?? [])].filter(b => /%s/.test(b.textContent.trim()) && b.checkVisibility({ checkVisibilityCSS: true }));
   if (found.length !== 1 || !kt.pressable(found[0]) || found[0].getAttribute('aria-busy') === 'true') return 'button';
+  window.__mvhubPressed = true;  // 이 문서에서 눌렀다(kt_window.clear)
   found[0].click();
   return 'pressed ' + (from + 10);
 })(%s)
@@ -145,6 +147,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
     """
     home, fingerprint = folder(account), _fingerprint(spec)
     home.mkdir(parents=True, exist_ok=True)
+    busy = kt_window.KtBusy  # 화면은 이것만 저절로 다시 보낸다
 
     def next_path() -> tuple[Path, bool]:
         """(이번에 만들 기록, False) 또는 (막는 앞 기록, True)"""
@@ -158,7 +161,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
     def show(path: Path, *, in_window: bool = False) -> dict:
         record = _read(path)
         if not in_window and record["state"] == "unknown" and kt_window.busy():
-            raise kt_window.KtBusy("다른 KT 입력이 진행 중")
+            raise busy("다른 KT 입력이 진행 중")
         return {"id": path.stem, "existing": True, **_public(record)}
 
     path, taken = next_path()
@@ -167,8 +170,10 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
     if kt_window.busy():
         raise kt_window.KtBusy("다른 KT 입력이 진행 중")
     library = None
-    if kt_library.needed(spec):
+    if kt_window.library_media(spec):
         kt_catalog.check(spec)
+
+        busy = kt_window.KtFillError  # 보관함에 올린 뒤에는 저절로 다시 보내 또 올리지 않게
 
         def before_upload():
             (check_account or recheck)()
@@ -248,11 +253,18 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
                 out.update(record)
         except Exception as error:
             log.warning("KT 접수 확인 못함: %s", type(error).__name__)
+        if out["state"] == "accepted":
+            try:
+                kt_window.clear(tab)
+            except Exception as error:  # 접수는 이미 기록했다 — 못 비운 탭은 남기고 다음 요청이 새 탭을 연다
+                log.warning("KT 탭을 비우지 못함: %s", type(error).__name__)
 
     try:
         kt_window.fill(spec, account, then=press, extra=extra, library=library)
-    except kt_window.KtFillError:
+    except kt_window.KtFillError as error:
         if not out:
+            if isinstance(error, kt_window.KtBusy):
+                raise busy(str(error)) from None
             raise  # 누른 뒤 창 연결을 닫다 난 오류는 결과를 바꾸지 않는다
     return out
 
@@ -340,6 +352,26 @@ def _results(job: dict, context: dict) -> list[dict]:
     return files
 
 
+def _job(number):
+    answer = kt_catalog.get(f"/api/generation-jobs/{number}")
+    job = answer.get("job", answer) if isinstance(answer, dict) else {}
+    if not isinstance(job, dict) or type(job.get("id")) is not int or job["id"] != number:
+        return {}
+    return job
+
+
+def elapsed_seconds(job):
+    try:
+        timestamps = job["started_at"], job["finished_at"]
+        if not all(isinstance(value, str) and len(value) > 10 and value[10] in "T " for value in timestamps):
+            return None
+        start, end = map(datetime.fromisoformat, timestamps)
+        seconds = (end - start).total_seconds()
+        return seconds if seconds >= 0 else None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def look(account: str, attempt: str, *, register=None, resume=False) -> Optional[dict]:
     """새 접수는 번호로 묻고, 완료 응답을 먼저 보존한다. 등록 전 종료돼도 다시 이을 수 있다."""
     path = folder(account) / f"{attempt}.json"
@@ -353,10 +385,7 @@ def look(account: str, attempt: str, *, register=None, resume=False) -> Optional
         number, job = record["job_id"], {}
         try:
             if context:
-                answer = kt_catalog.get(f"/api/generation-jobs/{number}")
-                job = answer.get("job", answer) if isinstance(answer, dict) else {}
-                if not isinstance(job, dict) or type(job.get("id")) is not int or job["id"] != number:
-                    job = {}
+                job = _job(number)
             else:  # 옛 접수는 작업 공간·주인을 추측해 등록하지 않는다
                 job = next((job for job in _jobs() if job["id"] == number), {})
             state = _outcome(job, number)
@@ -364,6 +393,9 @@ def look(account: str, attempt: str, *, register=None, resume=False) -> Optional
                 files = _results(job, context)
                 if files:
                     record["files"] = files
+                    seconds = elapsed_seconds(job)
+                    if seconds is not None:
+                        record["elapsed_seconds"] = seconds
                 else:
                     state = None
         except kt_catalog.Offline:

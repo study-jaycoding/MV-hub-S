@@ -1,9 +1,66 @@
 import { FolderIcon } from "../../FolderIcon";
-import { memo, useState, type DragEvent, type MouseEvent } from "react";
+import { memo, useEffect, useMemo, useState, useSyncExternalStore, type SyntheticEvent, type DragEvent, type MouseEvent } from "react";
 import { DRAG_TYPES } from "../../../lib/dragTypes";
 import { parseSceneFolderDrag, parseSceneSetTags, sceneSetTagsLine } from "../../../lib/sceneSet";
-import type { SceneCard, SceneSetFolder } from "../../../lib/scenes";
+import type { SceneCard, SceneSetCfg, SceneSetFolder } from "../../../lib/scenes";
 import { useDragEndReset } from "../../../lib/useDragEndReset";
+import { ktShotSteps, SHOT_STEPS, type setShotDisplay, type KtCatalog } from "../../../lib/sceneKt";
+import { watchKtCatalog } from "../../../lib/ktApi";
+import { hubHasFeature, KT_OPTIONS_FEATURE, subscribeHubFeatures } from "../../../lib/hubFeatures";
+import { useT } from "../../../lib/i18n";
+import { Pick } from "./KtPick";
+
+type ShotProps = {
+  selected?: boolean;
+  display?: ReturnType<typeof setShotDisplay>;
+  catalog?: KtCatalog | null;
+  setShot?: (id: string, shot?: SceneSetCfg["ktShot"]) => void;
+};
+const stop = (event: SyntheticEvent) => event.stopPropagation();
+
+function SetShot({ card, display, catalog, setShot, selected }: ShotProps & { card: SceneCard }) {
+  const t = useT();
+  const [halfway, setHalfway] = useState("");
+  const editable = !!setShot;
+  const available = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_OPTIONS_FEATURE));
+  const [hover, setHover] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const watch = editable && available && (selected || hover || focused || catalog === undefined);
+  useEffect(() => { if (watch) return watchKtCatalog(); }, [watch]);
+  const shot = card.setCfg?.ktShot;
+  const at = halfway || display?.url || "";
+  const steps = useMemo(() => editable && catalog?.shots.length ? ktShotSteps(catalog, at) : [], [editable, catalog, at]);
+  const pick = (key: string, i: number) => {
+    if (i < 2) return setHalfway(key);
+    const found = catalog?.shots.find(item => item.url === key);
+    if (!found) return;
+    setHalfway("");
+    const [project, sequence, name] = found.names;
+    setShot?.(card.id, { url: key, names: [project, sequence, name] });
+  };
+  const issue = !halfway && display?.issue;
+  const message = issue || (editable && !catalog?.shots.length &&
+    (catalog ? "KT에 샷이 없음" : catalog === null ? "KT 목록을 못 읽음" : "KT 목록을 읽는 중"));
+  return <div className="scene-setnode-shot"
+    onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+    onFocus={() => setFocused(true)} onBlur={event => setFocused(event.currentTarget.contains(event.relatedTarget))}
+    onPointerDown={stop} onMouseDown={stop} onClick={stop} onDoubleClick={stop} onKeyDown={stop}>
+    <span className="scene-setnode-label">{t("KT 샷")}
+      {setShot && shot !== undefined && <button type="button" className="scene-setnode-clear" title={t("KT 샷 지우기")} onClick={() => setShot(card.id)}>×</button>}
+    </span>
+    {SHOT_STEPS.map((name, i) => {
+      const step = steps[i];
+      const pill = "scene-setnode-pill" + (i === 2 && issue ? " missing" : "");
+      if (step) return <Pick key={name} className={pill} name={t(name)} options={step.options} value={step.value}
+        placeholder={(!halfway && display?.names[i]) || t(name)} onPick={key => pick(key, i)} />;
+      const label = display?.names[i];
+      if (label) return <span key={name} className={pill} title={label}>{label}</span>;
+      return i === 0 && <span key={name} className={issue ? pill + " missing" : "scene-setnode-pill ph"}>{t("KT 샷 고르기")}</span>;
+    })}
+    {halfway && display?.names.length === 3 && <span className="scene-setnode-current" title={display.names[2]}>{t("지금")} · {display.names[2]}</span>}
+    {message && <span className={issue ? "scene-setnode-missing" : undefined}>{t(message)}</span>}
+  </div>;
+}
 
 // 모양 = INPUT·OUTPUT 처럼 맨 위 자기 색 막대 + 물든 몸통, 값은 알약(Jay 2026-10-30 안 B).
 // memo — 받은 값이 그대로면 다시 그리지 않는다(보드는 카드를 끄는 걸음마다 통째로 다시 그려진다 — ReferenceCard 의 주석 참고).
@@ -31,12 +88,12 @@ function SetBar({ folder, assetCount }: { folder?: SceneSetFolder; assetCount?: 
 }
 
 //  읽기 형태(mode "read") — GPU 보기 모드의 덧판·숨은 측정 칸. 폴더·태그를 보기만(끌어 놓기·지우기·태그 고치기·포트 없음).
-export const SetCard = memo(function SetCard(props: { assetCount?: number | null } & (({ card: SceneCard; mode?: "edit" } & SetCardEdit) | { card: SceneCard; mode: "read" })) {
-  if (props.mode === "read") return <SetCardRead card={props.card} assetCount={props.assetCount} />;
+export const SetCard = memo(function SetCard(props: ShotProps & { assetCount?: number | null } & (({ card: SceneCard; mode?: "edit" } & SetCardEdit) | { card: SceneCard; mode: "read" })) {
+  if (props.mode === "read") return <SetCardRead display={props.display} card={props.card} assetCount={props.assetCount} />;
   return <SetCardEditBody {...props} />;
 });
 
-function SetCardRead({ card, assetCount }: { card: SceneCard; assetCount?: number | null }) {
+function SetCardRead({ card, assetCount, display }: ShotProps & { card: SceneCard; assetCount?: number | null }) {
   const folder = card.setCfg?.folder;
   const tags = parseSceneSetTags(card.setCfg?.tagsText || "");
   return (
@@ -85,6 +142,7 @@ function SetCardRead({ card, assetCount }: { card: SceneCard; assetCount?: numbe
             )}
           </div>
         </div>
+        {display && <SetShot card={card} display={display} />}
       </div>
     </div>
   );
@@ -93,13 +151,17 @@ function SetCardRead({ card, assetCount }: { card: SceneCard; assetCount?: numbe
 function SetCardEditBody({
   card,
   assetCount,
+  display,
+  catalog,
+  selected,
+  setShot,
   setFolder,
   setTagsText,
   flushPending,
   requestFit,
   onOutPortDown,
   onResizeDown,
-}: { card: SceneCard; assetCount?: number | null } & SetCardEdit) {
+}: { card: SceneCard; assetCount?: number | null } & ShotProps & SetCardEdit) {
   const [dragOver, setDragOver] = useState(false);
   const [editingTags, setEditingTags] = useState(false);
   useDragEndReset(dragOver, () => setDragOver(false)); // 이 칸 위에서 끌기를 취소하면 dragleave 가 오지 않는다
@@ -234,6 +296,7 @@ function SetCardEditBody({
               </div>
             )}
           </div>
+          {display && <SetShot key={JSON.stringify(card.setCfg?.ktShot)} card={card} display={display} selected={selected} catalog={catalog} setShot={setShot} />}
         </div>
       </div>
       <span

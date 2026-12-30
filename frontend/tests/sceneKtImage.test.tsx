@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KtCard } from "../src/components/scene/cards/KtCard";
+import { setConnectionKey } from "../src/lib/accountScope";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { planAutoConnections } from "../src/lib/sceneAutoConnect";
 import { ktFingerprint, resolveKtInputs, type KtCatalog } from "../src/lib/sceneKt";
@@ -117,11 +118,23 @@ it("Text 의 번호 — 위에서 아래로 종류별, 리스트는 펼치고, �
 });
 
 describe("'c' 자동 연결", () => {
+  afterEach(() => setHubFeatures([]));
   const plan = (list: SceneCard[], edges: SceneEdge[]) => planAutoConnections(list, new Map(list.map(card => [card.id, card])), edges).filter(([from]) => from === "t1");
   it("KT 와 같은 Reference 가 이어진 Text 도 잇는다", () => {
     expect(plan(cards(), [link("r1", "t1")])).toEqual([["t1", "kt1"]]);
     expect(plan(cards({ m: model({}, "seedance_2_5") }), [link("r1", "t1")])).toEqual([["t1", "kt1"]]);
     expect(plan(cards(), [link("r1", "t1"), link("x", "t1")])).toEqual([]);
+  });
+  it("왼쪽 KT 의 결과가 이어진 Text 도 오른쪽 KT 에 잇고, KT 결과를 Text 에 저절로 잇지는 않는다", () => {
+    setHubFeatures(["kt_result_v1"]);
+    const before = at("k0", "kt", { x: 100, genId: "a" }), list = cards({}, [before]).filter(card => card.id !== "r1");
+    const all = (edges: SceneEdge[]) => planAutoConnections(list, new Map(list.map(card => [card.id, card])), edges).map(([from, to]) => from + ">" + to);
+    expect(all([link("k0", "t1")])).toEqual(expect.arrayContaining(["k0>kt1", "t1>kt1", "m1>kt1"]));
+    expect(all([link("k0", "t1")])).not.toContain("t1>k0"); // 순환
+    expect(all([link("x", "t1")])).not.toContain("k0>t1");
+    // New → 왼쪽 KT 는 KT 끼리의 연결보다 먼저다
+    const mixed = [before, { ...kt(), genId: "b" }, at("g", "generation", { x: 200, genId: "c" })];
+    expect(planAutoConnections(mixed, new Map(mixed.map(card => [card.id, card])), [link("kt1", "g")])).toContainEqual(["g", "k0"]);
   });
 });
 
@@ -235,13 +248,17 @@ describe("KT 카드 화면(이미지)", () => {
     const sent = fetchSpy.mock.calls.filter(([url]) => url === "/api/app-windows/kt-fill");
     expect(sent).toHaveLength(1);
     expect(JSON.parse(sent[0][1].body.get("spec"))).toEqual({ kind: "image", url: SHOT, model: MODEL, ratio: "16:9", resolution: "1K", prompt: "【Image 1】 이 사막에서 모래를 뚫고 나오는 클로즈업샷.", format: "png", background: "auto", extras: {} });
-    // 시간이 지나 다시 열면 새로 읽고, 못 읽으면 막되 고른 샷은 남는다
+    // 시간이 지나 다시 열면 새로 읽고, 못 읽으면 앞 목록을 쓴다
     answer = null;
     vi.setSystemTime(Date.now() + 31_000);
-    fetchSpy.mockImplementation(() => Promise.resolve(new Response("{}", { status: 502 })));
+    fetchSpy.mockClear().mockImplementation(() => Promise.resolve(new Response("{}", { status: 502 })));
     await draw(cards({ m: model({}) }), EDGES, false);
     await draw(cards({ m: model({}) }));
     vi.useRealTimers();
+    expect(fetchSpy.mock.calls.filter(([url]) => url === "/api/app-windows/kt-catalog")).toHaveLength(1);
+    expect(pick("샷").selectedOptions[0].textContent).toBe("c_001");
+    // 연결이 바뀌어 앞 목록이 없는데 못 읽으면 막되 고른 샷은 남는다
+    await act(async () => { setConnectionKey("다른 연결"); await new Promise(done => setTimeout(done, 0)); });
     expect(host.textContent).toContain("KT 목록을 못 읽음");
     expect(host.textContent).toContain("프로젝트 3 · 시퀀스 3 · 샷 3");
     expect(button("KT 입력").disabled).toBe(true);

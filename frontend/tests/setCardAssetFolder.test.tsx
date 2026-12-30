@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setShotDisplay } from "../src/lib/sceneKt";
 import { SetCard } from "../src/components/scene/cards/SetCard";
 import { AssetsSidebar } from "../src/components/assets/AssetsSidebar";
 import { assetsApi } from "../src/lib/assetsApi";
@@ -50,6 +51,45 @@ it("자동 프로젝트 ID·수동 마운트·루트·imp/cap을 저장하고 �
   expect(normalizeFolder({ ...folder, kind: "future" })).toBeNull();
   expect(normalizeFolder({ ...folder, path: "../outside" })).toBeNull();
   expect(normalizeFolder({ projectId: "p", path: "legacy" })).toEqual({ projectId: "p", path: "legacy" });
+});
+
+it("같은 카드의 연결만 바꾸고 샷을 끝까지 골라야 한 번 저장한다", () => {
+  const url = "http://10.44.12.1:8080/projects/3/sequences/3/shots/3";
+  const saved: SceneCard = { ...card, setCfg: { ktShot: { url, names: ["P", "S", "old"] } } };
+  const next = { url: url.replace("projects/3", "projects/4"), names: ["Q", "B", "new"] };
+  const catalog = { shots: [saved.setCfg!.ktShot!, next], models: [] };
+  const setShot = vi.fn();
+  const draw = (linked: boolean) => act(() => root.render(<SetCard card={saved} display={linked ? setShotDisplay(saved, catalog) : undefined}
+    catalog={catalog} setShot={setShot} setFolder={noop} setTagsText={noop} flushPending={noop} requestFit={noop} onOutPortDown={noop} onResizeDown={noop} />));
+  draw(false);
+  expect(host.querySelector("select")).toBeNull();
+  draw(true);
+  const choose = (i: number) => act(() => {
+    const el = host.querySelectorAll("select")[i];
+    el.value = el.options[el.options.length - 1].value;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(host.querySelector(".scene-setnode-current")).toBeNull();
+  choose(0);
+  expect(host.querySelectorAll("select")[1].selectedOptions[0].text).toBe("시퀀스");
+  choose(1);
+  expect(setShot).not.toHaveBeenCalled();
+  expect(host.querySelector(".scene-setnode-current")?.textContent).toContain("old");
+  choose(2);
+  expect(host.querySelector(".scene-setnode-current")).toBeNull();
+  expect(setShot.mock.calls).toEqual([["s", next]]);
+  act(() => host.querySelector<HTMLButtonElement>(".scene-setnode-shot button")!.click());
+  expect(setShot.mock.calls[1]).toEqual(["s"]);
+  const other = { ...catalog, shots: [next] };
+  act(() => root.render(<SetCard card={saved} catalog={other} display={setShotDisplay(saved, other)}
+    setShot={setShot} setFolder={noop} setTagsText={noop} flushPending={noop} requestFit={noop} onOutPortDown={noop} onResizeDown={noop} />));
+  expect(host.querySelector<HTMLSelectElement>("select.missing")?.selectedOptions[0].text).toBe("old");
+  act(() => root.render(<SetCard mode="read" card={saved} display={setShotDisplay(saved, { ...catalog, shots: [] })} />));
+  expect(host.textContent).toContain("KT에 없는 샷");
+  expect(host.textContent).toContain("old");
+  act(() => root.render(<SetCard mode="read" card={saved} display={setShotDisplay(saved, null)} />));
+  expect(host.textContent).not.toContain("KT에 없는 샷");
+  expect(host.textContent).toContain("old");
 });
 
 it.each(["read", "edit"] as const)("%s에서도 초록 어셋 아이콘·머리띠 SET 옆 ASSET 알약(파일 수는 숫자만, 못 읽으면 ASSET 만)을 표시한다", (mode) => {

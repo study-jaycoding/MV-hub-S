@@ -634,12 +634,19 @@ def test_watcher_failure_stops_turn_instead_of_leaving_cli(runtime, monkeypatch,
             raise __import__("sqlite3").OperationalError("disk I/O error")  # 감시 스레드의 조각 저장만 실패
         return real_append(path, turn_id, kind, payload)
 
+    real_start, jobs = process.JobProcess.start, []
+
+    def job_start(job, *args, **kwargs):
+        jobs.append(job)
+        return real_start(job, *args, **kwargs)
+
+    monkeypatch.setattr(process.JobProcess, "start", job_start)
     monkeypatch.setattr(store, "append_event", broken)
-    started = time.monotonic()
     path, _, turn = start(service, identity, monkeypatch, "pause_after_delta")
     done = finish(path, turn["id"])
     assert done["status"] == "failed" and done["reason"] == "watch_error"
-    assert time.monotonic() - started < 3.0  # 3초 조용한 가짜를 기다리지 않고 끈다
+    # 3초 조용한 가짜를 기다리지 않고 껐다 — 끄면 1, 스스로 끝나면 0. 걸린 시간은 디스크가 바쁘면 저장까지 섞여 늘어난다
+    assert [job.proc.returncode for job in jobs] == [1]
 
 
 @windows

@@ -96,6 +96,7 @@ import {
   type ScenePortLane,
   type SceneGroup,
   type SceneRef,
+  type SceneSetCfg,
   type SceneSetFolder,
 } from "../../lib/scenes";
 import {
@@ -111,6 +112,7 @@ import {
   computeBridgeEdges,
   buildGenerationExecutionPlan,
   type SceneGenerationRun,
+  comfyOutputTexts,
   comfyTextKeys,
   comfyBound,
   comfyInputPorts,
@@ -144,7 +146,7 @@ import {
   type CanvasCardShape,
 } from "../../lib/sceneDerive";
 import { paramAspectRatio } from "../../lib/gridVirtualRows";
-import { generationForCard, listReferenceTargets, refMediaSrc, refMediaType, refThumbSrc } from "../../lib/sceneMedia";
+import { canvasActionSelection, generationForCard, listReferenceTargets, refMediaSrc, refMediaType, refThumbSrc } from "../../lib/sceneMedia";
 import {
   SCENE_GRID as GRID,
   snapSceneGrid,
@@ -204,7 +206,7 @@ import {
 } from "../../lib/sceneAssetRelink";
 import { copyText, flashMsg } from "../../lib/flash";
 import { notifyPeekDropAdded } from "../../lib/peekDragOut";
-import { hubHasFeature } from "../../lib/hubFeatures";
+import { hubHasFeature, KT_RESULT_FEATURE, subscribeHubFeatures } from "../../lib/hubFeatures";
 import { reconcileCanvasReferences, useCanvasSession, type CanvasInputCommand, type CanvasGroupResizeHandle, type CanvasWriteReceipt } from "../../features/canvas/api";
 import { buildGpuScene, gpuScenePatch, patchGpuSceneCards, patchGpuSceneSelection, buildGpuConnections, flattenPath, cardColor, hexRgba, GpuBoard, GpuMeasure, GpuOverlayCard, SPOT_SCALE, SPOT_LIFT, spotlightPoint, useGpuBoardMode, type GpuSceneInput, type GpuMeasureItem, type GpuMeasureResult } from "../../features/canvas/api";
 import { buildHitIndex, refreshHitIndex, updateHitIndex, hitPositionChanges, queryRect, hitTop, isOccluded, createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, type GpuMeasureContext } from "../../features/canvas/api";
@@ -255,6 +257,8 @@ import { planAutoConnections } from "../../lib/sceneAutoConnect";
 import { OutputCard } from "./cards/OutputCard";
 import { ReferenceCard } from "./cards/ReferenceCard";
 import { TextCard } from "./cards/TextCard";
+import { ktSetInputs, setShotDisplay } from "../../lib/sceneKt";
+import { ktCatalogNow, subscribeKtCatalog } from "../../lib/ktApi";
 import { SetCard } from "./cards/SetCard";
 import { ListCard, InputCount } from "./cards/ListCard";
 import { RenderCard, RenderBar } from "./cards/RenderCard";
@@ -1861,21 +1865,22 @@ export function SceneBoard({
   //  useLayoutEffect 금지: 그 단계에서 늘리면 뒤이어 도는 씬 수신(useCanvasSession — App 이 돌려준 '설정만 바뀐' 씬)이
   //  늘린 카드를 남의 변경으로 보고 되돌린다. 위 canvasSession 의 수신 effect 뒤에 돌도록 여기(그 아래)의 useEffect 로 둔다.
   //  fitTick — SET 은 카드 값이 그대로인 채(태그는 치는 동안 이미 저장됐다) 글칸이 알약으로 바뀌므로 cards 만으로는 다시 돌지 않는다.
-  const fitCardIdRef = useRef<string | null>(null);
+  // 목록 하나를 이으면 여러 SET을 한꺼번에 측정해야 한다.
+  const fitQueue = useRef(new Set<string>());
   const [fitTick, setFitTick] = useState(0);
   const requestFit = (cardId: string) => {
-    fitCardIdRef.current = cardId;
+    fitQueue.current.add(cardId);
     setFitTick((n) => n + 1);
   };
   useEffect(() => {
-    const id = fitCardIdRef.current;
+    const id = fitQueue.current.values().next().value;
     if (!id) return;
-    fitCardIdRef.current = null;
+    fitQueue.current.delete(id);
     const el = cardEls.current[id];
     const body = el?.querySelector<HTMLElement>(".scene-modelnode-body, .scene-comfynode-body, .scene-setnode-body");
     const extra = body ? body.scrollHeight - body.clientHeight : 0;
     if (el && extra > 0) commitDocument({ type: "fitCardHeight", cardId: id, h: el.offsetHeight + extra });
-    if (unifiedView) setFitTick(n => n + 1); // 측정용 유지 이유를 다음 렌더에서 해제한다.
+    if (unifiedView || fitQueue.current.size) setFitTick(n => n + 1); // 측정용 유지 이유를 다음 렌더에서 해제한다.
   }, [cards, fitTick]);
   // 보드를 통째로 끄는 동안 캔버스 층에만 밀어 둔 이동량의 손잡이(lib/useSceneCardMove 의 빠른 길). 좌표가 필요한 자리 —
   //  저장 확정(아래 flushPending)·단축키 직전 — 에서 settle 로 먼저 좌표에 넣고, 씬 전환으로 끌기를 버릴 때 drop 한다.
@@ -2184,8 +2189,10 @@ export function SceneBoard({
   const genRefSourceSig = useMemo(
     () =>
       cards
-        .filter((c) => c.kind === "generation" || ((c.kind === "comfy" || c.kind === "kt") && !!(c.genIds?.length || c.genId)))
-        .map((c) => `${c.id}:${c.genId || ""}:${(c.genIds || []).join(",")}`)
+        // Comfy 의 글이 도착하면 New 가 번호를 따를 Text 가 바뀐다(references.ts textOrder)
+        .filter((c) => c.kind === "generation" || ((c.kind === "comfy" || c.kind === "kt") && !!(c.genIds?.length || c.genId)) ||
+          (c.kind === "comfy" && comfyOutputTexts(c).length > 0))
+        .map((c) => `${c.id}:${c.genId || ""}:${(c.genIds || []).join(",")}${c.kind === "comfy" && comfyOutputTexts(c).length ? ":t" : ""}`)
         .join("|"),
     [cards],
   );
@@ -2543,6 +2550,9 @@ export function SceneBoard({
   // text 노드 내용 편집 저장(디바운스 없이 즉시 — 로컬 저장이라 가벼움). output 노드의 채널 이름도 text 필드 공용.
   const setNodeText = (cardId: string, text: string) => {
     commitDocument({ type: "editNodeText", cardId, text });
+  };
+  const setNodeSetShot = (cardId: string, ktShot?: SceneSetCfg["ktShot"]) => {
+    commitDocument({ type: "setSetKtShot", cardId, ktShot });
   };
   const setNodeSetFolder = (cardId: string, folder?: SceneSetFolder) => {
     commitDocument({ type: "setSetFolder", cardId, folder });
@@ -3058,20 +3068,14 @@ export function SceneBoard({
     });
   const onSelGensRef = useRef(onSelectionGens);
   onSelGensRef.current = onSelectionGens;
+  const ktResults = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_RESULT_FEATURE));
   const lastSelGensRef = useRef<{ gens: Generation[]; target?: CanvasGenerationTarget }>({ gens: [] });
   useEffect(() => {
     // 변형 팝업이 열려 있으면(그 자체 액션바가 있으니) 캔버스 선택바는 숨긴다 — 선택 자체는 유지.
     //  GPU 보기 모드도 숨긴다(선택바의 지우기·공유·폴더 지정은 변경이다) — 편집 모드로 돌아오면 다시 보인다.
-    const resultCards = cardMenu || !cardEditAllowed
-      ? []
-      : [...selected]
-          .map((id) => cards.find((c) => c.id === id))
-          .filter(
-            (c): c is SceneCard =>
-              !!c && c.kind === "generation" && !!c.genId && !!generationForCard(c, ownEntry(genData, c.genId))?.assets?.[0],
-          );
-    const gens = resultCards.map((c) => generationForCard(c, ownEntry(genData, c.genId!))!);
-    const target = resultCards.length === 1 ? { sceneId: cardsSceneId, cardId: resultCards[0].id } : undefined;
+    const { gens, target } = cardMenu || !cardEditAllowed
+      ? { gens: [], target: undefined }
+      : canvasActionSelection(cards, selected, genData, cardsSceneId, ktResults);
     // 같은 카드라도 자료가 바뀌었으면 다시 올린다(조작 규칙 42). 전엔 id 만 견줘, 고른 채로 공유를 풀거나 등급을 바꾼 카드가 App 의
     //  선택바에 옛 객체로 남았다 — [팀 공유]가 "공유할 항목이 없습니다"처럼 옛 상태로 대상을 가렸다. 자료는 내용이 같으면 같은 객체라
     //  (useSceneGenData 의 reconcileRecordState) 바뀌지 않은 동안에는 App 을 다시 깨우지 않는다.
@@ -3080,7 +3084,7 @@ export function SceneBoard({
       && gens.length === last.gens.length && gens.every((g, index) => g === last.gens[index])) return;
     lastSelGensRef.current = { gens, target };
     onSelGensRef.current?.(gens, target);
-  }, [selected, cards, cardsSceneId, genData, cardMenu, cardEditAllowed]);
+  }, [selected, cards, cardsSceneId, genData, cardMenu, cardEditAllowed, ktResults]);
   useEffect(() => () => onSelGensRef.current?.([]), []); // 언마운트 → 선택바 비우기
   // 명령형 핸들 바인딩은 렌더 중 write(비순수) 대신 커밋 후 useLayoutEffect 에서(refs 라 항상 최신).
   //  언마운트(탭 이탈·씬 언마운트) 시 핸들을 비워 옛 SceneBoard 클로저/refs 가 App 에 붙잡히지 않게 한다.
@@ -4149,9 +4153,24 @@ export function SceneBoard({
     const { hideFailed: _, ...filters } = nodeFilters;
     return { disabledIds, ...filters };
   }, [disabledIds, nodeFilters]);
+  const resultHist = {
+    ...historyFilters,
+    hideFailed: nodeFilters.hideFailed,
+    sConfirm,
+    canFinalize,
+    onSClick: onNodeSClick,
+    onSConfirmYes: onNodeSConfirmYes,
+    onSConfirmNo: onNodeSConfirmNo,
+    onInfo,
+    onRegenerate,
+    onTag: onSetTags ? onNodeTag : undefined,
+    onOpenComments,
+    onOpenFolder: onOpenFolder ? onNodeFolder : undefined,
+    onItemMenu: onItemMenu ? onNodeItemMenu : undefined,
+  };
   const cullFocusedCard = document.activeElement?.closest<HTMLElement>(".scene-card[data-id]");
   const cullFocusedId = cullFocusedCard && scrollRef.current?.contains(cullFocusedCard) ? cullFocusedCard.dataset.id : undefined;
-  const cullFitId = fitCardIdRef.current;
+  const cullFitId = fitQueue.current.values().next().value;
   // 생성 카드는 DOM과 cardRect가 같은 고정 프레임을 쓴다. 선택/미측정만으로 화면 밖 DOM을
   // 붙이지 않는다. Masonry의 미측정 비율은 잠정 크기이므로 먼저 붙여 잰다.
   // 자동 높이 카드와 입력·팝업·끌기·대기 중인 카드는 기존처럼 유지한다.
@@ -4280,6 +4299,7 @@ export function SceneBoard({
     };
     prune(heightsRef.current);
     prune(widthsRef.current);
+    prune(measuredSigRef.current); // 크기와 함께 지운다 — 지문만 남으면 돌아온 카드를 '이미 쟀다'고 보고 기본 높이로 그린다
     prune(cardEls.current);
   }, [cards]);
   // 숨긴(회색) 카드가 중간에 있어도 앞뒤 흐름이 끊긴 것처럼 보이지 않게 — 숨김 노드를 건너뛰어
@@ -4382,6 +4402,24 @@ export function SceneBoard({
   // 수집·분류에 넘길 '해석된 엣지' — input(무선) 소스를 실제 소스로 치환. 그리기(선 좌표)는 원본 edges 사용.
   //  ★엣지 id 는 보존되므로(from 만 치환) refCardEdgeIds/genRefEdgeIds 의 e.id 판정이 원본 렌더와 그대로 맞물린다.
   const resolvedEdges = useMemo(() => resolvePortEdges(edgeCardsById, edges), [edgeCardsById, edges]);
+  const ktSets = useMemo(() => {
+    const sources = resolvedEdges.filter(edge => edgeCardsById.get(edge.to)?.kind === "kt")
+      .map(edge => edgeCardsById.get(edge.from)).filter((card): card is SceneCard => !!card);
+    return new Set(ktSetInputs(sources, edgeCardsById, resolvedEdges).ids);
+  }, [edgeCardsById, resolvedEdges]);
+  const ktCatalog = useSyncExternalStore(ktSets.size ? subscribeKtCatalog : subscribeNothing, ktCatalogNow);
+  const setShots = useMemo(() => new Map([...ktSets].map(id => [id, setShotDisplay(cardsById.get(id)!, ktCatalog)])), [ktSets, cardsById, ktCatalog]);
+  const shotKey = useMemo(() => JSON.stringify([...setShots]), [setShots]);
+  const previousShots = useRef(new Map<string, string | undefined>());
+  useEffect(() => {
+    const next = new Map<string, string | undefined>();
+    for (const id of ktSets) {
+      const shot = cardsById.get(id)?.setCfg?.ktShot?.url;
+      if (!previousShots.current.has(id) || previousShots.current.get(id) !== shot) requestFit(id);
+      next.set(id, shot);
+    }
+    previousShots.current = next;
+  }, [ktSets, cardsById]);
   // GPT 2.6 SVG 인데 연결된 생성카드에 참조 이미지가 붙은 모델 노드 — 'SVG + 참조 불가' 알약(제출은 건너뛴다). svg 가 아닌 노드는 계산하지 않는다.
   const svgConflicts = useMemo(() => svgReferenceConflicts(edgeCardsById, resolvedEdges), [edgeCardsById, resolvedEdges]);
   // 고른 생성 카드 하나의 레퍼런스가 이어진 모델 노드의 한도를 넘었는가 — Generate 막대 밑 한 줄(넘칠 때만, Jay 11-27).
@@ -4514,6 +4552,7 @@ export function SceneBoard({
     flushPending,
     setNodeText,
     setNodeSetFolder,
+    setNodeSetShot,
     setNodeSetTagsText,
     requestFit,
     setCardBatch,
@@ -4728,7 +4767,7 @@ export function SceneBoard({
   const gpuContextBasis = useMemo(() => ({}), [cardsSceneId, scene.comfyRuns, scene.comfyCardRuns, scene.pageOf, scene.name, gpuPositionOnly ? null : edges, gpuPositionOnly ? null : gpuResolvedEdgesKey, genData, refParents, gpuPageKey, gpuPositionOnly ? null : displayCardsById,
     runningComfyIds, comfyBusy, comfyRunningVersion, metadataRevision, displayRevision, metadataScope, gpuPositionOnly ? JSON.stringify([rowSel.listId, [...rowSel.cids]]) : rowSel, reorderFrom, !!onRenderCards,
     fill, refWorkspaceId, nodeFilters, comfyWaitingIds, gpuPositionOnly ? JSON.stringify([...genWaitingFromComfy]) : genWaitingFromComfy, missingIds, answeredIds, disabledIds,
-    genViews.lastCardId, gpuPositionOnly ? null : selected, refStatusVersion, assetVersion, lang, gpuPositionOnly ? JSON.stringify(assetFolderCounts) : assetFolderCounts, cardShape, cardScale]);
+    genViews.lastCardId, gpuPositionOnly ? null : selected, refStatusVersion, assetVersion, lang, gpuPositionOnly ? JSON.stringify(assetFolderCounts) : assetFolderCounts, shotKey, cardShape, cardScale]);
   const gpuBuildContext = useMemo(() => {
     // GPU 위치 원점은 그대로 두고 입력 순서가 바뀐 경우에만 새 좌표로 내용을 계산한다.
     const cards = gpuAppearance.cards, cardsById = gpuPositionOnly ? derivedCardsById : gpuAppearance.byId;
@@ -4736,7 +4775,7 @@ export function SceneBoard({
     for (const id of gpuMeasurementsRef.current.values.keys()) if (!cardsById.has(id)) gpuMeasurementsRef.current.values.delete(id);
     for (const id of gpuKindSignatures.current.keys()) if (!cardsById.has(id)) gpuKindSignatures.current.delete(id);
     const context: BoardBuildContext = {
-      workspaceId: refWorkspaceId, fill, cardsById, resolvedEdges, genData, assetFolderCounts,
+      workspaceId: refWorkspaceId, fill, cardsById, resolvedEdges, genData, assetFolderCounts, setShots,
       filters: nodeFilters, // 스포트라이트가 켜지면 빈 필터 — 결과 노드는 굽기에서 흐리지 않고 판이 카드째 흐린다
       folderSel: nodeFilters.folderSel, modelBlocked: (model) => !modelAllowed(policy, model),
       waiting: (id) => comfyWaitingIds.has(id) || genWaitingFromComfy.has(id),
@@ -4866,7 +4905,7 @@ export function SceneBoard({
     fill, refWorkspaceId, nodeFilters, spot, comfyWaitingIds, gpuPositionOnly ? JSON.stringify([...genWaitingFromComfy]) : genWaitingFromComfy,
     missingIds, answeredIds, disabledIds, genViews.lastCardId, !gpuPositionOnly && gpuActive ? JSON.stringify([...edgeRoles]) : "",
     !gpuPositionOnly && gpuActive ? JSON.stringify([...refCardEdgeIds]) : "", !gpuPositionOnly && gpuActive ? JSON.stringify([...genRefEdgeIds]) : "", gpuPositionOnly ? null : pendingKey, gpuPositionOnly ? null : cutKey,
-    refStatusVersion, assetVersion, recentDoneVersion, !gpuPositionOnly && gpuActive ? JSON.stringify([...linkedPorts]) : "", lang, gpuPositionOnly ? JSON.stringify(assetFolderCounts) : assetFolderCounts]);
+    refStatusVersion, assetVersion, recentDoneVersion, !gpuPositionOnly && gpuActive ? JSON.stringify([...linkedPorts]) : "", lang, gpuPositionOnly ? JSON.stringify(assetFolderCounts) : assetFolderCounts, shotKey]);
   const gpuSelectionModel = useRef<{ basis: object; input: GpuSceneInput; model: ReturnType<typeof buildGpuScene>; measurements: ReadonlyMap<string, GpuMeasureResult>; versions: ReadonlyMap<string, object>; visibleOrder: string[] } | null>(null);
   const gpuModel = useMemo(() => {
     if (!gpuActive) return null;
@@ -5343,7 +5382,7 @@ export function SceneBoard({
     // 검사 완료 렌더에서도 입력을 먼저 보존한다. 수명 훅의 layout effect보다 DOM 교체가 먼저다.
     const focusedCard = document.activeElement?.closest<HTMLElement>(".scene-card[data-id]");
     if (focusedCard && scrollRef.current?.contains(focusedCard)) unifiedPinned.add(focusedCard.dataset.id!);
-    for (const id of [editTextId, cardMenu, modelModalId, comfyModalId, insideCard?.id, fitCardIdRef.current, listPop?.id, tagEditCardId, ...(gpuBodyMoveRef.current ? [] : draggingIds)]) if (id) unifiedPinned.add(id);
+    for (const id of [editTextId, cardMenu, modelModalId, comfyModalId, insideCard?.id, cullFitId, listPop?.id, tagEditCardId, ...(gpuBodyMoveRef.current ? [] : draggingIds)]) if (id) unifiedPinned.add(id);
     if (tempWire) unifiedPinned.add(tempWire.fromId);
     for (const card of visibleCards) {
       if (!BOARD_KINDS.has(card.kind) || boardRequiresDom(card, gpuBuildContext)) unifiedPinned.add(card.id);
@@ -5470,7 +5509,7 @@ export function SceneBoard({
             applyCardWorkspace: onWorkspaceCommand ? cardFns.applyCardWorkspace : undefined, // 있을 때만 — 카드가 '있나'를 본다
             close: cardFns.closeTagEdit,
           };
-          const showNode = !!g && String(g.status) === "done"; // 완료 → 히스토리 카드로 표시
+          const showNode = card.kind === "kt" ? !!tagGeneration?.assets?.length && !tagGeneration.deleted : !!g && String(g.status) === "done"; // 완료 → 히스토리 카드로 표시
           // 빨간 테두리 = 서버 원본과 연결 안 됨 — 서버 어디에도 없음·판정 보류(Jay 2026-09-30: 후보 여럿·사본도 빨강).
           //  '이 PC 에만'(가진 사람)은 오른쪽 위 마크만(Jay 2026-09-29, 09-30 유지), 판정 못 끝냄(incomplete)은 빨강 아님.
           const missingHere = (refs: SceneRef[] | undefined) =>
@@ -5593,7 +5632,9 @@ export function SceneBoard({
                   onResizeDown={onResizeDown}
                 />
               ) : card.kind === "set" ? (
-                <SetCard assetCount={assetFolderCounts[card.id]}
+                <SetCard selected={sel} assetCount={assetFolderCounts[card.id]} display={setShots.get(card.id)}
+                  catalog={ktSets.has(card.id) ? ktCatalog : undefined}
+                  setShot={cardFns.setNodeSetShot}
                   card={inner}
                   setFolder={cardFns.setNodeSetFolder}
                   setTagsText={cardFns.setNodeSetTagsText}
@@ -5750,7 +5791,8 @@ export function SceneBoard({
                 />
               ) : card.kind === "kt" ? (
                 <>
-                  <KtCard missingIds={missingIds} card={card} sceneId={cardsSceneId} cardsById={cardsById} edges={edges} laneDelta={laneDelta}
+                  <KtCard hist={resultHist} editable={cardEditAllowed && !switchingRef.current} sel={sel} width={widthOf(card)} height={heightOf(card)} fill={fill}
+                    missingIds={missingIds} card={card} sceneId={cardsSceneId} cardsById={cardsById} edges={edges} laneDelta={laneDelta}
                     workspace={workspaceContext} generations={genData} onPreview={getNodePreview(card.id)}
                     onOutPortDown={cardFns.onOutPortDown} variantCount={variantBadgeCount(card, genData, isGenGone)} onVariants={() => setCardMenu(card.id)}
                     onResults={showObjectToolbar ? (ids, restored) => cardsSceneIdRef.current === cardsSceneId
@@ -5793,21 +5835,7 @@ export function SceneBoard({
                   laneDelta={laneDelta}
                   getNodePreview={getNodePreview}
                   lastViewed={genViews.lastCardId === card.id}
-                  hist={{
-                    ...historyFilters,
-                    hideFailed: nodeFilters.hideFailed,
-                    sConfirm,
-                    canFinalize,
-                    onSClick: onNodeSClick,
-                    onSConfirmYes: onNodeSConfirmYes,
-                    onSConfirmNo: onNodeSConfirmNo,
-                    onInfo,
-                    onRegenerate,
-                    onTag: onSetTags ? onNodeTag : undefined,
-                    onOpenComments,
-                    onOpenFolder: onOpenFolder ? onNodeFolder : undefined,
-                    onItemMenu: onItemMenu ? onNodeItemMenu : undefined,
-                  }}
+                  hist={resultHist}
                   actions={{
                     setCardMenu,
                     setCardBatch: cardFns.setCardBatch,
@@ -6373,7 +6401,7 @@ export function SceneBoard({
               ) : card.kind === "head" ? (
                 <HeadCard mode="read" card={card} />
               ) : card.kind === "set" ? (
-                <SetCard mode="read" card={card} assetCount={assetFolderCounts[card.id]} />
+                <SetCard mode="read" card={card} display={setShots.get(card.id)} assetCount={assetFolderCounts[card.id]} />
               ) : card.kind === "list" ? (
                 <ListCard mode="read" card={card} cardsById={cardsById} resolvedEdges={resolvedEdges} genData={genData} disabledIds={disabledIds}
                   missingIds={missingIds} cardWidth={widthOf(card)} workspaceId={refWorkspaceId} getNodePreview={getNodePreview} />

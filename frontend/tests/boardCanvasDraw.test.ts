@@ -17,6 +17,7 @@ function recorder() {
     },
     set(target, key: string, value) {
       target[key] = value;
+      if (key === "strokeStyle") calls.push([key, value]);
       if (key === "globalAlpha") calls.push(["alpha", value]);
       return true;
     },
@@ -52,6 +53,24 @@ it("GPU Render uses the connected card's selected output instead of the generati
 
 beforeEach(() => {
   statuses.map = {};
+});
+
+it("같은 SET의 연결과 KT 목록만 달라져도 GPU 그림이 바뀐다", () => {
+  const card: SceneCard = { id: "s", kind: "set", x: 0, y: 0 };
+  const paint = (names?: string[], issue?: string) => {
+    const item = buildBoardItem(card, box("s"), ctx({ setShots: names && new Map([["s", { names, issue }]]) }))!;
+    const draw = recorder();
+    drawBoardItem(draw.g, item, () => null);
+    if (issue) {
+      expect(draw.calls.filter(([key]) => key === "setLineDash")).toEqual([["setLineDash", [3, 2]]]);
+      expect(draw.calls).toContainEqual(["strokeStyle", "#ff6b6b"]);
+    }
+    return draw.texts();
+  };
+  expect(paint()).not.toContain("KT 샷");
+  expect(paint([])).toContain("KT 샷 고르기");
+  expect(paint(["P", "S", "C"])).toEqual(expect.arrayContaining(["P", "S", "C"]));
+  expect(paint(["P", "S", "C"], "KT에 없는 샷")).toContain("KT에 없는 샷");
 });
 
 it("어셋 SET의 GPU 그림도 머리띠 ASSET 알약·재귀 파일 수(숫자만)를 그리고 수가 바뀌면 자료가 달라진다", () => {
@@ -164,6 +183,13 @@ describe("글·모델", () => {
     expect(r.count("stroke")).toBeGreaterThan(0);
   });
 
+  it("KT 결과를 이은 글도 New 처럼 번호 알약을 그린다", () => {
+    const text = { id: "t", kind: "text", x: 0, y: 0, text: "@image1" } as SceneCard;
+    const kt = { id: "k", kind: "kt", x: 0, y: 0, genId: "g" } as SceneCard;
+    const item = buildBoardItem(text, box(), ctx({ cardsById: new Map([["k", kt], ["t", text]]), resolvedEdges: [{ id: "e", from: "k", to: "t" }] as never, genData: { g: gen("g") } as never }))!;
+    expect(boardItemSources(item)).toHaveLength(1);
+  });
+
   it("자기 글이 비면 이어 들어온 글을 보이고, 둘 다 없으면 '텍스트 입력'", () => {
     const src = { id: "s", kind: "text", x: 0, y: 0, text: "from upstream" } as SceneCard;
     const t = { id: "t", kind: "text", x: 0, y: 100, text: "" } as SceneCard;
@@ -226,6 +252,17 @@ describe("리스트", () => {
 describe("생성", () => {
   const card = (patch: Record<string, unknown> = {}) => ({ id: "g", kind: "generation", x: 0, y: 0, ...patch }) as unknown as SceneCard;
   const state = (c: SceneCard, over: Partial<BoardBuildContext> = {}) => (buildBoardItem(c, box("g"), ctx(over)) as (BoardItem & { state?: string }) | null)?.state ?? null;
+
+  it("공유 Comfy 결과는 로고까지 불러오고 선택할 때 숨긴다", () => {
+    const genData = { x: gen("x", { model: "comfy" }) } as never;
+    const build = (sel: boolean) => buildBoardItem(card({ genId: "x" }), box("g"), ctx({ genData, isSelected: () => sel }))!;
+    const item = build(false);
+    expect(boardItemSources(item)).toHaveLength(2);
+    const r = recorder();
+    drawBoardItem(r.g, item, () => img);
+    expect(r.count("drawImage")).toBe(2);
+    expect(boardItemSources(build(true))).toHaveLength(1);
+  });
 
   it("GenerationCard 와 같은 갈래 — 빈 카드·대기·삭제됨·실패·답 전·생성 중·완료", () => {
     expect(state(card())).toBe("empty");

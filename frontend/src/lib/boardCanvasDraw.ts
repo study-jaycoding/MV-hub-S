@@ -13,10 +13,14 @@ import { thumbOf } from "./media";
 import { ownEntry } from "./ownEntry";
 import type { refServerStatus } from "./sceneAssetRelink";
 import { CARD_W } from "./sceneDerive";
-import { collectListInputs, collectRenderGenCardIds, effectiveTextOf, listGenItems, listPreviewIds, listRepresentative, listResultIds } from "./sceneEdges";
+import { collectListInputs, collectRenderGenCardIds, comfyResultCards, effectiveTextOf, linkedTextOf, listGenItems, listPreviewIds, listRepresentative, listResultIds } from "./sceneEdges";
 import { refMediaType, refThumbSrc } from "./sceneMedia";
 import { shownVariantIds, variantIds, type SceneCard, type SceneEdge } from "./scenes";
+import { resultMark, isKtDraft } from "./resultOrigin";
+import comfyLogo from "../assets/comfy-logo.svg";
+import ktLogo from "../assets/kt-logo.svg";
 import { isDraftGeneration, normalizeSeedanceDraftParams } from "./seedanceDraft";
+import { t } from "./i18n";
 import { parseSceneSetTags, sceneSetListRows } from "./sceneSet";
 import { spotlightParamLabel, spotlightValueLabel } from "./spotlightPromptConfig";
 import { TEXT_TOKEN_SRC, textTokenInfo, textViewBudget, cutTextForView, type TextTokenKind } from "./textNodeTokens";
@@ -40,10 +44,10 @@ export type BoardItem = RegisteredBoardItem | Box & (
       rows: Array<ListRow> }
   | { kind: "generation"; state: "empty" | "blank" | "loading" | "fail" | "deleted" | "done" | "recovery"; label: string; src: string | null; fill: boolean;
       sub?: string; note?: string; // recovery(확인 쪽지)만 — 원인 또는 '자동 재실행 안 함' · 조사 결론 한 줄
-      dim: boolean; final: boolean; shared: boolean; held: boolean; color: string | null; draft: boolean; logo: string;
+      dim: boolean; final: boolean; shared: boolean; held: boolean; color: string | null; draft: boolean; mark?: "kt" | "comfy"; folder?: boolean; logo: string;
       media: Media; disabled: boolean; unshared: boolean; lastViewed: boolean; sel: boolean }
   | ({ kind: "head"; text: string; color: string; fontSize: number } & HeadStyle)
-  | { kind: "set"; project: string | null; steps: string[]; tags: string[]; asset?: boolean; assetCount?: number | null }
+  | { kind: "set"; shot?: { label: string; prompt: string; names: readonly string[]; issue?: string }; project: string | null; steps: string[]; tags: string[]; asset?: boolean; assetCount?: number | null }
 );
 
 export interface BoardBuildContext {
@@ -51,6 +55,7 @@ export interface BoardBuildContext {
   generationBody?: (card: SceneCard, box: Box) => { item: BoardItem; sources: string[]; draw: (g: Ctx2D, box: Box, imageOf: ImageOf) => void } | null;
   kinds?: BoardKindContext;
   measurement?: (card: SceneCard) => BoardMeasurement | undefined;
+  setShots?: ReadonlyMap<string, { names: readonly string[]; issue?: string }>;
   assetFolderCounts?: Record<string, number | null>;
   workspaceId: string;
   fill: boolean;
@@ -95,14 +100,19 @@ function textView(card: SceneCard, ctx: BoardBuildContext): { text: string; thum
     counters[t] = (counters[t] || 0) + 1;
     thumbs[`@${t}${counters[t]}`] = thumb || null;
   };
+  const seen = new Map<string, boolean>();
   const addGenRef = (gc?: SceneCard) => {
     const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
     const gen = generationForCard(gc, gid ? ownEntry(ctx.genData, gid) : undefined);
-    if (gid && !ctx.genMissing(gid) && !gen?.deleted) addRef(gen?.assets?.[0]?.type, gen ? thumbOf(gen, 128) : null);
+    const key = `${gid}\n${gen?.assets?.[0]?.file_path}`, comfy = gc?.kind === "comfy"; // textNodeRefs 와 같은 규칙
+    if (!gid || ctx.genMissing(gid) || gen?.deleted || (seen.has(key) && (comfy || seen.get(key))) || (comfy && gen && !gen.assets?.length)) return;
+    seen.set(key, comfy);
+    addRef(gen?.assets?.[0]?.type, gen ? thumbOf(gen, 128) : null);
   };
   for (const s of srcs) {
     if (s.kind === "reference") (s.refs || []).forEach((r) => addRef(r.type, refThumbSrc(r)));
-    else if (s.kind === "generation") addGenRef(s);
+    else if (s.kind === "generation" || s.kind === "kt") addGenRef(s);
+    else if (s.kind === "comfy") comfyResultCards(s).forEach(addGenRef);
     else if (s.kind === "list") {
       const li = collectListInputs(s.id, ctx.cardsById, ctx.resolvedEdges);
       for (const item of listGenItems(li, ctx.cardsById, ctx.genData, ctx.genMissing)) {
@@ -112,7 +122,7 @@ function textView(card: SceneCard, ctx: BoardBuildContext): { text: string; thum
     }
   }
   const own = card.text || "";
-  const incoming = own.trim() ? "" : srcs.map((s) => effectiveTextOf(s.id, ctx.cardsById, ctx.resolvedEdges)).filter((t) => t.trim()).join("\n");
+  const incoming = own.trim() ? "" : srcs.map((s) => linkedTextOf(s.id, ctx.cardsById, ctx.resolvedEdges)).filter((t) => t.trim()).join("\n");
   return { text: own.trim() ? own : incoming, thumbs };
 }
 const mediaOf = (type: string | undefined): Media => (type === "video" ? "video" : type === "audio" ? "audio" : "image");
@@ -141,9 +151,11 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
   if (card.kind === "set") {
     // SetCard 와 같은 값 — 프로젝트 칩 + 폴더 단계 칩, 태그는 생성 카드로 실제 넘어가는 그대로(lib/sceneSet)
     const folder = card.setCfg?.folder;
+    const shot = ctx.setShots?.get(card.id);
     return { ...box, kind: "set", project: folder ? folder.projectName || (folder.kind === "asset" ? folder.project : folder.projectId) : null,
       ...(folder?.kind === "asset" ? { asset: true, assetCount: ctx.assetFolderCounts?.[card.id] ?? null } : {}),
       steps: folder ? (folder.path || "루트").split("/") : [],
+      shot: shot && { label: t("KT 샷"), prompt: t("KT 샷 고르기"), names: shot.names, issue: shot.issue && t(shot.issue) },
       tags: parseSceneSetTags(card.setCfg?.tagsText || "") };
   }
   if (card.kind === "model") {
@@ -242,10 +254,13 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
     if (g && String(g.status) === "done") {
       const disabled = ctx.disabled(g.id);
       const unshared = !g.shared && !g.is_mine;
-      return { ...base, state: "done", src: thumbOf(g) || null, final: !!g.is_final, shared: !!g.shared, held: !!g.is_held, color: g.color || null, draft: isDraftGeneration(g),
+      const selected = !!ctx.isSelected?.(card.id);
+      const mark = selected ? undefined : resultMark(g);
+      const folder = !!mark && !!g.folder_path;
+      return { ...base, state: "done", src: thumbOf(g) || null, final: !!g.is_final, shared: !!g.shared, held: !!g.is_held, color: g.color || null, draft: !selected && (isDraftGeneration(g) || isKtDraft(g)), mark, folder,
         dim: !matchesBoardFilters(g, ctx.filters) || !inBoardFolder(g, ctx.folderSel), media: mediaOf(g.assets?.[0]?.type), disabled, unshared,
         // 고름은 이 둘의 크기·투명도만 바꾼다 — 나머지 카드의 모습 열쇠에는 넣지 않는다(선택이 바뀌어도 다시 굽지 않게)
-        sel: (disabled || unshared) && !!ctx.isSelected?.(card.id),
+        sel: (disabled || unshared) && selected,
         label: thumbOf(g) ? "" : generationStatusLabelFor(String(g.status), g.error, g.execution_phase) };
     }
     if (!card.genId) return { ...base, state: "empty" };
@@ -266,6 +281,7 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
   }
   return boardKind(card.kind)?.build(card, box, card.kind === "comfy" ? { ...ctx, generationBody: (nested, at) => {
     const item = buildBoardItem({ ...nested, kind: "generation" }, at, { ...ctx, waiting: () => false, lastViewedCardId: null });
+    if (item?.kind === "generation") item.folder = false;
     return item && { item, sources: boardItemSources(item), draw: (g, box, imageOf) => drawBoardItem(g, { ...item, ...box }, imageOf) };
   } } : ctx) ?? null;
 }
@@ -275,7 +291,12 @@ export function boardItemSources(item: BoardItem): string[] {
   if (item.kind === "registered") return item.sources;
   if (item.kind === "reference") return item.tiles.flatMap((t) => (t.src ? [t.src] : []));
   if (item.kind === "list") return [...item.tiles.flatMap((t) => (t.src ? [t.src] : [])), ...item.rows.flatMap((r) => (r.src ? [r.src] : []))];
-  if (item.kind === "generation") return item.state === "done" && item.src && item.media !== "audio" ? [item.src] : item.state === "empty" || item.state === "loading" ? [item.logo] : [];
+  if (item.kind === "generation") {
+    if (item.state === "empty" || item.state === "loading") return [item.logo];
+    const sources = item.state === "done" && item.src && item.media !== "audio" ? [item.src] : [];
+    if (item.mark) sources.push(item.mark === "kt" ? ktLogo : comfyLogo);
+    return sources;
+  }
   if (item.kind === "text") return Object.values(item.thumbs).filter((s): s is string => !!s);
   return [];
 }
@@ -852,6 +873,18 @@ function drawDoneNode(g: Ctx2D, item: Extract<BoardItem, { kind: "generation" }>
     g.fillStyle = item.final ? "#ffcf33" : item.color!;
     g.fillRect(ix, iy + ih - 9, iw, 9);
   }
+  if (item.mark) {
+    const logo = imageOf(item.mark === "kt" ? ktLogo : comfyLogo);
+    const width = item.mark === "kt" ? 24 : 48;
+    const left = ix + iw - width - 6;
+    const top = iy + ih - (item.folder ? 18 : 23) - (item.color || item.final ? 9 : 0);
+    if (logo) {
+      roundRect(g, left, top, width, 16, 8);
+      g.fillStyle = "rgba(10,11,14,.82)";
+      g.fill();
+      g.drawImage(logo, left + 6, top + 3, width - 12, 10);
+    }
+  }
   if (item.lastViewed) lastViewedBadge(g, ix + iw / 2, iy + ih / 2);
   g.restore();
   if (item.final) {
@@ -942,12 +975,13 @@ function drawSet(g: Ctx2D, item: Extract<BoardItem, { kind: "set" }>): void {
   const placeholder = (icon: string, s: string) => {
     roundRect(g, px, cy, pw, 24, 8);
     g.save();
+    if (!icon) g.setLineDash([3, 2]);
     g.strokeStyle = "rgba(232,195,65,0.55)";
     g.lineWidth = 1;
     g.stroke();
     g.restore();
-    text(g, icon, px + 10 + 7, cy + 16, 11, MUTED, 600, "center");
-    text(g, s, px + 10 + 14 + 5, cy + 16, 11, MUTED, 600);
+    if (icon) text(g, icon, px + 10 + 7, cy + 16, 11, MUTED, 600, "center");
+    text(g, s, px + 10 + (icon ? 19 : 0), cy + 16, 11, MUTED, 600);
     cy += 24;
   };
   label("폴더");
@@ -973,6 +1007,30 @@ function drawSet(g: Ctx2D, item: Extract<BoardItem, { kind: "set" }>): void {
   label("태그");
   if (item.tags.length) chips(item.tags.map((s) => ({ s, hash: true })), 4);
   else placeholder("#", "태그1, 태그2");
+  if (item.shot) {
+    cy += 7;
+    const { names, issue, prompt } = item.shot;
+    label(item.shot.label);
+    cy += 6;
+    if (!names.length && !issue) placeholder("", prompt);
+    const pills = issue && !names.length ? [prompt] : names;
+    for (const [i, name] of pills.entries()) {
+      const missing = issue && (i === 2 || !names.length);
+      g.save();
+      roundRect(g, px, cy, pw, 24, 8);
+      g.fillStyle = missing ? "rgba(255,107,107,.12)" : "rgba(232,195,65,.22)";
+      g.fill();
+      g.strokeStyle = missing ? "#ff6b6b" : SET_PC;
+      g.lineWidth = 1;
+      if (missing) g.setLineDash([3, 2]);
+      g.stroke();
+      g.clip();
+      text(g, name, px + 10, cy + 16, 11, TEXT, 700);
+      g.restore();
+      cy += 28;
+    }
+    if (issue) text(g, issue, px, cy + 10, 10, "#ff6b6b", 700);
+  }
   g.restore();
 }
 

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import struct
 import time
 from dataclasses import replace
 
@@ -14,7 +15,7 @@ from PIL import Image
 
 from app.routers import kt
 from app.services import kt_catalog, kt_screens, kt_submit, kt_window
-from test_mp4_picture import moov, mp4, trak
+from test_mp4_picture import box, moov, mp4, trak
 from test_kt_fill import SPEC as VIDEO
 from test_kt_fill import _png, _settled, api, fake_kt  # noqa: F401
 
@@ -34,7 +35,7 @@ const words = name => `<div class="resizable-prompt-input" contenteditable=true 
 const panels = {
   Kling() {
     const model = state.values['Kling 모델'] || KLING[0], preview = model === KLING[2], flash = model === KLING[1];
-    const rows = state.files.map(f => `<li>${f.role === "reference_video" ? "" : `<img src="${f.url}">`}<div><strong>${f.name}</strong><span>${{first_frame: '첫 프레임', reference_image: '참조 이미지', reference_video: '참조 영상'}[f.role]}</span><button type=button>제거</button></div></li>`).join('');
+    const rows = state.files.map(f => `<li>${f.role === "reference_video" ? "" : `<img src="${f.url}">`}<div><strong>${f.name}</strong><span>${{first_frame: '첫 프레임', last_frame: '끝 프레임', reference_image: '참조 이미지', reference_video: '참조 영상'}[f.role]}</span><button type=button>제거</button></div></li>`).join('');
     const kind = state.values['생성 방식'];
     return `<div class="generate-panel kling-panel"><div class=generate-panel-body>${pick('Kling 모델', ['', ...KLING])}${pick('생성 방식', ['auto', 'text', 'image', ...(preview ? [] : ['omni'])])}${words('Kling 프롬프트')}
       ${kind === 'text' ? '' : pick('추가할 입력 역할', ['first_frame', 'last_frame', ...(kind === 'omni' ? ['reference_image', 'reference_video'] : [])])}<input type=file multiple hidden aria-label="Kling 참조 파일" accept=".png,.jpg,.jpeg"><ul class=kling-reference-list>${rows}</ul>
@@ -44,9 +45,9 @@ const panels = {
   },
   'fal.ai'() {
     const model = state.values['fal.ai 모델'] || FAL[1], one = model.includes('image-to');
-    const list = video => state.files.filter(f => f.video === video).map((f, i) => `<li><span title="${f.name}">${i + 1}. ${f.name}</span><button type=button>제거</button></li>`).join('');
+    const list = (video, end = false) => state.files.filter(f => f.video === video && f.end === end).map((f, i) => `<li><span title="${f.name}">${i + 1}. ${f.name}</span><button type=button>제거</button></li>`).join('');
     return `<div class=generate-panel><div class=generate-panel-body>${pick('fal.ai 모델', FAL, 'aria')}<fieldset class=fal-media-input><ul>${list(false)}</ul><input type=file multiple aria-label="${one ? 'Start Image URL' : 'Reference Image URLs'} 파일 선택"></fieldset>
-      ${one ? '<input type=file aria-label="End Image URL 파일 선택">' : '<fieldset class=fal-media-input><ul>' + list(true) + '</ul><input type=file multiple aria-label="Reference Video URLs 파일 선택"></fieldset>'}<textarea class="form-textarea resizable-prompt-input"></textarea>${pick('Resolution', ['2=1080p', '-1=선택', '0=480p', ...(mode === '5' ? ['1=768p'] : ['1=720p']), ...(model.includes('prime') ? ['3=4k'] : [])], 'aria')}
+      ${one ? (mode === '44' ? '' : '<fieldset class=fal-media-input><ul>' + list(false, true) + '</ul><input type=file aria-label="End Image URL 파일 선택"></fieldset>') : '<fieldset class=fal-media-input><ul>' + list(true) + '</ul><input type=file multiple aria-label="Reference Video URLs 파일 선택"></fieldset>'}<textarea class="form-textarea resizable-prompt-input"></textarea>${pick('Resolution', ['2=1080p', '-1=선택', '0=480p', ...(mode === '5' ? ['1=768p'] : ['1=720p']), ...(model.includes('prime') ? ['3=4k'] : [])], 'aria')}
       ${pick('Aspect Ratio', ['0=adaptive', '-1=선택', '1=21:9', '2=16:9', '3=4:3', '4=1:1', '5=3:4', '6=9:16'], 'aria')}${pick('Duration 형식', ['1=자동 (null)', '0=정수'], 'aria')}<input type=number aria-label=Duration data-key=Duration></div><div class=generate-panel-footer><button id=go>🚀 비디오 생성</button></div></div>`;
   },
   ByteDance() {
@@ -65,10 +66,11 @@ function draw() {
   prompt.oninput = () => { state.prompt = prompt.value; };
   here.querySelectorAll('input[type=file]').forEach(input => input.onchange = () => {
     const role = state.values['추가할 입력 역할'];
-    const files = [...input.files].map(f => ({name: f.name, size: f.size, url: URL.createObjectURL(f), role, video: f.name.endsWith('.mp4')}));
+    const files = [...input.files].map(f => ({name: f.name, size: f.size, url: URL.createObjectURL(f), role, video: f.name.endsWith('.mp4'), end: input.ariaLabel?.startsWith('End') !== (mode === '45') && !!input.ariaLabel?.includes('Image URL 파일')}));
     if (mode === '41') files.reverse();
     if (mode === '42' && files.length === 2) files[1].url = files[0].url;
     state.files.push(...files);
+    if (mode === '43' && state.files.length === 2) [state.files[0].role, state.files[1].role] = [state.files[1].role, state.files[0].role];
     if (mode === '4') state.files.push(state.files[0]);
     draw();
   });
@@ -397,12 +399,19 @@ def test_model_list_check_uses_the_size_kt_shows(fake_kt):  # noqa: F811
     kt_catalog.check(kt_window.KtFill(url=_url(), model=FALS + "image-to-video", ratio="adaptive", duration=7, resolution="720p", prompt="가", image_role="first_frame", image=_png()))
 
 
-def _clip(seconds=3, fps=24):
+def _clip(seconds=3, fps=24, size=(1280, 720)):
     frames = seconds * fps
-    return mp4(moov(trak(b"vide", frames, fps, [(frames, 1)])))
+    track = trak(b"vide", frames, fps, [(frames, 1)])
+    if size:
+        header = box("tkhd", bytes(76), struct.pack(">HHHH", size[0], 0, size[1], 0))
+        track = box("trak", header, track[8:])
+    return mp4(moov(track))
 
 
 def test_media_route_and_old_fingerprints(api, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(kt.kt_library, "prepare", lambda *_: None)
+    monkeypatch.setattr(kt_window, "KT_ORIGIN", "http://127.0.0.1:1")
+    monkeypatch.setattr(kt_window, "fill", lambda spec, account, **kw: api.calls.append((spec, account)))
     monkeypatch.setattr(kt_catalog, "check", lambda _: None)
     image = ("a.png", _png(), "image/png")
     video = ("b.mp4", _clip(), "video/mp4")
@@ -436,7 +445,7 @@ def test_media_route_and_old_fingerprints(api, monkeypatch):  # noqa: F811
     (SD2, ["video"] * 4, ("a.mp4", _clip()), 422),
     (SD2, ["video"] * 3, ("a.mp4", _clip(6)), 422),
     (SD2, ["video"] * 3, ("a.mov", _clip(5)), 200),
-    (SD2, ["video"], ("a.mp4", _clip(1)), 200),
+    (SD2, ["video"], ("a.mp4", _clip(1)), 422),
     (VIDEO["model"], ["video"], ("a.mp4", _clip(1)), 422),
     (SD2, ["video"], ("a.gif", _clip()), 422),
     (SD2, ["video"], ("a.mp4", _png()), 422),
@@ -449,6 +458,9 @@ def test_media_route_and_old_fingerprints(api, monkeypatch):  # noqa: F811
     (FALS + "reference-to-video", ["video"] * 2, ("a.mp4", _clip(23)), 422),
 ])
 def test_media_limits(api, monkeypatch, model, kinds, file, status):  # noqa: F811
+    monkeypatch.setattr(kt.kt_library, "prepare", lambda *_: None)
+    monkeypatch.setattr(kt_window, "KT_ORIGIN", "http://127.0.0.1:1")
+    monkeypatch.setattr(kt_window, "fill", lambda spec, account, **kw: api.calls.append((spec, account)))
     monkeypatch.setattr(kt_catalog, "check", lambda _: None)
     assert api.post({**VIDEO, "model": model, "resolution": "720p", "media": kinds}, media=[file] * len(kinds)).status_code == status
     if status == 200 and model == "kling-v4":
@@ -564,6 +576,8 @@ def test_media_submit_never_repeats_uncertain_click(api, monkeypatch, tmp_path):
                           run=lambda code: presses.append(code) or "pressed 1")
     monkeypatch.setenv("CONTENT_HUB_KT_SUBMIT", "1")
     monkeypatch.setattr(kt_submit, "folder", lambda _: tmp_path)
+    monkeypatch.setattr(kt.kt_library, "prepare", lambda *_: None)
+    monkeypatch.setattr(kt_window, "KT_ORIGIN", "http://127.0.0.1:1")
     monkeypatch.setattr(kt_catalog, "check", lambda _: None)
     monkeypatch.setattr(kt_submit, "_jobs", lambda: [])
     monkeypatch.setattr(kt_submit, "_asked", lambda _: {})
@@ -587,7 +601,7 @@ def test_partial_batch_stops_at_failed_video_input(monkeypatch):
     monkeypatch.setattr(kt_window, "_settle", lambda *_: None)
     given = []
     label = f"mvhub-{spec.media[0].sha256[:16]}-1.png|참조 이미지"
-    snapshot = {"picture": "blob:1", "media": json.dumps([[[label, "blob:1"]], False, None])}
+    snapshot = {"picture": "blob:1", "media": json.dumps([[[label, "blob:1"]], False])}
 
     class Tab:
         def until(self, code, seconds, done, *args):
@@ -633,21 +647,6 @@ def test_multiple_files_on_fake_image_form(queue, nano):
     assert queue.seen["generate"] == 0
 
 
-@pytest.mark.parametrize("shot", [41, 42, 43, 44, 45])  # 45 = KT 가 번호를 다르게 붙인 화면
-def test_seedance_videos_group_and_invalid_rows(queue, shot, monkeypatch):
-    from test_kt_fill import PAGE as SEEDANCE
-    queue.seen["page"] = SEEDANCE
-    spec = queue.spec(shot, image=None, prompt="【Image 1】 이 【Video 2】 처럼", media=(_pictures()[0], _media("video", _clip()), _media("video", _clip(4))))
-    if shot in (41, 44):
-        queue.fill(spec)
-    else:
-        real = kt_window._Tab.until
-        monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real(self, code, min(2, seconds), done, *args))
-        with pytest.raises(kt_window.KtFillError, match="Group|순서"):
-            queue.submit(spec, "image-to-video")
-    assert queue.seen["generate"] == 0
-
-
 @pytest.mark.parametrize("shot", [41, 42])
 def test_changed_order_or_picture_stops_before_press(queue, shot, monkeypatch):
     spec = queue.spec(shot, model="kling-v4", resolution="720p", image=None, media=_pictures())
@@ -656,6 +655,69 @@ def test_changed_order_or_picture_stops_before_press(queue, shot, monkeypatch):
     with pytest.raises(kt_window.KtFillError, match="순서|다른 참고"):
         queue.submit(spec, "image-to-video")
     assert queue.seen["generate"] == 0 and queue.jobs["jobs"] == []
+
+
+def _frames(model, shot=1):
+    return kt_window.KtFill(url=_url(shot), model=model, ratio="adaptive", duration=7, resolution=SIZE.get(model, "720p"), prompt="노을", image_role="first_frame", media=_pictures())
+
+
+@pytest.mark.parametrize("model", ["kling-v4", "kling-v4-5-preview", FALS + "image-to-video", FALS + "prime/image-to-video"])
+def test_start_and_end_pictures_go_to_their_own_places(queue, model):
+    spec = _frames(model)
+    assert queue.submit(spec, "image-to-video")["state"] == "accepted"
+    assert queue.submit(spec, "image-to-video")["existing"] and len(queue.jobs["jobs"]) == 1
+    got = _with_files(queue, spec.prompt, 2)
+    assert [item["name"] for item in got["files"]] == [f"mvhub-{item.sha256[:16]}-{i}.png" for i, item in enumerate(spec.media, 1)]
+    if model.startswith("kling"):
+        assert [item["role"] for item in got["files"]] == ["first_frame", "last_frame"] and got["values"]["생성 방식"] == "image"
+        assert ("ratio" in kt_screens.options(spec) and kt_screens.options(spec)["ratio"] is None) == (model != "kling-v4")
+    else:
+        assert [item["end"] for item in got["files"]] == [False, True]
+
+
+@pytest.mark.parametrize("model,shot", [("kling-v4", 43), ("kling-v4-5-preview", 43), (FALS + "image-to-video", 44), (FALS + "image-to-video", 45)])
+def test_swapped_or_missing_end_place_stops_before_press(queue, monkeypatch, model, shot):
+    real = kt_window._Tab.until
+    monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real(self, code, min(2, seconds), done, *args))
+    with pytest.raises(kt_window.KtFillError, match="순서|파일 칸"):
+        queue.submit(_frames(model, shot), "image-to-video")
+    assert queue.seen["generate"] == 0 and queue.jobs["jobs"] == []
+
+
+def test_single_start_picture_in_the_end_place_is_not_sent(queue):
+    with pytest.raises(kt_window.KtFillError, match="카드와 다름"):
+        queue.submit(replace(_frames(FALS + "image-to-video", 45), image=_png(), media=()), "image-to-video")
+    assert queue.seen["generate"] == 0 and queue.jobs["jobs"] == []
+
+
+@pytest.mark.parametrize("change", ["state.values['생성 방식'] = 'omni'; draw()", "state.files.reverse(); draw()", "state.files[1].role = 'first_frame'; draw()", "state.files.pop(); draw()"])
+def test_changed_frames_right_before_press_are_not_sent(queue, monkeypatch, change):
+    real = kt_window._Tab.run
+
+    def touched(self, body, **options):
+        if "'pressed '" in body:
+            self.send("Runtime.evaluate", expression=change)
+        return real(self, body, **options)
+    monkeypatch.setattr(kt_window._Tab, "run", touched)
+    with pytest.raises(kt_window.KtFillError, match="화면이 바뀜"):
+        queue.submit(_frames("kling-v4"), "image-to-video")
+    assert queue.seen["generate"] == 0 and queue.jobs["jobs"] == []
+
+
+def test_frames_route_counts_and_fingerprints(api, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(kt_catalog, "check", lambda _: None)
+    first, last = [("a.png", item.file.getvalue()) for item in _pictures()]
+    base = {**VIDEO, "ratio": "adaptive", "resolution": "720p", "image_role": "first_frame"}
+
+    def send(model, files, **change):
+        return api.post({**base, "model": model, "media": ["image"] * len(files), **change}, media=files).status_code
+    for model in ("kling-v4", FALS + "image-to-video"):
+        assert send(model, [first, last]) == 200 and send(model, [first] * 3) == 422
+    assert send("kling-v4-5-preview", [first, last], resolution="1080p") == 200
+    assert send("kling-v4-flash", [first, last]) == 422
+    api.calls.clear()
+    assert (send("kling-v4", [first, last]), send("kling-v4", [last, first]), send("kling-v4", [first, last], image_role="reference_image")) == (200,) * 3
+    assert len({kt_submit._fingerprint(spec) for spec, _account in api.calls}) == 3
 
 
 def test_every_model_has_a_button_and_no_screen_code_mentions_it():

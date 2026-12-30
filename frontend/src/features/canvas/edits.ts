@@ -3,7 +3,7 @@ import { PAGE_SIZE } from "../../lib/scenePages";
 import {
   sceneRefFingerprint, uid, variantIds, withoutVariants,
   type SceneCard, type SceneCardKind, type SceneEdge, type SceneEdgeRole, type SceneGroup,
-  type SceneKtCfg, type SceneModelCfg, type SceneRef, type SceneSetFolder, type SceneViewTiming,
+  type SceneKtCfg, type SceneModelCfg, type SceneRef, type SceneSetCfg, type SceneSetFolder, type SceneViewTiming,
 } from "../../lib/scenes";
 import { cleanTiming } from "../../lib/viewTiming";
 import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder, sceneEdgeKey, selectComfyInput, comfyBound, comfyMinCardHeight } from "../../lib/sceneEdges";
@@ -29,6 +29,7 @@ export type CanvasEditCommand =
   | { type: "editCardPrompt"; cardId: string; prompt: string }
   | { type: "editNodeText"; cardId: string; text: string }
   | { type: "editSetTags"; cardId: string; tagsText: string }
+  | { type: "setSetKtShot"; cardId: string; ktShot?: SceneSetCfg["ktShot"] }
   | { type: "setSetFolder"; cardId: string; folder?: SceneSetFolder }
   | { type: "addKtResults"; cardId: string; ids: string[]; restored?: boolean }
   | { type: "editKtConfig"; cardId: string; patch: SceneKtCfg }
@@ -175,13 +176,20 @@ export function applyCanvasEdit(
     case "editCardPrompt":
       if (!patchCard(command.cardId, card => ({ ...card, prompt: command.prompt }))) return null;
       policy = "deferred"; break;
-    case "editNodeText":
+    case "editNodeText": {
       if (cards.some(card => card.id === command.cardId && isLockedNote(card))) return null;
+      const before = cards.find(card => card.id === command.cardId);
       if (!patchCard(command.cardId, card => ({ ...card, text: command.text }))) return null;
+      // Text 가 채워지거나 비면 New 가 번호를 따를 Text 가 바뀐다(references.ts textOrder)
+      if (before?.kind === "text" && !before.text?.trim() !== !command.text.trim()) cards = withRefs(cards);
       policy = "deferred"; break;
+    }
     case "editSetTags":
       if (!patchCard(command.cardId, card => ({ ...card, setCfg: { ...(card.setCfg || {}), tagsText: command.tagsText } }))) return null;
       policy = "deferred"; break;
+    case "setSetKtShot":
+      if (!patchCard(command.cardId, card => ({ ...card, setCfg: { ...card.setCfg, ktShot: command.ktShot } }))) return null;
+      break;
     case "setSetFolder":
       if (!patchCard(command.cardId, card => ({ ...card, setCfg: { ...(card.setCfg || {}), folder: command.folder } }))) return null;
       break;

@@ -10,13 +10,14 @@ import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { canConnect, collectListInputs } from "../src/lib/sceneEdges";
 import { resolveKtInputs } from "../src/lib/sceneKt";
 import { exportSceneText, parseSceneImport, variantBadgeCount, type Scene, type SceneCard } from "../src/lib/scenes";
+import { textNodeRefs } from "../src/lib/textNodeRefs";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 import type { Generation } from "../src/types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const path = "/api/app-windows/kt-results/" + "a".repeat(64);
 const result = { id: "k", kind: "kt", x: 0, y: 0, genId: "two", genIds: ["one", "two"] } as SceneCard;
-const data = { two: { id: "two", generator: "kt", model: "kt:dreamina-seedance-2-5-260628",
+const data = { two: { id: "two", generator: "kt", prompt: "KT", tags: [], model: "kt:dreamina-seedance-2-5-260628",
   assets: [{ type: "image", file_path: path }] } as Generation };
 const edge = { id: "e", from: "k", to: "next" };
 afterEach(() => { setHubFeatures([]); vi.unstubAllGlobals(); });
@@ -24,7 +25,7 @@ afterEach(() => { setHubFeatures([]); vi.unstubAllGlobals(); });
 it("opens a media output only with a result and keeps the selected version", () => {
   setHubFeatures(["kt_result_v1"]);
   expect(unifiedPorts(result, { x: 0, y: 0, w: 180, h: 150 }, 1, 24, () => 0).some(p => p.part === "out")).toBe(true);
-  for (const kind of ["kt", "generation", "comfy", "list"] as const) {
+  for (const kind of ["kt", "generation", "comfy", "list", "text"] as const) {
     const next = { ...result, id: "next", kind };
     const cards = [result, next];
     expect(canConnect(result, next)).toBe(true);
@@ -38,7 +39,21 @@ it("opens a media output only with a result and keeps the selected version", () 
       .toMatchObject([{ url: path, source_gen_id: "two" }]);
     if (kind === "kt") expect(resolveKtInputs(next, byId, [edge], undefined, data).image?.file_path).toBe(path);
     if (kind === "list") expect(collectListInputs(next.id, byId, [edge]).generationCardIds).toEqual(["k"]);
+    if (kind === "text") {
+      expect(textNodeRefs(next.id, byId, [edge], data)).toMatchObject([{ label: "@image1", genId: "two" }]);
+      expect(textNodeRefs(next.id, byId, [edge], data, new Set(["two"]))).toEqual([]);
+    }
   }
+});
+
+it("uses the same number when the Text and the next KT card share a KT result", () => {
+  setHubFeatures(["kt_result_v1"]);
+  const text = { id: "t", kind: "text", x: 0, y: 0, text: "@image1 확대" } as SceneCard;
+  const next = { id: "next", kind: "kt", x: 400, y: 0 } as SceneCard;
+  const got = resolveKtInputs(next, new Map([result, text, next].map(c => [c.id, c])),
+    [edge, { id: "a", from: "k", to: "t" }, { id: "b", from: "t", to: "next" }], undefined, data);
+  expect(got.prompt).toBe("【Image 1】 확대");
+  expect(got.issues).not.toContain("다른 노드가 이어진 Text는 못 씀");
 });
 
 
@@ -76,12 +91,18 @@ it("shows the mark, pending save and local result together on two cards", async 
   setHubFeatures(["kt_result_v1"]);
   const host = document.createElement("div"), root = createRoot(host);
   const preview = vi.fn();
+  const draft = { ...data.two, status: "done" as const, params: { extras: { stage: "draft" } } };
   act(() => root.render(<><KtCard onPreview={preview} card={result} sceneId="s" cardsById={new Map()} edges={[]} laneDelta={() => 0}
-    open={false} generations={data} onConfig={() => {}} /><KtResultMark path={path} /></>));
+    open={false} generations={{ two: draft }} onConfig={() => {}} /><KtResultMark path={path} /></>));
   expect(host.querySelectorAll(".kt-result-mark")).toHaveLength(2);
-  expect(host.querySelector(".scene-kt-foot")?.textContent).toContain("Seedance 2.5");
+  expect(host.querySelector(".scene-kt-foot")).toBeNull();
+  expect(host.querySelectorAll(".linb-draft")).toHaveLength(1);
+  const node = host.querySelector(".linb-node")!;
+  expect(node.textContent).toContain("↻");
+  expect(node.textContent).toContain("@");
+  expect(node.textContent).toContain("⤓");
   expect(host.querySelector(".scene-port.out")).toBeTruthy();
-  host.querySelector(".scene-kt-pic")?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  host.querySelector(".linb-node")?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
   expect(preview).toHaveBeenCalledWith(expect.objectContaining({ url: path, genId: "two" }));
   let release!: (response: Response) => void;
   const request = vi.fn(() => new Promise<Response>(done => { release = done; }));
@@ -95,7 +116,12 @@ it("shows the mark, pending save and local result together on two cards", async 
     expect(await sent).not.toContain("kt-results");
   });
   expect(host.querySelector(".kt-result-mark")).toBeNull();
-  expect(host.querySelector(".scene-kt-pic")?.getAttribute("src")).not.toContain("kt-results");
+  expect(host.querySelectorAll(".result-mark")).toHaveLength(1);
+  expect(host.querySelector(".result-mark")?.getAttribute("title")).toBe("KT로 만듦");
+  expect(host.querySelector(".scene-kt-face .linb-draft")?.textContent).toBe("Draft");
+  const saved = host.querySelector(".linb-node img");
+  expect(saved).toBeTruthy();
+  expect(saved?.getAttribute("src")).not.toContain("kt-results");
   act(() => root.unmount());
 });
 
@@ -486,6 +512,8 @@ it("저장 준비 시간 초과는 다른 카드 잠금을 풀고 늦은 성공�
 it("목록이 KT 에 못 물은 접수는 첫 답이 끝남이면 복원이고, 도는 것을 본 뒤 끝나면 새 완료다", async () => {
   const { resumeKtAttempts, refreshKtAttempt, ktAttempts } = await import("../src/lib/ktApi");
   setHubFeatures(["kt_result_v1"]);
+  const { ktPendingCards } = await import("../src/lib/ktApi");
+  const running = () => ktPendingCards().map(item => item.id);
   const rows = ["slept", "awake"].map(id => ({ scene_id: "unasked", card_id: id, id, state: "accepted", unasked: true }));
   const done = (id: string) => Response.json({ id, state: "done", gen_ids: [id] });
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(rows))
@@ -493,11 +521,15 @@ it("목록이 KT 에 못 물은 접수는 첫 답이 끝남이면 복원이고, 
     .mockResolvedValueOnce(Response.json({ id: "awake", state: "accepted" }))
     .mockResolvedValueOnce(Response.json(rows.slice(1))).mockResolvedValueOnce(done("awake")));
   await resumeKtAttempts();
+  expect(running()).not.toContain("slept");
+  expect(running()).not.toContain("awake");
   await refreshKtAttempt("unasked", "slept", "slept"); // 단건도 KT 에 못 물었으면 본 것이 아니다
   await refreshKtAttempt("unasked", "slept", "slept");
   await refreshKtAttempt("unasked", "awake", "awake");
+  expect(running()).toContain("awake");
   await resumeKtAttempts(); // 늦게 온 목록이 못 물었다고 해도 이미 도는 것을 봤다
   await refreshKtAttempt("unasked", "awake", "awake");
+  expect(running()).not.toContain("awake");
   expect(ktAttempts("unasked", "slept")?.[0]).toMatchObject({ state: "done", restored: true });
   expect(ktAttempts("unasked", "awake")?.[0]).toMatchObject({ state: "done", restored: false });
 });

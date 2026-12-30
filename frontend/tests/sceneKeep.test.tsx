@@ -171,6 +171,19 @@ describe("복원 id 대응", () => {
 });
 
 describe("고정 계정의 열기", () => {
+  it("SET 샷을 보관하고 다시 연다", async () => {
+    const original = scene();
+    const ktShot = { url: "bad", names: ["MV", "sq", "cut"] as [string, string, string] };
+    original.cards = [{ id: "s", kind: "set", x: 0, y: 0, setCfg: { ktShot } }];
+    const captured = captureSceneKeep(original, "사본");
+    expect(JSON.parse(captured.scene_text).version).toBe(4);
+    vi.mocked(jsonFetch).mockResolvedValueOnce({ ...detail(), scene_text: captured.scene_text })
+      .mockResolvedValueOnce({ id_map: {}, rejected: [], restored: 0 });
+    const importer = vi.fn((snap: SceneSnapshot) => ({ ...original, ...snap }));
+    await openSceneKeep({ id: "keep", scope, canWrite: () => true, importSnapshot: importer });
+    expect(importer.mock.calls[0][0].cards[0].setCfg?.ktShot).toEqual(ktShot);
+  });
+
   it.each([1, 2])("v2_keep_roundtrips (reader v%i)", async version => {
     const original = scene();
     original.cards = [{ id: "comfy", kind: "comfy", x: 0, y: 0, comfyCfg: { content: "{}", inputBindingVersion: 2,
@@ -195,7 +208,7 @@ describe("고정 계정의 열기", () => {
   });
 
   it("unreadable_keep_stops_before_restore", async () => {
-    const file = JSON.parse(detail().scene_text); file.version = 4;
+    const file = JSON.parse(detail().scene_text); file.version = 5;
     vi.mocked(jsonFetch).mockResolvedValueOnce({ ...detail(), scene_text: JSON.stringify(file) });
     const importer = vi.fn();
     await expect(openSceneKeep({ id: "keep", scope, canWrite: () => true, importSnapshot: importer })).rejects.toThrow("열 수 없는");

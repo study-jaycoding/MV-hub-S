@@ -1,5 +1,4 @@
 import { comfyMiniGraph } from "../../../lib/comfyCardVisuals";
-import { SceneNodeIcon } from "../SceneNodeIcon";
 import { createPortal } from "react-dom";
 import { SceneObjectToolbar, type SceneObjectToolbarProps } from "../SceneObjectToolbar";
 import { comfyNodeBindings } from "../../../lib/comfyWorkflow";
@@ -388,13 +387,10 @@ export function ComfyCard({
               </span>
           <span className="scene-minimap-sep" />
         </>}
-        <button className="scene-comfynode-apiout" title={cfg?.content ? "다른 API(.json)로 교체" : "ComfyUI Export(API) .json 불러오기"}
+        <button className="scene-comfynode-apiout" title={(cfg?.name ? cfg.name + "\n" : "") + (cfg?.content ? "다른 API(.json)로 교체" : "ComfyUI Export(API) .json 불러오기")}
           onMouseDown={stop} onClick={e => { e.stopPropagation(); actions.pickComfyFile(card.id); }}>📂 API</button>
       </SceneObjectToolbar>, toolbarHost)}
       <div ref={topRef} className="scene-comfy-topline">
-        <div className="scene-card-hd comfy scene-card-hd-float scene-node-icon-label" role="img" aria-label="Comfy"><SceneNodeIcon kind="comfy" size={16} />
-          {cfg?.name && <span className="scene-comfy-name-tip" role="tooltip">{cfg.name}</span>}
-        </div>
         {resultCount > 0 && <button className="scene-multi-badge scene-multi-badge-comfy"
           title={`결과 ${resultCount}개 모두 보기`} aria-label={`결과 ${resultCount}개 모두 보기`} onMouseDown={stop}
           onClick={e => { e.stopPropagation(); actions.setCardMenu(card.id); }}><ResultStackIcon />{variantBadgeText(resultCount)}</button>}

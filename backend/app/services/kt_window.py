@@ -110,6 +110,14 @@ class Library:
     ids: tuple[str, ...]
 
 
+def library_media(spec: Spec) -> tuple[Media, ...]:
+    if kt_screens.SCREENS[spec.model].name != "seedance":
+        return ()
+    if sum(item.kind == "image" for item in spec.media) > 1:
+        return spec.media
+    return tuple(item for item in spec.media if item.kind == "video")
+
+
 def profile_dir(browser: str, account: str) -> Path:
     # MV 계정마다 다른 창 — 앞 계정의 KT 화면에 다음 계정의 값이 들어가지 않게
     owner = hashlib.sha1(account.encode("utf-8")).hexdigest()[:10]
@@ -241,14 +249,45 @@ def _open(exe: str, profile: Path, deadline: float, extra: tuple[str, ...]):
     raise KtFillError("KT 창이 열리지 않음")
 
 
+def _claim(tab: _Tab, target: str) -> bool:
+    """빈 탭을 먼저 잡은 쪽만 쓴다 — 같은 폴더에서 켠 다른 허브(같은 크롬)와 한 탭에 함께 채우지 않게. 그사이 닫힌 탭이면 거짓."""
+    tab.session = None
+    try:
+        tab.session = tab.send("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+        if tab.run("(location.href === 'about:blank' && window.name !== 'mvhub' && !!(window.name = 'mvhub'))", anywhere=True):  # name 은 새로 고쳐도 남는다
+            tab.send("Page.enable")
+            tab.send("Page.addScriptToEvaluateOnNewDocument",  # 휠은 userActivation 에 안 잡힌다 — 샷 화면이 열릴 때부터 적는다(clear)
+                     source="addEventListener('wheel', () => { window.__mvhubWheel = true; }, { passive: true })")
+            tab.send("Page.bringToFront")
+            return True
+    except KtFillError:
+        pass
+    tab.session = None
+    return False
+
+
 def _attach(tab: _Tab) -> None:
     """빈 탭이나 새 탭에만 채운다 — KT 가 열린 탭을 옮겨 쓰면 사람이 거기 넣던 값이 지워진다."""
-    pages = [t for t in tab.send("Target.getTargets")["targetInfos"] if t["type"] == "page"]
-    found = next((t for t in pages if t["url"] == "about:blank"), None)
-    target = found["targetId"] if found else tab.send("Target.createTarget", url="about:blank")["targetId"]
-    tab.session = tab.send("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
-    tab.send("Page.enable")
-    tab.send("Page.bringToFront")
+    blank = [t["targetId"] for t in tab.send("Target.getTargets")["targetInfos"] if t["type"] == "page" and t["url"] == "about:blank"]
+    for target in [*blank, None, None]:
+        if _claim(tab, target or tab.send("Target.createTarget", url="about:blank")["targetId"]):
+            break
+    else:
+        raise KtFillError("KT 창에 빈 탭을 열지 못함")
+
+
+def clear(tab: _Tab) -> None:
+    """접수가 확인된 탭을 비워 다음 요청이 다시 쓰게 한다. 사람이 누르거나 치거나 휠을 굴린 탭, 새로 고친 탭, 다른 화면으로 옮긴 탭은 남긴다."""
+    tab.deadline = min(tab.deadline, time.monotonic() + 3)
+    guard = threading.Timer(tab.left() + 1, _cut, (tab.ws,))  # 보내기에는 시한이 없다 — fill 의 것보다 먼저 끊는다
+    guard.daemon = True
+    guard.start()
+    try:
+        if tab.run("(window.__mvhubPressed && !window.__mvhubWheel && !navigator.userActivation.hasBeenActive ? (window.name = '', location.replace('about:blank'), true) : false)"):
+            while tab.run("location.href", anywhere=True) != "about:blank":  # 비워지기 전에 잠금을 풀면 다음 요청이 새 탭을 연다
+                time.sleep(0.05)
+    finally:
+        guard.cancel()
 
 
 def _holds(tab: _Tab, want: dict) -> bool:
@@ -280,11 +319,11 @@ def _drive(tab: _Tab, spec: Spec, library: Optional[Library] = None) -> dict:
     if spec.media:
         tab.page = kt_screens.media_page(kt_screens.SCREENS[spec.model])
         want["media"] = tab.value("read")["media"]
-        rows, error, _ = json.loads(want["media"])
+        rows, error = json.loads(want["media"])
         if rows or error:
             raise KtFillError("KT 화면에 남은 값이 있음")
     if library:
-        # KT는 프로젝트 칸을 벗어날 때 참조와 첨부 Group을 초기화한다.
+        # KT는 프로젝트 칸을 벗어날 때 참조를 초기화한다.
         tab.page = f"{kt_screens.LIBRARY_JS}({tab.page})"
         want.update(project=library.project, library="[]")
         if (not tab.until("writeProject", 10, bool, library.project)
@@ -376,13 +415,16 @@ def _give_media(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
     images = sum(item.kind == "image" for item in spec.media)
     _copy_media(tab, spec, names)
     labels = []
-    for kind, start, end in (("image", 0, images), ("video", images, len(names))):
+    framed = getattr(spec, "image_role", None) == "first_frame"  # [시작, 끝] — 역할마다 한 장씩 넣는다
+    batches = [("image", i, i + 1, role) for i, role in enumerate(kt_screens.FRAMES)] if framed else [
+        ("image", 0, images, "reference_image"), ("video", images, len(names), "reference_video")]
+    for kind, start, end, role in batches:
         if start == end:
             continue
         if screen.name == "kling":
-            _set_all(tab, {"role": "reference_" + kind})
+            _set_all(tab, {"role": role})
             _settle(tab, want, options)  # 역할을 바꾸면 KT 가 다른 칸을 되돌릴 수 있다
-        if not tab.until("giveBatch", 3, bool, kind, start, end, want):
+        if not tab.until("giveBatch", 3, bool, kind, start, end, want, role):
             raise KtFillError("KT 참고 파일 칸을 확인하세요")
         for i, name in enumerate(names[start:end], 1):
             if screen.name == "nano":
@@ -391,33 +433,25 @@ def _give_media(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
             elif screen.name == "seedream":
                 labels.append(f"【Image {i}】")
             elif screen.name == "kling":
-                labels.append(name + ("|참조 이미지" if kind == "image" else "|참조 영상"))
+                labels.append(f"{name}|{kt_screens.ROLE_NAMES[role]}")
             elif screen.name == "fal":
-                labels.append(f"Reference {kind.title()} URLs 파일 선택|{name}")
+                labels.append(f"{kt_screens.FAL_SLOTS[role]} 파일 선택|{name}")
             else:
-                labels.append("" if kind == "image" else f"【Video {i}】|{name}")
-        group = None
+                labels.append("")
         if screen.name == "seedance":
-            if kind == "image":
-                if not tab.until("roleOpen", 5, bool):
-                    raise KtFillError("KT가 이미지를 받지 않음")
-                want["role"] = "reference_image"
-                _set_all(tab, {"role": "reference_image"})
-            else:
-                group = tab.until("chooseGroup", 5, bool)
-                if not group:
-                    raise KtFillError("첨부 저장 Group에 base가 필요함")
+            if not tab.until("roleOpen", 5, bool):
+                raise KtFillError("KT가 이미지를 받지 않음")
+            want["role"] = "reference_image"
+            _set_all(tab, {"role": "reference_image"})
 
         def matched(got):
-            rows, error, selected = json.loads(got["media"])
-            return (isinstance(got["picture"], str) and not error and (not group or group == selected) and [row[0] for row in rows] == labels
+            rows, error = json.loads(got["media"])
+            return (isinstance(got["picture"], str) and not error and [row[0] for row in rows] == labels
                     and all(src != "invalid" and (src or i >= images or not screen.preview) for i, (_, src) in enumerate(rows)))
 
         got = tab.until("read", 30, matched)
         if not matched(got):
             raise KtFillError("KT 참고 파일 수나 순서가 다름")
-        if group:  # Seedance 는 영상을 넣으면 글의 영상 번호를 그 수만큼 민다
-            tab.until("pastePrompt", 10, bool, want["prompt"])
         for key in ("media", "given", "picture"):
             if key in got:
                 want[key] = got[key]
@@ -450,17 +484,28 @@ def _give_image(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
         raise KtFillError(f"{error} · 이미지는 KT에 넘어갔을 수 있음") from None
 
 
-def _give_assets(tab: _Tab, library: Library, want: dict) -> None:
-    if "media" in want and json.loads(want["media"])[2] != library.group:
-        raise KtFillError("KT 보관함과 영상의 Group이 다름")
+def _give_assets(tab: _Tab, library: Library, media: tuple[Media, ...], want: dict, roles: tuple[str, ...]) -> None:
     if tab.until("read", 5, lambda got: got == want) != want:
         raise KtFillError("KT 보관함 프로젝트나 입력값이 다름")
-    for i, asset_id in enumerate(library.ids, 1):
-        if not tab.until("writeId", 5, bool, asset_id) or not tab.value("addAsset", asset_id, want):
-            raise KtFillError(f"이미지 {i} · KT 보관함 입력 실패")
-        want["library"] = json.dumps(library.ids[:i], separators=(",", ":"))
+    rows = []
+    for item, asset_id in zip(media, library.ids, strict=True):
+        kind = item.kind.title()
+        label = "영상" if kind == "Video" else "이미지"
+        number = sum(row[0] == kind for row in rows) + 1
+        if not tab.until("writeId", 5, bool, asset_id, kind) or not tab.value("addAsset", asset_id, kind, want):
+            raise KtFillError(f"{label} {number} · KT 보관함 입력 실패")
+        rows.append([kind, asset_id, "reference_" + item.kind])
+        want["library"] = json.dumps(rows, separators=(",", ":"))
         if tab.until("read", 3, lambda got: got == want) != want:
-            raise KtFillError(f"이미지 {i} · KT 보관함 순서나 상태가 다름")
+            raise KtFillError(f"{label} {number} · KT 보관함 순서나 상태가 다름")
+    # 줄을 더하면 KT 가 앞 줄의 역할을 참조로 되돌린다.
+    for i, (asset_id, role) in enumerate(zip(library.ids, roles)):
+        if not tab.until("setRole", 5, bool, i, asset_id, role, want):
+            raise KtFillError(f"이미지 {i + 1} · KT 보관함 입력 실패")
+        rows[i][2] = role
+        want["library"] = json.dumps(rows, separators=(",", ":"))
+        if tab.until("read", 3, lambda got: got == want) != want:
+            raise KtFillError(f"이미지 {i + 1} · KT 보관함 순서나 상태가 다름")
     if not _holds(tab, want):
         raise KtFillError("KT에 들어간 값이 카드와 다름")
 
@@ -478,6 +523,9 @@ def fill(spec: Spec, account: str, *, then: Optional[Callable[[_Tab, dict], None
 
     then = 다 맞은 뒤 같은 잠금 안에서 이어 할 일(kt_submit). extra = 시험이 창을 숨길 때 쓰는 크롬 인자.
     """
+    media = library_media(spec)
+    if len(media) != (len(library.ids) if library else 0):
+        raise KtFillError("KT 보관함 순서나 상태가 다름")
     if not _lock.acquire(blocking=False):
         raise KtBusy("다른 KT 입력이 진행 중")
     try:
@@ -495,9 +543,8 @@ def fill(spec: Spec, account: str, *, then: Optional[Callable[[_Tab, dict], None
         try:
             tab = _Tab(ws, deadline, spec.url, kt_screens.SCREENS[spec.model].page)
             if library:
-                # PC 파일 칸에는 영상만 넘겨 이미지 번호가 밀리지 않게 한다.
-                want = _drive(tab, replace(spec, media=spec.media[len(library.ids):]), library)
-                _give_assets(tab, library, want)
+                want = _drive(tab, replace(spec, media=spec.media[:-len(media)]), library)
+                _give_assets(tab, library, media, want, kt_screens.FRAMES if spec.image_role == "first_frame" else ())
             else:
                 want = _drive(tab, spec)
             if then:

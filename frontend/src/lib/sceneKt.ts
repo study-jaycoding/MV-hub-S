@@ -3,7 +3,7 @@
 import { gatherCanvasReferences } from "../features/canvas/api";
 import { collectListInputs, listGenItems, resolvePortEdges } from "./sceneEdges";
 import { collectSceneGenerationAssignment, type SceneGenerationAssignment } from "./sceneGenerationInputs";
-import { hubHasFeature, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_SET_FEATURE, KT_RESULT_FEATURE } from "./hubFeatures";
+import { hubHasFeature, KT_FRAMES_FEATURE, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_SET_FEATURE, KT_RESULT_FEATURE } from "./hubFeatures";
 import { getAccountNamespace } from "./accountScope";
 import type { Generation } from "../types";
 import type { SceneCard, SceneEdge, SceneRef } from "./scenes";
@@ -32,6 +32,8 @@ interface KtModel {
   modes?: readonly string[];
   limits: { image: number; video: number; total?: number };
   needsPicture?: boolean;
+  /** 시작 프레임과 함께 끝 프레임도 받는다 */
+  ends?: boolean;
   /** 글이 꼭 있어야 하는 역할 */
   needsText?: readonly KtRole[];
   /** 이 모델의 KT 화면에 더 있는 칸 */
@@ -73,16 +75,16 @@ const KLING_MODES = ["text-to-video", "image-to-video", "reference-to-video"]; /
 const FRAME = { image: 1, video: 0 }, OMNI = { image: 10, video: 5, total: 15 };
 const video = (label: string, id: KtModel["id"], rest: Partial<KtModel>): KtModel => ({ label, id, kind: "video", ratios: WIDE, resolutions: HD, roles: BOTH, limits: FRAME, seconds: [4, 30], ...rest });
 const happy = (label: string, path: string, resolutions: readonly string[]) => video(label, (_picture, role) => `alibaba/happy-wan/${path}${role === "first_frame" ? "image" : "reference"}-to-video`,
-  { limits: { image: 50, video: 10 }, resolutions, seconds: [2, 45], modes: ["generate"], needsPicture: true, needsText: BOTH });
+  { limits: { image: 50, video: 10 }, resolutions, seconds: [2, 45], modes: ["generate"], needsPicture: true, ends: true, needsText: BOTH });
 const SEEDANCE_EXTRAS = ["audio", "last_frame", "watermark", "seed"] as const;
 /** 기존 한 장 입력은 모델 목록을 못 읽어도 된다 */
 const SEEDANCE_ID = "dreamina-seedance-2-5-260628";
-const SEEDANCE = video("Seedance 2.5", () => SEEDANCE_ID, { limits: { image: 30, video: 10 }, resolutions: [...HD, "4k"], modes: ["t2v", "omni_reference"], extras: ["stage", ...SEEDANCE_EXTRAS] });
+const SEEDANCE = video("Seedance 2.5", () => SEEDANCE_ID, { limits: { image: 30, video: 10 }, resolutions: [...HD, "4k"], modes: ["t2v", "omni_reference"], ends: true, extras: ["stage", ...SEEDANCE_EXTRAS] });
 const KT_MODELS: Readonly<Record<string, KtModel>> = {
   seedance_2_5: SEEDANCE,
-  seedance_2_0: video("Seedance 2.0", () => "dreamina-seedance-2-0-260128", { limits: { image: 9, video: 3 }, resolutions: [...HD, "4k"], seconds: [4, 15], modes: ["std"], extras: ["bitrate", "tier", ...SEEDANCE_EXTRAS] }),
-  kling_4_5_preview: video("Kling 4.5 Preview", () => "kling-v4-5-preview", { resolutions: ["480p", "1080p"], seconds: [3, 42], roles: ["first_frame"], extras: ["style", "watermark"] }),
-  kling4_0: video("Kling 4.0", () => "kling-v4", { limits: OMNI, ratios: KLING, resolutions: ["720p", "1080p", "4k"], seconds: [3, 30], modes: KLING_MODES, needsText: ["reference_image"], extras: ["range", "watermark"] }),
+  seedance_2_0: video("Seedance 2.0", () => "dreamina-seedance-2-0-260128", { limits: { image: 9, video: 3 }, resolutions: [...HD, "4k"], seconds: [4, 15], modes: ["std"], ends: true, extras: ["bitrate", "tier", ...SEEDANCE_EXTRAS] }),
+  kling_4_5_preview: video("Kling 4.5 Preview", () => "kling-v4-5-preview", { resolutions: ["480p", "1080p"], seconds: [3, 42], roles: ["first_frame"], ends: true, extras: ["style", "watermark"] }),
+  kling4_0: video("Kling 4.0", () => "kling-v4", { limits: OMNI, ratios: KLING, resolutions: ["720p", "1080p", "4k"], seconds: [3, 30], modes: KLING_MODES, ends: true, needsText: ["reference_image"], extras: ["range", "watermark"] }),
   kling_4_0_flash: video("Kling 4.0 Flash", () => "kling-v4-flash", { limits: OMNI, ratios: KLING, resolutions: ["720p"], seconds: [3, 20], modes: KLING_MODES, needsText: ["reference_image"], extras: ["watermark"] }),
   happy_wan: happy("Happy Wan", "", HD),
   happy_wan_prime: happy("Happy Wan Prime", "prime/", [...HD, "4k"]),
@@ -116,7 +118,7 @@ export function ktShotUrl(value: unknown): string | null {
   const url = typeof value === "string" ? value.trim().replace(/[?#].*$/, "").replace(/\/$/, "") : "";
   return KT_SHOT.test(url) ? url : null;
 }
-const SHOT_STEPS = ["프로젝트", "시퀀스", "샷"] as const;
+export const SHOT_STEPS = ["프로젝트", "시퀀스", "샷"] as const;
 /** 샷마다 세 단계의 주소와 보일 이름. 한 자리에 같은 이름이 있으면 그 자리의 모두에 KT 번호를 붙인다(일부만 붙이면 'MV (1)' 이라는 진짜 이름과 겹친다) */
 function ktPaths({ shots }: KtCatalog) {
   const seen = new Map<string, string>(), mixed = new Set<string | undefined>();
@@ -149,8 +151,14 @@ export function ktShotSteps(catalog: KtCatalog, at: string): { name: string; val
 
 export const KT_SET_UNAVAILABLE = "KT에 SET을 쓰려면 MV Hub를 업데이트하세요.";
 export const KT_MEDIA_UNAVAILABLE = "여러 파일이나 영상은 MV Hub 업데이트 필요";
+export const KT_FRAMES_UNAVAILABLE = "끝 프레임은 MV Hub 업데이트 필요";
+const FRAME_MIX = "시작·끝 프레임은 다른 레퍼런스와 함께 못 씀";
+const FRAME_MARK = /(?:@|<<<)[se]image\d/i;
 export interface KtInputs {
+  /** 글의 @simage·@eimage 로 정한 프레임 — media 는 [시작] 또는 [시작, 끝] */
+  framed?: boolean;
   setLinked?: boolean;
+  setShot?: boolean;
   assignment?: SceneGenerationAssignment;
   projectName?: string; // 화면에 보일 이름 — SET 에 이름이 없으면 번호(SET 카드와 같음)
   setIssue?: string; // KT 입력은 허용하고 생성만 막는다.
@@ -195,10 +203,10 @@ function original(card: SceneCard, slot: number, genId?: string, path?: string) 
 
 function ktPrompt(texts: SceneCard[], cards: Map<string, SceneCard>, links: SceneEdge[], generations: Record<string, Generation>,
   numbers: Map<string, number>, limits: { image: number; video: number }, frame: boolean, happy: boolean, marks: boolean,
-  issues: Set<string>, missingIds?: ReadonlySet<string>): string {
+  issues: Set<string>, missingIds?: ReadonlySet<string>, frames?: { start: Set<number>; end: Set<number>; words: boolean }): string {
   return texts.map(text => {
     const from = links.filter(edge => edge.to === text.id).map(edge => cards.get(edge.from));
-    if (from.some(item => !item || !(item.kind === "reference" || (item.kind === "generation" && (item.genId || item.genIds?.length))
+    if (from.some(item => !item || !(item.kind === "reference" || ((item.kind === "generation" || item.kind === "kt") && (item.genId || item.genIds?.length))
       || (item.kind === "list" && ["reference", "generation"].includes(collectListInputs(item.id, cards, links).kind)))))
       issues.add("다른 노드가 이어진 Text는 못 씀");
     const known = new Map<string, number | undefined>();
@@ -211,8 +219,13 @@ function ktPrompt(texts: SceneCard[], cards: Map<string, SceneCard>, links: Scen
     if (!marks && /【\s*image/i.test(raw)) issues.add("【Image】는 직접 못 씀");
     if (!marks && /【\s*video/i.test(raw)) issues.add("【Video】는 직접 못 씀");
     const out = raw.replace(new RegExp(TEXT_TOKEN_SRC, "gi"), (...found) => {
-      const { label, kind, key } = textTokenInfo(found as unknown as RegExpExecArray);
-      if (frame || (kind !== "image" && kind !== "video")) {
+      const { label, kind: word, key } = textTokenInfo(found as unknown as RegExpExecArray);
+      const edge = frames && (word === "start" || word === "end") ? word : undefined, kind = edge ? "image" : word;
+      if (frames && !edge && kind !== "audio") {
+        issues.add(FRAME_MIX);
+        return "";
+      }
+      if ((frame && !edge) || (kind !== "image" && kind !== "video")) {
         issues.add(label + "은 못 씀");
         return "";
       }
@@ -222,12 +235,32 @@ function ktPrompt(texts: SceneCard[], cards: Map<string, SceneCard>, links: Scen
         issues.add(known.has(key) ? (kind === "image" ? "Text와 KT의 이미지가 다름" : "Text와 KT의 영상이 다름") : label + "에 맞는 " + name + " 없음");
         return "";
       }
-      const word = (kind === "image" ? "Image " : "Video ") + n;
-      return happy ? word + (/\d/.test(raw.charAt(found[found.length - 2] + label.length)) ? " " : "") : "【" + word + "】";
+      if (edge) {
+        frames![edge].add(n);
+        return frames!.words ? (edge === "start" ? "첫 프레임" : "끝 프레임") : ""; // New 의 글과 같다
+      }
+      const name = (kind === "image" ? "Image " : "Video ") + n;
+      return happy ? name + (/\d/.test(raw.charAt(found[found.length - 2] + label.length)) ? " " : "") : "【" + name + "】";
     });
     if (/@(simage|eimage|audio)\b|@(simage|eimage|image|video|audio)_?\d|<<</i.test(out)) issues.add("@이미지 표기는 못 씀");
     return out;
   }).filter(text => text.trim()).join("\n").replace(/\r\n?/g, "\n");
+}
+
+export function ktSetInputs(sources: SceneCard[], cards: Map<string, SceneCard>, resolved: SceneEdge[]) {
+  const lists = new Map(sources.filter(item => item.kind === "list").map(item => [item.id, collectListInputs(item.id, cards, resolved)]));
+  const ids = sources.flatMap(item => item.kind === "set" ? [item.id] : lists.get(item.id)?.setCardIds ?? []);
+  return { lists, ids };
+}
+
+export function setShotDisplay(card: SceneCard, catalog?: KtCatalog | null) {
+  const shot = card.setCfg?.ktShot;
+  if (shot === undefined) return { names: [] };
+  const url = ktShotUrl(shot?.url);
+  if (!url || !shot || !Array.isArray(shot.names) || shot.names.length !== 3 ||
+      !shot.names.every(name => typeof name === "string")) return { names: [], issue: "SET 샷 주소 확인 필요" };
+  const match = catalog?.shots.find(item => item.url === url);
+  return { url, names: match?.names ?? shot.names, issue: catalog && !match ? "KT에 없는 샷" : undefined };
 }
 
 export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, SceneCard>, edges: readonly SceneEdge[], catalog?: KtCatalog | null, generations: Record<string, Generation> = {}, missingIds?: ReadonlySet<string>): KtInputs {
@@ -236,22 +269,38 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   const incoming = edges.filter(edge => edge.to === card.id);
   const sources = incoming.map(edge => cardsById.get(edge.from)).filter((item): item is SceneCard => !!item)
     .sort((a, b) => a.y - b.y || a.x - b.x);
-  const target = ktTarget(cfg.targetId, catalog);
-  if (!target) issues.push("대상 샷 필요");
-  else if (catalog && !catalog.shots.some(shot => shot.url === target.id)) issues.push("KT에 없는 샷");
   // 연결 규칙(canConnect)이 막지만 손으로 고친 씬 파일로는 들어올 수 있다. 조용히 빼지 않는다.
   if (sources.length !== incoming.length || sources.some(item => !["model", "reference", "generation", "text", "kt", "set", "list"].includes(item.kind)))
     issues.push("쓸 수 없는 연결이 있음");
 
   const map = new Map(cardsById), resolved = resolvePortEdges(map, [...edges]);
-  const lists = new Map(sources.filter(item => item.kind === "list").map(item => [item.id, collectListInputs(item.id, map, resolved)]));
+  const { lists, ids } = ktSetInputs(sources, map, resolved);
+  const shots = ids.map(id => setShotDisplay(map.get(id)!)).filter(shot => shot.url || shot.issue);
+  const setShot = shots.length > 0;
+  const invalid = shots.find(shot => shot.issue);
+  const first = shots[0];
+  const conflict = shots.some(shot => shot.url !== first.url);
+  const targetId = setShot ? first.url : cfg.targetId;
+  const target = invalid || conflict ? null : ktTarget(targetId, catalog);
+  if (invalid?.issue) issues.push(invalid.issue);
+  else if (conflict) issues.push("SET 샷이 서로 다름");
+  else if (!target) issues.push("대상 샷 필요");
+  else {
+    const missing = catalog && !catalog.shots.some(shot => shot.url === target.id);
+    if (setShot && (!catalog || missing)) {
+      target.names = first.names;
+      target.label = target.names.join(" · ");
+      if (!catalog) issues.push(catalog === null ? "KT 목록을 못 읽음" : "KT 목록을 읽는 중");
+    }
+    if (missing) issues.push("KT에 없는 샷");
+  }
   if ([...lists.values()].some(list => !["reference", "generation", "set"].includes(list.kind)))
     issues.push("List에는 참고 파일이나 SET만");
   const assignment = sources.some(item => item.kind === "set" || item.kind === "list") ? collectSceneGenerationAssignment(card.id, map, resolved) : undefined;
-  const setLinked = !!assignment?.error || sources.some(item => item.kind === "set" || lists.get(item.id)?.kind === "set");
+  const setLinked = !!assignment?.error || ids.length > 0;
   let setIssue: string | undefined, projectName: string | undefined;
   if (setLinked) {
-    projectName = sources.flatMap(item => item.kind === "list" ? lists.get(item.id)!.setCardIds : [item.id])
+    projectName = ids
       .map(id => normalizeFolder(map.get(id)?.setCfg?.folder))
       .find(folder => folder?.projectName && folder.projectId === assignment?.projectId)?.projectName ?? assignment?.projectId;
     if (!hubHasFeature(KT_SET_FEATURE) || !hubHasFeature(KT_RESULT_FEATURE)) setIssue = KT_SET_UNAVAILABLE;
@@ -289,13 +338,14 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
     origins.set(ref, original(source, slot, id, path));
   }) : [];
   const images = refs.filter(ref => ref.type === "image"), videos = refs.filter(ref => ref.type === "video");
-  const media = [...images, ...videos];
   const numbers = new Map<string, number>();
   for (const group of [images, videos]) group.forEach((ref, index) => {
     const key = origins.get(ref)!;
     if (!numbers.has(key)) numbers.set(key, index + 1);
   });
-  const imageRole = cfg.imageRole !== undefined && spec.roles.includes(cfg.imageRole) ? cfg.imageRole : spec.roles[0] ?? "reference_image";
+  const texts = sources.filter(item => item.kind === "text");
+  const framed = !image && texts.some(text => FRAME_MARK.test(text.text ?? ""));
+  const imageRole = framed ? "first_frame" : cfg.imageRole !== undefined && spec.roles.includes(cfg.imageRole) ? cfg.imageRole : spec.roles[0] ?? "reference_image";
   const modelId = spec.id(references.length > 0, imageRole); // 빈 Reference 는 아래에서 막는다 — 글만으로 만들기로 바꾸지 않는다
   if (!models.length) issues.push("Model 필요");
   else if (models.length > 1) issues.push("Model은 하나만");
@@ -309,7 +359,7 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   if (!image && params.mode !== undefined && params.mode !== "" && !spec.modes?.includes(String(params.mode))) issues.push(params.mode === "fast" ? "빠른 모드는 못 씀" : "영상 수정 모드는 못 씀");
   if (!keys.includes("range") && ![undefined, "", "sdr"].includes(params.dynamic_range as string)) issues.push("다이내믹 레인지는 SDR만");
   if (!keys.includes("style") && ![undefined, "", "director"].includes(params.prompt_mode as string)) issues.push("프롬프트 모드는 director만");
-  // draft: true 는 MV 가 480p 에 붙이는 표시라 일반 480p 로 넘긴다. 완성 작업은 옛 Draft 를 가리켜 KT 로 옮길 수 없다.
+  // draft: true 는 MV 가 480p 에 붙이는 표시라 읽지 않는다(생성 단계는 아래에서 해상도로 정한다). 완성 작업은 옛 Draft 를 가리켜 KT 로 옮길 수 없다.
   if (params.draft_job_id) issues.push("Draft 완성은 못 씀");
   const pick = (name: string) => params[name] === undefined || params[name] === "" ? undefined : plainText(params[name]);
   const seconds = spec.seconds, inside = (value: string) => /^\d+$/.test(value) && Number(value) >= seconds[0] && Number(value) <= seconds[1];
@@ -330,8 +380,10 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   const background = image ? choose("background", cfg.background, pick("background"), known(KT_BACKGROUNDS), "auto") : "auto";
   const extras: Partial<Record<KtExtra, string>> = {};
   for (const key of keys) {
-    const linkedValue = KT_EXTRAS[key].linked?.(params);
-    extras[key] = choose(key, cfg.extras?.[key], linkedValue === undefined ? undefined : plainText(linkedValue), value => extraOk(key, value), extraDefault(key));
+    const linkedValue = KT_EXTRAS[key].linked?.(params), draft = key === "stage" && resolution === "480p";
+    // New 처럼 480p 면 저절로 draft 다. 카드에서 고른 normal 은 남고, 남아 있던 draft 는 다른 해상도에서 꺼진다
+    const own = key === "stage" && !draft && cfg.extras?.stage === "draft" ? undefined : cfg.extras?.[key];
+    extras[key] = choose(key, own, linkedValue === undefined ? undefined : plainText(linkedValue), value => extraOk(key, value), draft ? "draft" : extraDefault(key));
     if (!extraOk(key, extras[key]!)) issues.push(key === "seed" ? `Seed는 -1~${SEED_MAX} 정수` : `KT에 없는 ${KT_EXTRAS[key].label}`);
   }
   // 어느 모델인지 모르면 옵션을 따지지 않는다
@@ -339,7 +391,6 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
     if (!ratios.includes(ratio)) issues.push(!seedream ? "KT에 없는 비율" : resolution === "4K" ? "Seedream 4K는 16:9나 9:16만" : "Seedream은 비율 자동만");
     if (!image && !inside(length)) issues.push(`길이는 ${seconds[0]}~${seconds[1]}초`);
     if (!resolutions.includes(resolution)) issues.push("KT에 없는 해상도");
-    if (extras.stage === "draft" && resolution !== "480p") issues.push("draft는 480p만");
     if (extras.range === "hdr" && resolution === "720p") issues.push("hdr은 1080p나 4k만");
   }
   if (image) {
@@ -353,11 +404,30 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
     if (!keys.includes("grounding") && ["enable_web_search", "enable_image_search"].some(name => !["undefined", "false"].includes(String(params[name])))) issues.push("검색 참고는 못 씀");
   }
 
-  const frame = imageRole === "first_frame";
+  const frame = imageRole === "first_frame", seedance = modelId.startsWith("dreamina-");
+  const frames = framed ? { start: new Set<number>(), end: new Set<number>(), words: seedance } : undefined;
+  const textIssues = new Set<string>();
+  const written = ktPrompt(texts, map, resolved, generations, numbers, { image: images.length, video: videos.length },
+    // 한 장까지의 영상 요청은 직접 쓴 표기를 전처럼 그대로 보낸다
+    frame, modelId.startsWith("alibaba/"), !image && !framed && images.length < 2 && !videos.length, textIssues, missingIds, frames);
+  const prompt = framed ? written.trim() : written; // 표기를 뺀 자리의 빈칸 — Kling 은 제출 때 스스로 지워 큐의 글과 어긋난다
+  const [start] = frames?.start ?? [], [end] = frames?.end ?? [];
+  const media = start ? [images[start - 1], ...(end ? [images[end - 1]] : [])] : [...images, ...videos];
   const limits: KtModel["limits"] = frame ? FRAME : spec.limits;
   if (empty || refs.some(ref => !ref.file_path?.trim())) issues.push("Reference가 비었음");
-  else if (media.length !== refs.length) issues.push("이미지와 영상만 가능");
-  else if (!frame && modelId.startsWith("dreamina-") && images.length > 1 && !hubHasFeature(KT_LIBRARY_FEATURE)) issues.push("Seedance는 이미지 한 장만");
+  else if (images.length + videos.length !== refs.length) issues.push("이미지와 영상만 가능");
+  else if (frames) {
+    if (frames.start.size > 1 || frames.end.size > 1) issues.push("시작·끝 프레임은 한 장씩만");
+    else if (end && !start) issues.push("끝 프레임은 시작 프레임과 함께만");
+    else if (end && !spec.ends) issues.push("이 모델은 끝 프레임을 못 씀");
+    else if (end && !hubHasFeature(KT_FRAMES_FEATURE)) issues.push(KT_FRAMES_UNAVAILABLE);
+    else if (end && seedance && !hubHasFeature(KT_LIBRARY_FEATURE)) issues.push("Seedance는 이미지 한 장만");
+    else if (end && seedance && (media[0].file_path === media[1].file_path || (media[0].content_sha && media[0].content_sha === media[1].content_sha))) issues.push("시작과 끝에 같은 그림은 못 씀");
+    // 이어 두고 프레임으로 쓰지 않은 것을 말없이 빼지 않는다
+    else if (start && refs.some(ref => ref.type === "video" || ![start, end].includes(numbers.get(origins.get(ref)!)!))) issues.push(FRAME_MIX);
+    else if (ratio !== "adaptive") issues.push("첫 프레임은 비율 자동만");
+  }
+  else if (!frame && seedance && images.length > 1 && !hubHasFeature(KT_LIBRARY_FEATURE)) issues.push("Seedance는 이미지 한 장만");
   else if (images.length > limits.image) issues.push("이미지는 최대 " + limits.image + "장");
   else if (videos.length > limits.video) issues.push(limits.video ? "영상은 최대 " + limits.video + "개" : "이 모델은 영상을 못 넣음");
   else if (limits.total && media.length > limits.total) issues.push("참고 파일은 최대 " + limits.total + "개");
@@ -366,31 +436,33 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   else if (mapped && refs.length && imageRole === "first_frame" && ratio !== "adaptive") issues.push("첫 프레임은 비율 자동만");
 
   if ((media.length > 1 || videos.length) && !hubHasFeature(KT_MEDIA_FEATURE)) issues.push(KT_MEDIA_UNAVAILABLE);
-  const texts = sources.filter(item => item.kind === "text");
-  const textIssues = new Set<string>();
-  const prompt = ktPrompt(texts, map, resolved, generations, numbers, { image: images.length, video: videos.length },
-    // 한 장까지의 영상 요청은 직접 쓴 표기를 전처럼 그대로 보낸다
-    frame, modelId.startsWith("alibaba/"), !image && media.length < 2 && !videos.length, textIssues, missingIds);
-  issues.push(...textIssues);
+  issues.push(...[...textIssues].filter(issue => !issues.includes(issue)));
   if (texts.some(text => !text.text?.trim())) issues.push("연결한 Text가 비었음");
+  if (framed && !prompt && spec.needsText?.includes(imageRole)) issues.push("프롬프트 필요");
   if (!texts.length && (image || spec.needsPicture || (references.length && spec.needsText?.includes(imageRole)))) issues.push("프롬프트 필요");
   else if (!texts.length && !references.length) issues.push("프롬프트나 이미지 필요");
 
   return {
     ...(setLinked && { setLinked, assignment, setIssue, projectName }),
+    ...(setShot && { setShot }),
     target, kind: image ? "image" : "video",
     model: !mapped ? { id: "", label: models.length ? linked?.modelName || linked?.model || "없음" : "" } : { id: modelId, label: nano && !references.length ? spec.label + " · 글만" : spec.label },
     choices: { ratios, resolutions, seconds: spec.seconds, roles: spec.roles, thinking: nano },
     ktIds: media.flatMap(ref => ref.source_gen_id && ownEntry(generations, ref.source_gen_id)?.generator === "kt" ? [ref.source_gen_id] : []),
-    media, image: media.length === 1 && images.length ? (references[0]?.kind === "reference" ? references[0].refs?.[0] ?? images[0] : images[0]) : null, imageRole, prompt, ratio, duration, resolution, format, background,
+    ...(framed && { framed }),
+    media, image: media.length !== 1 || !images.length ? null : (images.length === 1 && references[0]?.kind === "reference" && references[0].refs?.[0]) || media[0], imageRole, prompt, ratio, duration, resolution, format, background,
     extras, given,
     issues, ignored: Object.keys(params).filter(name => !(image ? IMAGE_PARAMS : VIDEO_PARAMS).includes(name) && !keys.some(key => KT_EXTRAS[key].params?.includes(name))),
   };
 }
 
-export function ktLibraryCount({ model, media, imageRole }: KtInputs): number {
+export function ktLibraryCount({ model, media }: KtInputs): number {
   const count = media.filter(ref => ref.type === "image").length;
-  return model.id.startsWith("dreamina-") && imageRole === "reference_image" && count > 1 ? count : 0;
+  return model.id.startsWith("dreamina-") && count > 1 ? count : 0;
+}
+
+export function ktLibraryVideo({ model, media }: KtInputs): boolean {
+  return model.id.startsWith("dreamina-") && media.some(ref => ref.type === "video");
 }
 
 /** 기본값이 아닌 추가 값만(열쇠 순서로) — 기본값뿐이면 추가 칸이 없던 때와 같은 요청이다 */
@@ -407,15 +479,32 @@ export function ktFingerprint(inputs: KtInputs): string {
 }
 
 // ── 실행 상태(메모리만) ──
-export type KtRunState = "filling" | "filled" | "queued" | "done" | "unknown" | "failed";
+export type KtRunState = "waiting" | "filling" | "filled" | "queued" | "done" | "unknown" | "failed";
 /** note = 실패한 까닭 한 줄. attempt = KT 큐에 등록한 기록 번호(허브). kept = 다른 일을 하는 동안 지켜 둔 등록 상태 */
-export interface KtRun { existing?: boolean; genIds?: string[]; state: KtRunState; note?: string; attempt?: string; kept?: KtRun }
-/** 허브가 알려 주는 등록 상태. existing = 이번에 누르지 않은 앞 기록 */
-export interface KtAttempt { assignments?: Record<string, string>; restored?: boolean; unasked?: boolean; gen_ids?: string[]; state: "accepted" | "done" | "failed" | "unknown"; id?: string; note?: string; existing?: boolean }
+export interface KtRun { submitting?: boolean; existing?: boolean; genIds?: string[]; state: KtRunState; note?: string; attempt?: string; kept?: KtRun }
+/** 허브가 알려 주는 등록 상태. existing = 이번에 누르지 않은 앞 기록. busy = 다른 창이 KT 창을 쓰고 있어 누르지 않음 */
+export interface KtAttempt { busy?: boolean; assignments?: Record<string, string>; restored?: boolean; unasked?: boolean; gen_ids?: string[]; state: "accepted" | "done" | "failed" | "unknown"; id?: string; note?: string; existing?: boolean }
 // 카드마다 보낸 값(지문)별로 기억한다 — 다른 값을 보낸 뒤 되돌아와도 "접수 모름"인 값을 다시 보내지 않게.
 const runs = new Map<string, Map<string, KtRun>>();
 const listeners = new Set<() => void>();
 const runKey = (sceneId: string, cardId: string) => JSON.stringify([getAccountNamespace(), sceneId, cardId]);
+let runVersion = 0;
+export const ktRunVersion = () => runVersion;
+export function activeKtRuns() {
+  const active: Array<{ key: string; run: KtRun }> = [];
+  const scope = getAccountNamespace();
+  for (const [key, byFingerprint] of runs) {
+    const [account, scene, card] = JSON.parse(key);
+    if (account !== scope) continue;
+    for (const [fingerprint, run] of byFingerprint) {
+      if (run.state === "waiting" || run.submitting) active.push({ key: JSON.stringify([scene, card, fingerprint]), run });
+      const queued = run.kept ?? run;
+      if (queued.state === "queued" && queued.attempt) active.push({ key: queued.attempt, run: queued });
+    }
+  }
+  return active;
+}
+
 export const subscribeKtRuns = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export const ktRunOf = (sceneId: string, cardId: string, fingerprint: string) => runs.get(runKey(sceneId, cardId))?.get(fingerprint);
 
@@ -423,23 +512,24 @@ export const ktRunOf = (sceneId: string, cardId: string, fingerprint: string) =>
 export const KT_FILLED_MS = 4000;
 function putKtRun(key: string, fingerprint: string, run: KtRun) {
   runs.set(key, new Map([...runs.get(key) ?? [], [fingerprint, run]]));
+  runVersion += 1;
   listeners.forEach(listener => listener());
 }
-/** KT 창을 쓰는 일 하나를 시작한다 — 결과는 누른 카드·누른 값에만 적는다. 못 시작하면 null */
+/** KT 창은 하나다 — 한 번에 하나만 보낸다. 앞일이 어떻게 끝나든 다음이 시작한다(보내기마다 시한이 있다) */
+let line: Promise<unknown> = Promise.resolve(), inLine = 0;
+function takeTurn(job: () => Promise<void>): Promise<void> {
+  const mine = (inLine++ ? line.then(job) : job()).finally(() => { inLine--; });
+  line = mine.catch(() => {});
+  return mine;
+}
+/** KT 창을 쓰는 일 하나를 카드에 적을 준비 — 결과는 누른 카드·누른 값에만 적는다. 이미 하는 중이거나 접수를 모르면 null */
 function startKtRun(sceneId: string, cardId: string, inputs: KtInputs): ((run: KtRun) => void) | null {
   const key = runKey(sceneId, cardId), fingerprint = ktFingerprint(inputs), before = runs.get(key)?.get(fingerprint);
-  if (inputs.issues.length || before?.state === "filling" || before?.state === "unknown") return null;
+  if (inputs.issues.length || before?.state === "waiting" || before?.state === "filling" || before?.state === "unknown") return null;
   // 이미 큐에 등록한 값이면 새 일이 실패해도 그 상태로 돌아가 계속 따라간다(까닭만 덧붙인다)
   const kept = before?.kept ?? (before?.attempt ? before : undefined);
-  const put = (run: KtRun) => putKtRun(key, fingerprint, run.state === "failed" && !run.attempt && kept ? { ...kept, note: run.note }
+  return run => putKtRun(key, fingerprint, run.state === "failed" && !run.attempt && kept ? { ...kept, note: run.note }
     : { ...(kept && !run.attempt ? { kept, attempt: kept.attempt } : {}), ...run });
-  // KT 창은 하나다 — 한 번에 하나만 보낸다
-  if ([...runs.values()].some(map => [...map.values()].some(run => run.state === "filling"))) {
-    put({ state: "failed", note: "다른 KT 입력이 진행 중" });
-    return null;
-  }
-  put({ state: "filling" });
-  return put;
 }
 const noteOf = (error: unknown) => error instanceof Error ? error.message : "KT 입력 안 됨";
 /** KT 입력 — KT 창을 채운다. 생성은 누르지 않으므로 실패하면 다시 눌러도 된다. send 는 lib/ktApi 의 fillKt. */
@@ -447,35 +537,58 @@ export async function runKtFill(sceneId: string, cardId: string, inputs: KtInput
   const key = runKey(sceneId, cardId), fingerprint = ktFingerprint(inputs);
   const put = startKtRun(sceneId, cardId, inputs);
   if (!put) return;
-  try {
-    await send(inputs);
-    put({ state: "filled" });
-    const done = runs.get(key)?.get(fingerprint);
-    setTimeout(() => {
-      const map = runs.get(key);
-      if (map?.get(fingerprint) !== done) return; // 그사이 다시 눌렀다
-      // 앞서 큐에 등록한 값이면 그 상태로 돌아간다
-      runs.set(key, new Map([...map!].flatMap(([value, run]) => run !== done ? [[value, run] as const] : run.kept ? [[value, run.kept] as const] : [])));
-      listeners.forEach(listener => listener());
-    }, KT_FILLED_MS);
-  } catch (error) {
-    put({ state: "failed", note: noteOf(error) });
-  }
+  if (inLine) return put({ state: "failed", note: "다른 KT 입력이 진행 중" });
+  put({ state: "filling" });
+  return takeTurn(async () => {
+    try {
+      await send(inputs);
+      put({ state: "filled" });
+      const done = runs.get(key)?.get(fingerprint);
+      setTimeout(() => {
+        const map = runs.get(key);
+        if (map?.get(fingerprint) !== done) return; // 그사이 다시 눌렀다
+        // 앞서 큐에 등록한 값이면 그 상태로 돌아간다
+        runs.set(key, new Map([...map!].flatMap(([value, run]) => run !== done ? [[value, run] as const] : run.kept ? [[value, run.kept] as const] : [])));
+        runVersion += 1;
+        listeners.forEach(listener => listener());
+      }, KT_FILLED_MS);
+    } catch (error) {
+      put({ state: "failed", note: noteOf(error) });
+    }
+  });
 }
 
 const runOfAttempt = ({ state, id, note, gen_ids }: KtAttempt): KtRun => ({ ...(gen_ids && { genIds: gen_ids }), state: state === "accepted" ? "queued" : state, ...(id ? { attempt: id } : {}), note: note ?? (state === "failed" && id ? "KT에서 만들지 못함" : undefined) });
-/** KT 생성 요청 — 사람이 확인 창에서 누른 한 번. 이미 등록한 값이면 허브가 새로 누르지 않고 그 기록을 준다. send 는 lib/ktApi 의 submitKt. */
-export async function runKtSubmit(sceneId: string, cardId: string, inputs: KtInputs, send: (inputs: KtInputs, again?: string) => Promise<KtAttempt>): Promise<void> {
+/** 다른 창이 KT 창을 쓰는 동안 차례를 지키며 다시 묻는 간격과 상한(요청 하나의 가장 긴 시한과 같다) */
+export const KT_BUSY_MS = 5000;
+const KT_BUSY_LIMIT_MS = 660_000;
+/** 보내기 전에 안 된 까닭만 카드에 적는다(줄을 서지 않는다) */
+export const failKtRun = (sceneId: string, cardId: string, inputs: KtInputs, error: unknown) => startKtRun(sceneId, cardId, inputs)?.({ state: "failed", note: noteOf(error) });
+/** KT 생성 요청 — 사람이 확인 창에서 누른 한 번. 앞 요청이 접수될 때까지 줄을 선다. 이미 등록한 값이면 허브가 새로 누르지 않고 그 기록을 준다. send 는 lib/ktApi 의 submitKt. */
+export async function runKtSubmit(sceneId: string, cardId: string, inputs: KtInputs, send: (inputs: KtInputs, again?: string, until?: number) => Promise<KtAttempt>): Promise<void> {
   if (inputs.setIssue) return;
   const again = ktRunOf(sceneId, cardId, ktFingerprint(inputs))?.attempt;
   const put = startKtRun(sceneId, cardId, inputs);
   if (!put) return;
-  try {
-    const attempt = await send(inputs, again);
-    put({ ...runOfAttempt(attempt), existing: attempt.existing });
-  } catch (error) {
-    put({ state: "failed", note: noteOf(error) });
-  }
+  if (inLine) put({ state: "waiting" });
+  return takeTurn(async () => {
+    try {
+      const end = Date.now() + KT_BUSY_LIMIT_MS;
+      put({ state: "filling", submitting: true });
+      let attempt = await send(inputs, again);
+      // busy 만 다시 보낸다 — 누르지 않은 것이 확실한 답이다. 접수를 모르면(unknown) 다시 보내지 않는다
+      while (attempt.busy && !attempt.id) {
+        put({ state: "waiting" });
+        await new Promise(done => setTimeout(done, KT_BUSY_MS));
+        if (Date.now() > end) break; // PC 가 잠들었다 깨도 늦은 요청은 보내지 않는다
+        put({ state: "filling", submitting: true });
+        attempt = await send(inputs, again, end);
+      }
+      put({ ...runOfAttempt(attempt), existing: attempt.existing });
+    } catch (error) {
+      put({ state: "failed", note: noteOf(error) });
+    }
+  });
 }
 /** 등록된 요청을 그 번호로만 따라간다. 못 읽으면 그대로 둔다. ask 는 lib/ktApi 의 checkKt. */
 export async function followKtRun(sceneId: string, cardId: string, fingerprint: string, ask: (attempt: string) => Promise<KtAttempt | null>): Promise<void> {

@@ -266,13 +266,13 @@ it("Comfy 불러오기 창은 생성 형식+Files도 기존 파일 가져오기�
   await settle(); expect(parse).toHaveBeenCalledTimes(1); expect(parse.mock.calls[0][0]).toBe(content);
 });
 
-it("io-review2-1: 이름표·결과 배지는 위 줄, API는 한 장 선택 때 보드 직계 막대에만 있다", async () => {
+it("io-review2-1: 결과 배지는 위 줄, API는 한 장 선택 때 보드 직계 막대에만 있다", async () => {
   const initial = scene(); initial.cards[0].genIds = ["saved-result"];
   await board(initial);
   const card = host.querySelector<HTMLElement>('.scene-card[data-id="c"]')!;
   const top = card.querySelector<HTMLElement>(":scope > .scene-comfy-topline")!;
   expect(card.querySelector(".comfy-export-menu, [aria-label=\"Comfy 메뉴\"], .scene-comfy-file-actions, .scene-comfynode-apiout")).toBeNull();
-  expect(top.querySelector(".scene-card-hd-float")).not.toBeNull(); expect(top.querySelector(".scene-multi-badge-comfy")).not.toBeNull();
+  expect(top.querySelector(".scene-card-hd-float")).toBeNull(); expect(top.querySelector(".scene-multi-badge-comfy")).not.toBeNull();
   expect(host.querySelector(".scene-comfy-toolbar")).toBeNull();
   act(() => { card.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); window.dispatchEvent(new MouseEvent("mouseup", { button: 0 })); });
   const toolbar = host.querySelector<HTMLElement>(".scene-comfy-toolbar")!;
@@ -280,6 +280,6 @@ it("io-review2-1: 이름표·결과 배지는 위 줄, API는 한 장 선택 때
   const api = toolbar.querySelector<HTMLButtonElement>(".scene-comfynode-apiout")!;
   expect(api.textContent?.trim()).toBe("📂 API"); expect(api.closest(".scene-card")).toBeNull();
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
-  // 이름표는 다른 노드처럼 고를 때만 보이고 그때만 마우스를 받는다(Jay 12-01 — 전엔 늘 보임 'opacity: 1; pointer-events: auto')
-  expect(css).toContain("grid-template-columns: 1fr auto 1fr"); expect(css).toContain(".scene-card.sel .scene-comfy-topline .scene-card-hd.scene-card-hd-float { pointer-events: auto; }");
+  // 이름표를 빼도 결과 배지는 가운데 칸에 남는다.
+  expect(css).toContain("grid-template-columns: 1fr auto 1fr"); expect(css).not.toContain(".scene-card.sel .scene-comfy-topline .scene-card-hd.scene-card-hd-float { pointer-events: auto; }");
 });

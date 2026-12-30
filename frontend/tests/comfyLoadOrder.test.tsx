@@ -256,7 +256,7 @@ async function board(scene = comfyScene()) {
   await act(async () => { root.render(<SceneBoard scene={scene} onChange={(next) => { if (next.cards) saved.push(next.cards); }} />); });
   await settle();
   const names = () => saved.map((cards) => cards.find((card) => card.id === "comfy")?.comfyCfg?.name).filter(Boolean);
-  return { saved, names, zone: () => host.querySelector(".scene-comfynode-empty, .scene-comfynode-body")!, label: () => host.querySelector(".scene-comfy-name-tip")!.textContent, nodeCount: () => (saved.at(-1) ?? scene.cards).find(card => card.id === "comfy")?.comfyCfg?.nodeCount };
+  return { saved, names, zone: () => host.querySelector(".scene-comfynode-empty, .scene-comfynode-body")!, label: () => names().at(-1), nodeCount: () => (saved.at(-1) ?? scene.cards).find(card => card.id === "comfy")?.comfyCfg?.nodeCount };
 }
 
 it("C1 오래 열린 P의 재파싱·저장이 Prompt 역할 메타·선·수동값을 지우지 않는다", async () => {
@@ -393,11 +393,12 @@ it("캔버스의 Comfy 카드 — 순번은 파일을 읽기 전에 잡는다(�
 
 it("캔버스의 Comfy 카드 — 반영된 순번은 씬마다 따로다: 카드 id 가 같은 다른 씬에 넣은 것이 이 씬의 불러오기를 버리지 않는다", async () => {
   // 같은 씬 파일을 두 번 가져오면 두 씬의 카드 id 가 같다(가져올 때 카드 id 를 유지한다 — Codex 코드 리뷰)
+  const applied = new Map<string, string>();
   const show = async (id: string) => {
-    await act(async () => { root.render(<SceneBoard scene={{ ...comfyScene(), id, name: id }} onChange={() => {}} />); });
+    await act(async () => { root.render(<SceneBoard scene={{ ...comfyScene(), id, name: id }} onChange={next => { const name = next.cards?.[0]?.comfyCfg?.name; if (name) applied.set(id, name); }} />); });
     await settle();
   };
-  const label = () => host.querySelector(".scene-comfy-name-tip")?.textContent ?? "";
+  const label = () => applied.get("y") ?? "";
   await show("x");
   const slow = heldRead();
   await dropFile(host.querySelector(".scene-comfynode-empty")!, "forx", slow.read); // 씬 x 의 카드 — 아직 읽는 중
@@ -414,7 +415,7 @@ it("캔버스의 Comfy 카드 — 반영된 순번은 씬마다 따로다: 카�
   // 새 세대의 명시적 입력은 y의 같은 카드 id/순번에 막히지 않는다.
   await dropFile(host.querySelector(".scene-comfynode-empty")!, "forx");
   await finish(1, 5);
-  expect(label()).toBe("forx"); // 전엔 y 의 순번에 밀려 말없이 버려졌다
+  expect(applied.get("x")).toBe("forx"); // 전엔 y 의 순번에 밀려 말없이 버려졌다
 });
 
 it("캔버스의 Comfy 카드 — 워크플로 창에서 저장한 것을, 그 전에 카드에 놓아 아직 파싱 중이던 불러오기가 덮지 않는다", async () => {

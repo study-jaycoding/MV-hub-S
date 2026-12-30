@@ -4,8 +4,9 @@ import { ownEntry } from "../../lib/ownEntry";
 import { generationForCard } from "../../lib/sceneMedia";
 import { referenceThumb } from "../../lib/media";
 import { reconcileRefs } from "../../lib/sceneDerive";
-import { collectListInputs, collectRenderGenCardIds, listGenItems, resolvePortEdges } from "../../lib/sceneEdges";
-import { variantIds, type SceneCard, type SceneEdge, type SceneRef } from "../../lib/scenes";
+import { collectListInputs, collectRenderGenCardIds, comfyResultCards, linkedTextOf, listGenItems, resolvePortEdges } from "../../lib/sceneEdges";
+import { textNodeRefs, type TextNodeRef } from "../../lib/textNodeRefs";
+import { missingGenerationIds, variantIds, type SceneCard, type SceneEdge, type SceneRef } from "../../lib/scenes";
 
 type OnReference = (ref: SceneRef, card: SceneCard, slot: number) => void;
 
@@ -14,7 +15,7 @@ export function gatherCanvasReferences(
   cards: readonly SceneCard[],
   edges: SceneEdge[],
   generations: Readonly<Record<string, Generation>>,
-  listed?: Set<SceneRef>, // 받으면 List 로 온 참조를 담는다(reconcileRefs 가 List 차례 자리에 끼움)
+  listed?: Set<SceneRef>, // 받으면 List·Comfy 로 온 참조를 담는다(reconcileRefs 가 그 차례 자리에 끼움)
   onReference?: OnReference,
 ): SceneRef[] {
   const byId = new Map(cards.map(card => [card.id, card] as const));
@@ -30,7 +31,7 @@ function gatherResolvedReferences(
 ): SceneRef[] {
   const sources = incoming.map(edge => byId.get(edge.from))
     .filter((card): card is SceneCard => !!card &&
-      (card.kind === "reference" || card.kind === "generation" || card.kind === "kt" || card.kind === "list" || card.kind === "render"))
+      (card.kind === "reference" || card.kind === "generation" || card.kind === "kt" || card.kind === "comfy" || card.kind === "list" || card.kind === "render"))
     .sort((a, b) => a.y !== b.y ? a.y - b.y : a.x - b.x);
   const refs: SceneRef[] = [];
   const seen = new Set<string>();
@@ -48,7 +49,7 @@ function gatherResolvedReferences(
     seen.add(key);
     refs.push(...tagged(card, [{
       ...assetIdentity(asset),
-      file_path: asset.asset_content_id ? asset.file_path : asset.source_url || asset.file_path,
+      file_path: refFile(asset),
       type: asset.type,
       name: generation?.source_name || `${asset.type === "video" ? "vid" : "img"}-${id.slice(0, 8)}`,
       thumb: referenceThumb(asset),
@@ -58,7 +59,11 @@ function gatherResolvedReferences(
   for (const source of sources) {
     if (source.kind === "reference" && source.refs) refs.push(...tagged(source, source.refs));
     else if (source.kind === "generation" || source.kind === "kt") addGeneration(source);
-    else if (source.kind === "list") {
+    else if (source.kind === "comfy") {
+      const start = refs.length;
+      comfyResultCards(source).forEach(addGeneration);
+      refs.slice(start).forEach(ref => listed?.add(ref)); // 자료가 늦게 와도 제자리에 끼운다
+    } else if (source.kind === "list") {
       const inputs = collectListInputs(source.id, byId, resolved);
       for (const item of listGenItems(inputs, byId, generations)) {
         const start = refs.length;
@@ -76,12 +81,67 @@ function gatherResolvedReferences(
   return refs;
 }
 
+const byPlace = (a?: SceneCard, b?: SceneCard) => (a?.y ?? 0) - (b?.y ?? 0) || (a?.x ?? 0) - (b?.x ?? 0);
+const refFile = (asset: Generation["assets"][number]) => asset.asset_content_id ? asset.file_path : asset.source_url || asset.file_path;
+
+// Text·글 List 가 넘기는 글의 레퍼런스를 Text 마다 번호 순서로 모은다. 글이 넘어가는 규칙은 linkedTextOf 와 같다 — 빈 Text 는 없고, 자기 글이 있으면 위쪽 Text 는 쓰지 않는다.
+function textRefsOf(
+  id: string, byId: Map<string, SceneCard>, resolved: SceneEdge[], generations: Readonly<Record<string, Generation>>, seen = new Set<string>(),
+): TextNodeRef[][] {
+  const card = byId.get(id);
+  if (!card || seen.has(id) || (card.kind !== "text" && card.kind !== "list")) return [];
+  seen.add(id);
+  const next = (source: string) => textRefsOf(source, byId, resolved, generations, seen);
+  if (card.kind === "list") {
+    const inputs = collectListInputs(id, byId, resolved);
+    return inputs.kind === "text" ? inputs.sourceIds.flatMap(next) : [];
+  }
+  const own = !!card.text?.trim();
+  if (!own && !linkedTextOf(id, byId, resolved).trim()) return [];
+  const upstream = own ? [] : resolved.filter(edge => edge.to === id).map(edge => edge.from)
+    .sort((a, b) => byPlace(byId.get(a), byId.get(b))).flatMap(next);
+  const missing = (generations as { [missingGenerationIds]?: ReadonlySet<string> })[missingGenerationIds];
+  return [...upstream, textNodeRefs(id, byId, resolved, generations, missing)];
+}
+
+// Text 의 @image1 이 New 에서도 같은 그림이게 Text 번호 순서로 놓는다. Text 에 없는 참조는 지금 순서대로 뒤에 둔다.
+// 돌려준 함수를 여러 New 에 쓰면 같은 Text 는 한 번만 센다.
+function textOrder(byId: Map<string, SceneCard>, resolved: SceneEdge[], generations: Readonly<Record<string, Generation>>) {
+  const counted = new Map<string, TextNodeRef[][]>();
+  return (refs: SceneRef[], incoming: readonly SceneEdge[]): SceneRef[] => {
+    if (refs.length < 2) return refs;
+    const sources = incoming.map(edge => byId.get(edge.from)).filter(card => card?.kind === "text" || card?.kind === "list").sort(byPlace);
+    const placed = new Set<number>();
+    const texts = sources.flatMap(source => {
+      const id = source!.id;
+      if (!counted.has(id)) counted.set(id, textRefsOf(id, byId, resolved, generations));
+      return counted.get(id)!;
+    });
+    for (const numbered of texts) {
+      const used = new Set<number>();
+      for (const { ref, genId, gen } of numbered) {
+        const asset = gen?.assets?.[0];
+        const file = ref ? ref.file_path : asset && refFile(asset), owner = (ref ? ref.source_gen_id : genId) || "";
+        const index = file ? refs.findIndex((item, i) => !used.has(i) && item.file_path === file && (item.source_gen_id || "") === owner) : -1;
+        // 하나라도 못 찾으면(자료가 아직 안 옴·같은 생성물 두 장·New 에 안 이은 그림) 번호를 다 맞출 수 없다 — 맞던 번호를 깨지 않게 그대로 둔다
+        if (index < 0) return refs;
+        used.add(index);
+      }
+      used.forEach(index => placed.add(index));
+    }
+    return [...[...placed].map(index => refs[index]), ...refs.filter((_, index) => !placed.has(index))];
+  };
+}
+
 // 카드의 참조를 연결 상태로 맞춘다 — List 로 새로 온 참조는 List 차례 자리에(reconcileRefs 의 listed)
 export function reconcileCanvasReferences(
   existing: SceneRef[], cardId: string, cards: readonly SceneCard[], edges: SceneEdge[], generations: Readonly<Record<string, Generation>>,
 ): SceneRef[] {
   const listed = new Set<SceneRef>();
-  return reconcileRefs(existing, gatherCanvasReferences(cardId, cards, edges, generations, listed), listed);
+  const refs = reconcileRefs(existing, gatherCanvasReferences(cardId, cards, edges, generations, listed), listed);
+  const byId = new Map(cards.map(card => [card.id, card] as const));
+  const resolved = resolvePortEdges(byId, edges);
+  return textOrder(byId, resolved, generations)(refs, resolved.filter(edge => edge.to === cardId));
 }
 
 export function withCanvasReferences(
@@ -112,12 +172,13 @@ export function withCanvasReferences(
     for (const id of lists) for (const parent of parents.get(id) ?? []) lists.add(parent);
     reorder = { lists, items: new Set([...inputs.generationCardIds, ...inputs.referenceCardIds]), refs: new Set() };
   }
+  const inTextOrder = textOrder(byId, resolved, generations);
   return cards.map(card => {
     if (card.kind !== "generation") return card;
     const listed = new Set<SceneRef>();
     reorder?.refs.clear();
     const target = gatherResolvedReferences(byId, resolved, generations, incoming.get(card.id) ?? [], listed, reorder);
-    const refs = reconcileRefs(card.refs || [], target, listed);
+    let refs = reconcileRefs(card.refs || [], target, listed);
     // reconcileRefs는 연결 참조만 target 객체로 돌려준다. 같은 파일의 수동 참조도 제자리를 지킨다.
     if (reorder?.refs.size) {
       const placed = new Set(refs);
@@ -125,6 +186,7 @@ export function withCanvasReferences(
       let index = 0;
       for (let i = 0; i < refs.length; i++) if (reorder.refs.has(refs[i])) refs[i] = sorted[index++];
     }
+    refs = inTextOrder(refs, incoming.get(card.id) ?? []);
     // 값이 같은 참조 정리로 마지막 이동 미리보기를 무효화하지 않는다.
     if (card.refs?.length === refs.length && refs.every((ref, i) => {
       const before = card.refs![i];

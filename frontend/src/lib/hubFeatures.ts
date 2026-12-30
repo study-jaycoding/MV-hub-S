@@ -38,8 +38,11 @@ export const EXTERNAL_SCREEN_FEATURE = "external_screen";
 // KT 샷·모델 목록과 모델마다의 추가 옵션까지 아는 이 PC 의 허브(/api/app-windows/kt-*)
 export const KT_OPTIONS_FEATURE = "kt_options_v1";
 export const KT_LIBRARY_FEATURE = "kt_library_v1";
+// 첫 프레임 역할에 이미지 두 장이면 [시작, 끝]으로 받는 허브
+export const KT_FRAMES_FEATURE = "kt_frames_v1";
 export const KT_MEDIA_FEATURE = "kt_media_v1";
 export const KT_SET_FEATURE = "kt_set_v1";
+export const KT_REFERENCES_FEATURE = "kt_references_v1";
 export const KT_RESULT_FEATURE = "kt_result_v1";
 // KT 생성 큐 등록(/api/app-windows/kt-submit) — 기본 켜짐, 허브 환경값 CONTENT_HUB_KT_SUBMIT=0 이면 끔
 export const KT_SUBMIT_FEATURE = "kt_submit_v1";

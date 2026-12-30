@@ -5,8 +5,9 @@ import { prepareKtResult, isKtResult } from "./ktResult";
 import { getAccountNamespace, subscribeAccountContext } from "./accountScope";
 import { fetchBlob } from "./download";
 import { authFormHeaders, HttpError, throwHttpError, withRequestTimeout } from "./http";
-import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_RESULT_FEATURE, KT_SET_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
-import { KT_MEDIA_UNAVAILABLE, KT_SET_UNAVAILABLE, ktChosen, ktLibraryCount, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
+import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_FRAMES_FEATURE, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_REFERENCES_FEATURE, KT_RESULT_FEATURE, KT_SET_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
+import { activeKtRuns } from "./sceneKt";
+import { KT_FRAMES_UNAVAILABLE, KT_MEDIA_UNAVAILABLE, KT_SET_UNAVAILABLE, ktChosen, ktLibraryCount, ktLibraryVideo, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
 import { seedPending, observeStatus } from "./sceneRecentDoneStore";
 import { mediaFileName, refMediaSrc } from "./sceneMedia";
 
@@ -18,27 +19,64 @@ const UNREAD = "이미지를 읽지 못함";
 
 // ── KT 의 샷·모델 목록(메모리만) — 계정이 바뀌면 앞 계정이 읽은 것은 쓰지 않는다 ──
 const CATALOG_URL = "/api/app-windows/kt-catalog";
-const CATALOG_FRESH_MS = 30_000; // KT 에서 방금 만든 샷이 카드를 다시 고르면 보이게
+const CATALOG_FRESH_MS = 30_000;
 let catalog: { account: string; at: number; value: KtCatalog | null } | undefined;
-let loading: string | undefined;
+let loading = false, refreshPending = false;
+let watchers = 0;
+let catalogTimer: ReturnType<typeof setInterval>;
+let lastReturn = -Infinity;
 const listeners = new Set<() => void>();
 export const subscribeKtCatalog = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export const ktCatalogNow = (): KtCatalog | null | undefined => hubHasFeature(KT_OPTIONS_FEATURE) && catalog?.account === getAccountNamespace() ? catalog.value : undefined;
 
-/** 카드 설정을 열 때 부른다. 목록을 모르는 옛 허브면 아무것도 하지 않는다. */
-export async function loadKtCatalog(): Promise<void> {
+async function loadKtCatalog() {
+  if (loading || document.hidden || !hubHasFeature(KT_OPTIONS_FEATURE)) return;
+  const start = context;
   const account = getAccountNamespace();
-  if (!hubHasFeature(KT_OPTIONS_FEATURE) || loading === account || (catalog?.value && catalog.account === account && Date.now() - catalog.at < CATALOG_FRESH_MS)) return;
-  loading = account;
+  loading = true;
   const value = await withRequestTimeout(async signal => {
     const res = await fetch(CATALOG_URL, { signal, headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account } });
     if (!res.ok) await throwHttpError(res, CATALOG_URL);
     return await res.json() as KtCatalog;
   }, 20_000, LOST).catch(() => null);
-  if (loading === account) loading = undefined;
-  if (account !== getAccountNamespace()) return;
+  if (start !== context) return;
+  loading = false;
+  if (refreshPending) {
+    refreshPending = false;
+    void loadKtCatalog();
+  }
+  if (account !== getAccountNamespace() || (!value && catalog)) return;
+  if (catalog && JSON.stringify(catalog.value) === JSON.stringify(value)) {
+    catalog.at = Date.now();
+    return;
+  }
   catalog = { account, at: Date.now(), value };
   listeners.forEach(listener => listener());
+}
+
+function onCatalogReturn() {
+  // 복귀 때 보임과 포커스가 연달아 와도 한 번만 읽는다.
+  if (document.hidden || Date.now() - lastReturn < 200) return;
+  lastReturn = Date.now();
+  if (loading) refreshPending = true;
+  else void loadKtCatalog();
+}
+
+export function watchKtCatalog() {
+  if (++watchers === 1) {
+    window.addEventListener("focus", onCatalogReturn);
+    document.addEventListener("visibilitychange", onCatalogReturn);
+    catalogTimer = setInterval(loadKtCatalog, CATALOG_FRESH_MS);
+  }
+  if (!catalog?.value || Date.now() - catalog.at >= CATALOG_FRESH_MS) void loadKtCatalog();
+  return () => {
+    if (--watchers) return;
+    clearInterval(catalogTimer);
+    window.removeEventListener("focus", onCatalogReturn);
+    document.removeEventListener("visibilitychange", onCatalogReturn);
+    refreshPending = false;
+    lastReturn = -Infinity;
+  };
 }
 
 export async function readKtMedia(ref: KtInputs["media"][number]): Promise<Blob> {
@@ -69,14 +107,18 @@ async function ktForm(inputs: KtInputs, shown?: Blob[]) {
   if (!hubHasFeature(KT_OPTIONS_FEATURE)) throw new Error("MV Hub를 새로 고치거나 업데이트해야 함");
   const batch = media.length > 1 || media[0]?.type === "video";
   if (batch && !hubHasFeature(KT_MEDIA_FEATURE)) throw new Error(KT_MEDIA_UNAVAILABLE);
-  const library = ktLibraryCount(inputs);
-  if (library && !hubHasFeature(KT_LIBRARY_FEATURE)) throw new Error("Seedance는 이미지 한 장만");
+  const images = ktLibraryCount(inputs);
+  if (images && !hubHasFeature(KT_LIBRARY_FEATURE)) throw new Error("Seedance는 이미지 한 장만");
+  const ends = kind === "video" && imageRole === "first_frame" && media.length > 1;
+  if (ends && !hubHasFeature(KT_FRAMES_FEATURE)) throw new Error(KT_FRAMES_UNAVAILABLE);
   if (shown && (shown.length !== media.length || media.some((_, i) => !shown[i]))) throw new Error("확인한 파일이 바뀜");
   const account = getAccountNamespace();
   const form = new FormData();
   const common = { url: target?.id, model: model.id, ratio, resolution, prompt, extras: Object.fromEntries(ktChosen(inputs)),
     ...(batch && { media: media.map(ref => ref.type) }) };
   form.append("spec", JSON.stringify(kind === "image" ? { kind, ...common, format, background } : { ...common, duration, image_role: imageRole }));
+  const references = [];
+  let image = 0, video = 0;
   for (const [i, ref] of media.entries()) {
     if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
     let blob = shown?.[i], path = ref.file_path;
@@ -87,15 +129,19 @@ async function ktForm(inputs: KtInputs, shown?: Blob[]) {
       blob = original;
     }
     blob ??= await readKtMedia(ref);
-    if (library && ref.type === "image" && blob.size > 30 * 1024 * 1024) throw new Error("이미지 " + (i + 1) + " · KT 보관함 이미지는 장당 최대 30MiB");
+    if (images && ref.type === "image" && blob.size > 30 * 1024 * 1024) throw new Error("이미지 " + (i + 1) + " · KT 보관함 이미지는 장당 최대 30MiB");
     const type = ref.type === "video" ? "video" : "image";
+    const role = kind === "video" && imageRole === "first_frame" ? (i ? "@End" : "@Start")
+      : type === "video" ? `@Video${++video}` : `@Image${++image}`;
+    references.push({ type, role, file_path: path, name: ref.name, thumbnail: path === ref.file_path ? ref.thumb : null });
     const ext = blob.type === "video/quicktime" ? "mov" : /^(image\/(png|jpeg|webp|gif|bmp|tiff)|video\/mp4)$/.test(blob.type) ? blob.type.split("/")[1] : "";
     const name = ext ? type + i + "." + ext : mediaFileName(path, type, i);
     form.append(batch ? "media" : "image", blob, batch ? name : "image");
   }
   if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
-  if (library && !hubHasFeature(KT_LIBRARY_FEATURE)) throw new Error("Seedance는 이미지 한 장만");
-  return { account, form, timeout: library ? 660_000 : batch ? 360_000 : 90_000 };
+  if (images && !hubHasFeature(KT_LIBRARY_FEATURE)) throw new Error("Seedance는 이미지 한 장만");
+  if (ends && !hubHasFeature(KT_FRAMES_FEATURE)) throw new Error(KT_FRAMES_UNAVAILABLE);
+  return { account, form, references, timeout: images || ktLibraryVideo(inputs) ? 660_000 : batch ? 360_000 : 90_000 };
 }
 
 /** 실패하면 사람에게 보일 한 줄을 담은 Error 를 던진다 */
@@ -112,17 +158,26 @@ export async function fillKt(inputs: KtInputs): Promise<void> {
 }
 
 /** 큐에 한 번 등록한다. Error = 누르지 않았다. picture = 확인 창에서 본 파일 그대로, again = 사람이 한 번 더 승인한 앞 요청 번호 */
-export async function submitKt(inputs: KtInputs, picture: Blob[] | undefined, again?: string, context?: KtLink): Promise<KtAttempt> {
+export async function submitKt(inputs: KtInputs, picture: Blob[] | undefined, again?: string, context?: KtLink, until = Infinity): Promise<KtAttempt> {
   if (!hubHasFeature(KT_SUBMIT_FEATURE)) throw new Error("이 허브에서는 KT 생성 요청이 꺼져 있음");
   if (inputs.setIssue) throw new Error(inputs.setIssue);
   if (inputs.media.length && !picture) throw new Error("확인한 파일이 바뀜");
-  const { account, form, timeout } = await ktForm(inputs, picture);
+  const { account, form, timeout, references } = await ktForm(inputs, picture);
+  if (Date.now() > until) throw new Error("다른 KT 입력이 진행 중"); // 파일을 준비하는 사이 다시 물을 시한이 지났다
   if (again) form.append("again", again);
   const link = context && hubHasFeature(KT_RESULT_FEATURE) ? context : undefined;
   const assignment = inputs.assignment;
   if ((inputs.setLinked || assignment) && (!link || !hubHasFeature(KT_SET_FEATURE))) throw new Error(KT_SET_UNAVAILABLE);
-  if (link) form.append("context", JSON.stringify({ ...link, shot_name: inputs.target?.names[2] ?? "",
-    ...(assignment && { destination: { project_id: assignment.projectId, folder_path: assignment.folderPath, tags: assignment.tags } }) }));
+  if (link) {
+    const metadata = {
+      ...link, shot_name: inputs.target?.names[2] ?? "",
+      ...(assignment && { destination: { project_id: assignment.projectId, folder_path: assignment.folderPath, tags: assignment.tags } }),
+    };
+    const full = JSON.stringify({ ...metadata, references });
+    // 옛 허브는 context가 2만 자를 넘으면 접수 자체를 거절한다.
+    const limit = hubHasFeature(KT_REFERENCES_FEATURE) ? 200_000 : 20_000;
+    form.append("context", full.length <= limit ? full : JSON.stringify(metadata));
+  }
   try {
     return await withRequestTimeout(async signal => {
       const res = await fetch(SUBMIT_URL, { method: "POST", body: form, signal, headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account } });
@@ -177,6 +232,25 @@ export function attachKtResults(scene: string, card: string, attempts: KtAttempt
   }
 }
 
+let attemptVersion = 0;
+let completedVersion = 0;
+export const ktCompletedVersion = () => completedVersion;
+export const ktAttemptVersion = () => attemptVersion;
+export function ktPendingCards() {
+  const cards = new Map<string, string>();
+  for (const { key, run } of activeKtRuns()) {
+    cards.set(key, run.state === "waiting" ? "차례 기다리는 중" : run.state === "filling" ? "접수 중" : "생성 중");
+  }
+  // 카드가 닫힌 뒤에는 단건 조회가 실행 기록보다 먼저 끝난다.
+  for (const items of results.values()) {
+    for (const item of items) {
+      if (!item.id) continue;
+      if (item.state === "accepted" && !item.unasked) cards.set(item.id, "생성 중");
+      else cards.delete(item.id);
+    }
+  }
+  return Array.from(cards, ([id, label]) => ({ id, label }));
+}
 const resultListeners = new Set<() => void>();
 export function subscribeKtAttempts(fn: () => void) {
   resultListeners.add(fn);
@@ -190,18 +264,30 @@ function rememberKtAttempt(link: AttemptLink, attempt: KtAttempt) {
   const key = JSON.stringify([link.scene_id, link.card_id]);
   const before = results.get(key) ?? [];
   // 늦게 온 접수 응답은 이미 받은 완료를 되돌리지 않는다 — 새 접수였다는 판정만 다시 적는다
-  const done = attempt.state === "accepted" && before.find(item => item.id === attempt.id && item.state === "done");
-  results.set(key, [...before.filter(item => item.id !== attempt.id), { ...(done || attempt), restored: !attempt.id || !fresh.has(attempt.id) }]);
+  const prior = before.find(item => item.id === attempt.id);
+  if (attempt.state === "done" && prior?.state !== "done" && (prior || (attempt.id && fresh.has(attempt.id)))) {
+    completedVersion += 1;
+  }
+  const newer = attempt.state === "accepted" && prior &&
+    (prior.state !== "accepted" || (attempt.unasked && !prior.unasked)) ? prior : attempt;
+  results.set(key, [...before.filter(item => item.id !== attempt.id), { ...newer, restored: !attempt.id || !fresh.has(attempt.id) }]);
+  attemptVersion += 1;
   resultListeners.forEach(fn => fn());
 }
 let context = 0;
 let assigning = false;
 subscribeAccountContext(() => {
   context++;
+  catalog = undefined;
+  loading = refreshPending = false;
+  lastReturn = -Infinity;
+  listeners.forEach(listener => listener());
+  if (watchers) void loadKtCatalog();
   assigning = false;
   results.clear();
   checks.clear();
   fresh.clear();
+  attemptVersion += 1;
   resultListeners.forEach(fn => fn());
 });
 // 복원 목록을 먼저 전부 알리고 담기는 기존 단건 조회(서버의 계정·DB 재검사)로 한 건씩 잇는다.
@@ -282,7 +368,10 @@ export async function refreshKtAttempt(scene_id: string, card_id: string, id: st
   }
   const attempt = await pending;
   if (start !== context || account !== getAccountNamespace()) return null;
-  if (attempt?.state === "accepted") sawRunning(attempt);
-  else if (attempt) rememberKtAttempt({ scene_id, card_id }, attempt);
+  if (attempt?.state === "accepted") {
+    sawRunning(attempt);
+    if (ktAttempts(scene_id, card_id)?.some(item => item.id === id && item.unasked && !attempt.unasked))
+      rememberKtAttempt({ scene_id, card_id }, attempt);
+  } else if (attempt) rememberKtAttempt({ scene_id, card_id }, attempt);
   return attempt;
 }

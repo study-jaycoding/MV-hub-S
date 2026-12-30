@@ -1,3 +1,4 @@
+import { resultOrigin } from "../../lib/resultOrigin";
 import { downloadGeneration, downloadName } from "../../lib/download";
 import { APP_EVENTS, dispatchAppEvent } from "../../lib/appEvents";
 import type { Asset, Generation, InfoTarget } from "../../types";
@@ -85,7 +86,7 @@ export function GenerationThumbOverlay({
         >
           @
         </button>}
-        {!readOnly && gen.generator !== "kt" && !gen.model?.startsWith("kt:") && (tab === "team" ? (
+        {!readOnly && resultOrigin(gen) !== "kt" && (tab === "team" ? (
           gen.creator_uid !== myCreatorUid ? (
             // 남의 공유 결과물을 내 워크스페이스에서 재생성 — 하는 일이 재생성이라 같은 ↻(Jay 2026-10-16 A안 · 글 '내 워크스페이스 / 재생성').
             //  예전 ⬇ '가져오기'는 옆의 다운로드 ⤓ 와 헷갈렸다.

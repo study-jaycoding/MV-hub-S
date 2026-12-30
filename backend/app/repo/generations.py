@@ -16,7 +16,7 @@ from ..db import get_connection
 from ..generation_result import ACTIVE_STATUSES, stored_error
 from ..workspace_context import workspace_columns
 from ..services.seedance_draft import DRAFT_MODELS, DraftFinishConflict, DraftSourceUnavailable, finish_params, fresh_params
-from . import identity, tags
+from . import asset_registry, identity, tags
 from .generation_references import _link_reference, _reference_copy_positions, _upsert_reference
 from .generation_delete import delete_generation_rows as _delete_generation
 from .generation_sync import NO_REVIVE_ERROR
@@ -1450,6 +1450,16 @@ def registered_kt_results(conn, uid, owner):
         (uid, not config.AUTH_ENABLED, owner))}
 
 
+def link_kt_references(conn, gid, references):
+    for position, ref in enumerate(references):
+        rid = _upsert_reference(
+            conn, ref_id=None, type_=ref["type"], file_path=ref["file_path"],
+            thumbnail_path=ref.get("thumbnail"), source=ref.get("name") or "uploaded",
+            source_url=ref.get("source_url"), content_sha=ref["content_sha"], content_bytes=ref["content_bytes"])
+        asset_registry.attach_reference_registry(conn, rid)
+        _link_reference(conn, gid, rid, ref["role"], position)
+
+
 def register_kt_results(context, uid, attempt, keys, prefix, owner):
     """등록표는 휴지통을 비운 뒤에도 남겨 같은 버전을 되살리지 않는다."""
     from .. import config
@@ -1484,6 +1494,14 @@ def register_kt_results(context, uid, attempt, keys, prefix, owner):
             conn.execute("INSERT INTO asset(id,generation_id,type,file_path) VALUES(?,?,?,?)",
                          (new_id(), gid, context["kind"], prefix + key))
             link = {"id": gid, "attempt": attempt, "owner": owner}
+            if "references" in context:
+                conn.execute("SAVEPOINT kt_refs")
+                try:
+                    link_kt_references(conn, gid, context["references"])
+                    link["missing_roles"] = []
+                except (sqlite3.Error, KeyError, TypeError, ValueError, OverflowError):
+                    conn.execute("ROLLBACK TO kt_refs")
+                conn.execute("RELEASE kt_refs")
             destination = context.get("destination")
             if destination:
                 tags._set_tags(conn, gid, destination["tags"])

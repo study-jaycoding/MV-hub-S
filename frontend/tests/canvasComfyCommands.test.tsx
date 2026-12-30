@@ -491,7 +491,9 @@ const layoutErrors = vi.fn();
 const initial: SceneCard[] = [{ id: "other", kind: "generation", x: 0, y: 0, prompt: "before" },
   { id: "comfy", kind: "comfy", x: 0, y: 1, genId: "old", genIds: ["old"], comfyCfg: { content: "workflow", paramValues: { seed: 1 }, outputs: [] } }];
 const initialEdges: SceneEdge[] = [{ id: "comfy-other", from: "comfy", to: "other" }];
-function Harness({ sceneId, chain = false, start, projectId, workspace, getSceneWorkspace }: { sceneId: string; chain?: boolean; start?: { cards: SceneCard[]; edges: SceneEdge[] }; projectId?: string; workspace?: WorkspaceContext; getSceneWorkspace?: () => WorkspaceContext }) {
+const generateCard = vi.fn(), renderCards = vi.fn(async () => {});
+let workflowLoading = false;
+function Harness({ sceneId, chain = false, start, genData = {}, scene, projectId, workspace, getSceneWorkspace }: { sceneId: string; chain?: boolean; start?: { cards: SceneCard[]; edges: SceneEdge[] }; genData?: Record<string, Generation>; scene?: Partial<Scene>; projectId?: string; workspace?: WorkspaceContext; getSceneWorkspace?: () => WorkspaceContext }) {
   const fixture = useRef(start ?? { cards: chain ? [...initial, { id: "second", kind: "comfy", x: 100, y: 0, comfyCfg: { content: "second" } } as SceneCard] : initial,
     edges: chain ? [{ id: "comfy-second", from: "comfy", to: "second" }, { id: "second-other", from: "second", to: "other" }] : initialEdges });
   const [cards, setCards] = useState(fixture.current.cards);
@@ -509,7 +511,9 @@ function Harness({ sceneId, chain = false, start, projectId, workspace, getScene
   liveCardsRef = cardsRef;
   const commitDocument = session.commit;
   const currentSession = session;
-  execution = useSceneComfyExecution({ sceneIdRef, cardsRef, edgesRef, genDataRef: useRef({}), refParents: {}, projectId, workspace, getSceneWorkspace,
+  execution = useSceneComfyExecution({ sceneIdRef, cardsRef, edgesRef, genDataRef: useRef(genData), refParents: {}, onGenerateCard: generateCard,
+    onRenderCards: renderCards, isWorkflowLoading: () => workflowLoading,
+    ...(scene ? { canvasDocument: { snapshot: () => scene } as never } : {}), projectId, workspace, getSceneWorkspace,
     flushPending: () => { currentSession.flush(); }, commitDocument, isDocumentCurrent: () => currentSession.snapshot() !== undefined,
     saveComfyToLibrary: async () => ({ saved: 0, failed: 0 }),
     onRenderCardRuns: renderRuns });
@@ -661,7 +665,78 @@ it("set_destination_is_frozen_and_fingerprinted chain keeps the starting project
   } finally { setHubFeatures([]); }
 });
 
+it("저장된 Comfy 결과가 있으면 다시 실행하지 않고 바로 생성한다", async () => {
+  const old = { id: "old", assets: [{ type: "image", file_path: "/old.png" }] } as unknown as Generation;
+  act(() => root.render(<Harness sceneId="comfy-session-a" genData={{ old }} />));
+  await act(async () => { await execution.orchestrateGenerate("other"); });
+  expect(apiRun).not.toHaveBeenCalled();
+  expect(renderRuns).not.toHaveBeenCalled();
+  expect(generateCard).toHaveBeenCalledTimes(1);
+});
+
+it("Comfy 결과 자료가 오는 중이면 실행도 생성도 하지 않고 알린다", async () => {
+  const notice = vi.spyOn(flash, "flashMsg");
+  show();
+  await act(async () => { await execution.orchestrateGenerate("other"); });
+  expect(apiRun).not.toHaveBeenCalled();
+  expect(generateCard).not.toHaveBeenCalled();
+  expect(notice).toHaveBeenCalledWith(expect.stringContaining("불러오는 중"));
+});
+
+it.each(["other", "me"])("정산 안 된 지난 실행 기록은 이 PC 의 것일 때만 저장된 결과로 생성하는 것을 막는다(기록=%s)", async device => {
+  vi.spyOn(comfyApi, "canvasOrigin").mockResolvedValue({ hub_id: "hub", device_id: "me" } as never);
+  const old = { id: "old", assets: [{ type: "image", file_path: "/old.png" }] } as unknown as Generation;
+  const scene = { comfyRuns: [{ cardId: "comfy", attemptId: "x", runGroupId: "g", localState: "submitted", originHubId: "hub", originDeviceId: device }],
+    comfyCardRuns: { comfy: { groupId: "later", settledState: "done" } } } as unknown as Partial<Scene>;
+  act(() => root.render(<Harness sceneId="comfy-session-a" genData={{ old }} scene={scene} />));
+  await act(async () => { await Promise.all([execution.orchestrateGenerate("other"), execution.orchestrateGenerate("other")]); });
+  expect(apiRun).not.toHaveBeenCalled();
+  expect(generateCard).not.toHaveBeenCalled(); // 기다리는 동안 다른 카드를 고를 수 있어 하단 입력창으로 보내지 않는다
+  expect(renderCards.mock.calls).toEqual(device === "other" ? [[["other"], expect.anything(), null]] : []); // 확인하는 동안 다시 눌러도 한 번
+});
+
+it("실행 기록을 확인하는 동안 워크플로를 읽기 시작하면 생성하지 않는다", async () => {
+  let answer!: (origin: never) => void;
+  vi.spyOn(comfyApi, "canvasOrigin").mockImplementation(() => new Promise(resolve => { answer = resolve as never; }));
+  const old = { id: "old", assets: [{ type: "image", file_path: "/old.png" }] } as unknown as Generation;
+  const scene = { comfyRuns: [{ cardId: "comfy", attemptId: "x", runGroupId: "g", localState: "submitted", originHubId: "hub", originDeviceId: "other" }],
+    comfyCardRuns: { comfy: { groupId: "later", settledState: "done" } } } as unknown as Partial<Scene>;
+  act(() => root.render(<Harness sceneId="comfy-session-a" genData={{ old }} scene={scene} />));
+  let pending!: Promise<void>;
+  await act(async () => { pending = execution.orchestrateGenerate("other"); });
+  workflowLoading = true;
+  try { await act(async () => { answer({ hub_id: "hub", device_id: "me" } as never); await pending; }); }
+  finally { workflowLoading = false; }
+  expect(renderCards).not.toHaveBeenCalled();
+  expect(generateCard).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("연결된 Comfy 가 실행 중이면 생성도 다시 실행도 하지 않는다(저장된 결과=%s)", async hasResult => {
+  const old = { id: "old", assets: [{ type: "image", file_path: "/old.png" }] } as unknown as Generation;
+  const start = { cards: [initial[0], hasResult ? initial[1] : { ...initial[1], genId: null, genIds: [] }], edges: initialEdges };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={start} genData={{ old }} />));
+  let release!: (result: Awaited<ReturnType<typeof comfyApi.run>>) => void;
+  apiRun.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+  let pending!: Promise<unknown>;
+  await act(async () => { pending = Promise.resolve(execution.runComfy("comfy")); });
+  await act(async () => { await execution.orchestrateGenerate("other"); });
+  expect(apiRun).toHaveBeenCalledTimes(1);
+  expect(generateCard).not.toHaveBeenCalled();
+  expect(renderRuns).not.toHaveBeenCalled();
+  await act(async () => { release({ outputs: [], prompt_id: "run" }); await pending; });
+});
+
+it("genId 만 있는 옛 Comfy 도 자동 저장 뒤 지난 결과를 잃지 않는다", () => {
+  const start = { cards: [initial[0], { ...initial[1], genIds: undefined }], edges: initialEdges };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={start} />));
+  act(() => { session.commit({ type: "saveComfyOutputs", cardId: "comfy", expectedContent: "workflow",
+    executedOutputs: [{ kind: "image", url: "/n" }], savedResults: [{ url: "/n", generation_id: "new" }] } as never); });
+  expect(readCards()[1]).toMatchObject({ genId: "new", genIds: ["old", "new"] });
+});
+
 it.each([false, true])("Comfy 뒤 후속 생성은 시작 세션 commit 수락 때만 진행한다(전환=%s)", async change => {
+  const start = { cards: [initial[0], { ...initial[1], genId: null, genIds: [] }], edges: initialEdges }; // 아직 결과 없는 Comfy
+  const show = (sceneId = "comfy-session-a") => act(() => root.render(<Harness sceneId={sceneId} start={start} />));
   show();
   let release!: (result: Awaited<ReturnType<typeof comfyApi.run>>) => void;
   const run = apiRun.mockImplementation(() => new Promise(resolve => { release = resolve; }));

@@ -31,6 +31,8 @@ class PictureError(Exception):
 class Picture:
     frames: int
     fps: float
+    width: int = 0
+    height: int = 0
 
     @property
     def seconds(self) -> float:
@@ -127,7 +129,16 @@ def picture_from_moov(moov: bytes) -> Picture:
         ctts = [(b, s) for name, b, s in _children(moov, *stbl) if name == "ctts"]
         first_shown = _first_composition(moov, ctts[0], delta, frames) if ctts else 0
         _check_edit_list(moov, _one(moov, *edts[0], "elst"), frames, delta, timescale, first_shown)
-    return Picture(frames=frames, fps=timescale / delta)
+    # 길이만 필요한 쪽은 트랙 크기가 없어도 쓸 수 있다.
+    width = height = 0
+    headers = [(b, s) for name, b, s in _children(moov, start, stop) if name == "tkhd"]
+    if len(headers) == 1:
+        body, end = headers[0]
+        if end > body and (moov[body], end - body) in ((0, 84), (1, 96)):
+            w, h = struct.unpack_from(">II", moov, end - 8)
+            if not (w | h) & 0xffff:
+                width, height = w >> 16, h >> 16
+    return Picture(frames, timescale / delta, width, height)
 
 
 def _first_composition(moov: bytes, ctts: tuple[int, int], delta: int, frames: int) -> int:
