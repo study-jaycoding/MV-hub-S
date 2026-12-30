@@ -3586,6 +3586,30 @@ it("Masonry 비율이 여러 프레임에 걸쳐 도착해도 같은 준비 차�
   expect(fixture.unmounts).toBe(1);
 });
 
+it.each(["캔버스를 오가도", "카드를 지웠다 되돌려도"])("%s 레퍼런스·제목 카드는 잰 크기를 되찾는다(기본 높이로 남지 않는다)", async path => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const size = (h: number, head: number) => function (this: HTMLElement) {
+    return this.matches(".scene-card-head") ? head : this.matches(".scene-card") ? h : 0;
+  };
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(size(67, 41));
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(size(152, 93));
+  const many = referenceCard("many");
+  const cards = [referenceCard("one"), { ...many, x: 300, refs: [...many.refs, ...many.refs] },
+    { ...referenceCard("video"), x: 600, refs: [{ type: "video", file_path: "/media/v.mp4", name: "v" }] },
+    { id: "title", kind: "head", x: 900, y: 0, text: "제목" }];
+  const other = [textCard("other", 0, 0)];
+  const sizes = () => Object.fromEntries(fixture.props!.model.cards.map(c => [c.id, [c.w, c.h]]));
+  await show(cards, "a"); await flush();
+  expect(phase()).toBe("gpu");
+  const first = sizes();
+  expect(first).toMatchObject({ one: [152, 67], many: [152, 67], video: [152, 67], title: [93, 41] });
+  if (path === "캔버스를 오가도") await show(other, "b");
+  else await show(other, "a");
+  await flush();
+  await show(cards, "a"); await flush();
+  expect(sizes()).toEqual(first);
+});
+
 it("그림 크기 알림은 최신 카드만 직접 찾아 삭제·교체·이전 캔버스 알림을 버린다", async () => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
   fixture.hold = "preparing";
