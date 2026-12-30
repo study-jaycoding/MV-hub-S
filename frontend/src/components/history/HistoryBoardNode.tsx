@@ -14,6 +14,9 @@ import { ReviewPicker } from "../generation/ReviewPicker";
 import { FinalStar } from "../generation/reviewOptions";
 import { RecoveryMemo } from "../generation/RecoveryMemo";
 import { InfoIcon } from "../common/ViewIcons";
+import { isKtResult } from "../../lib/ktResult";
+import { ResultMark } from "../KtResultMark";
+import { isKtDraft, resultMark } from "../../lib/resultOrigin";
 import { isDraftGeneration } from "../../lib/seedanceDraft";
 
 type SConfirm = { id: string } | null;
@@ -78,6 +81,7 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
   const asset = generation.assets[0];
   const thumb = thumbOf(generation);
   // 판정은 lib/boardFilters — '생성 결과' 창도 같은 기준을 쓴다(창은 필터에 안 맞으면 걸러 내고, 폴더 밖이면 흐리게).
+  const origin = resultMark(generation);
   const dimmed =
     !matchesBoardFilters(generation, { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, resolveKeys, commentOnly, finalOnly }) ||
     !inBoardFolder(generation, folderSel);
@@ -163,7 +167,7 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
         }
       />
       {(asset?.type === "video" || asset?.type === "audio") && <span className="linb-vid">▶</span>}
-      {isDraftGeneration(generation) && <span className="linb-draft">Draft</span>}
+      {(isDraftGeneration(generation) || isKtDraft(generation)) && <span className="linb-draft">Draft</span>}
       {isRoot && <span className="linb-tag root-tag">원본</span>}
       {(generation.shared || generation.is_final) && (
         <span
@@ -179,10 +183,11 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
           style={generation.is_final ? undefined : { background: generation.color || undefined }}
         />
       )}
+      <ResultMark origin={origin} pending={isKtResult(asset?.file_path)} />
       {folderChip && (
         // 라이브러리 카드 아래 변의 이름표와 같은 부품(generations.css .card-bottom·.card-folder.static) — 누를 수 없고
         //  클릭·더블클릭·끌기는 노드(카드)로 통과한다. 놓는 자리·단추 비킴은 scene.css
-        <div className="card-bottom">
+        <div className={origin ? `card-bottom with-${origin}` : "card-bottom"}>
           <span className="card-folder static">
             <span>{folderChip}</span>
           </span>

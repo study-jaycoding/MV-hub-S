@@ -144,7 +144,7 @@ import {
   type CanvasCardShape,
 } from "../../lib/sceneDerive";
 import { paramAspectRatio } from "../../lib/gridVirtualRows";
-import { generationForCard, listReferenceTargets, refMediaSrc, refMediaType, refThumbSrc } from "../../lib/sceneMedia";
+import { canvasActionSelection, generationForCard, listReferenceTargets, refMediaSrc, refMediaType, refThumbSrc } from "../../lib/sceneMedia";
 import {
   SCENE_GRID as GRID,
   snapSceneGrid,
@@ -204,7 +204,7 @@ import {
 } from "../../lib/sceneAssetRelink";
 import { copyText, flashMsg } from "../../lib/flash";
 import { notifyPeekDropAdded } from "../../lib/peekDragOut";
-import { hubHasFeature } from "../../lib/hubFeatures";
+import { hubHasFeature, KT_RESULT_FEATURE, subscribeHubFeatures } from "../../lib/hubFeatures";
 import { reconcileCanvasReferences, useCanvasSession, type CanvasInputCommand, type CanvasGroupResizeHandle, type CanvasWriteReceipt } from "../../features/canvas/api";
 import { buildGpuScene, gpuScenePatch, patchGpuSceneCards, patchGpuSceneSelection, buildGpuConnections, flattenPath, cardColor, hexRgba, GpuBoard, GpuMeasure, GpuOverlayCard, SPOT_SCALE, SPOT_LIFT, spotlightPoint, useGpuBoardMode, type GpuSceneInput, type GpuMeasureItem, type GpuMeasureResult } from "../../features/canvas/api";
 import { buildHitIndex, refreshHitIndex, updateHitIndex, hitPositionChanges, queryRect, hitTop, isOccluded, createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, type GpuMeasureContext } from "../../features/canvas/api";
@@ -265,6 +265,7 @@ import { ComfyCard } from "./cards/ComfyCard";
 import { ModelCard } from "./cards/ModelCard";
 import { InputCard } from "./cards/InputCard";
 import { HeadCard } from "./cards/HeadCard";
+import { KtCardResult } from "../KtResultMark";
 import { KtCard } from "./cards/KtCard";
 import { ViewCard } from "./cards/ViewCard";
 import { CARD_H, CARD_W, inkOn } from "./sceneColors";
@@ -3058,20 +3059,14 @@ export function SceneBoard({
     });
   const onSelGensRef = useRef(onSelectionGens);
   onSelGensRef.current = onSelectionGens;
+  const ktResults = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_RESULT_FEATURE));
   const lastSelGensRef = useRef<{ gens: Generation[]; target?: CanvasGenerationTarget }>({ gens: [] });
   useEffect(() => {
     // 변형 팝업이 열려 있으면(그 자체 액션바가 있으니) 캔버스 선택바는 숨긴다 — 선택 자체는 유지.
     //  GPU 보기 모드도 숨긴다(선택바의 지우기·공유·폴더 지정은 변경이다) — 편집 모드로 돌아오면 다시 보인다.
-    const resultCards = cardMenu || !cardEditAllowed
-      ? []
-      : [...selected]
-          .map((id) => cards.find((c) => c.id === id))
-          .filter(
-            (c): c is SceneCard =>
-              !!c && c.kind === "generation" && !!c.genId && !!generationForCard(c, ownEntry(genData, c.genId))?.assets?.[0],
-          );
-    const gens = resultCards.map((c) => generationForCard(c, ownEntry(genData, c.genId!))!);
-    const target = resultCards.length === 1 ? { sceneId: cardsSceneId, cardId: resultCards[0].id } : undefined;
+    const { gens, target } = cardMenu || !cardEditAllowed
+      ? { gens: [], target: undefined }
+      : canvasActionSelection(cards, selected, genData, cardsSceneId, ktResults);
     // 같은 카드라도 자료가 바뀌었으면 다시 올린다(조작 규칙 42). 전엔 id 만 견줘, 고른 채로 공유를 풀거나 등급을 바꾼 카드가 App 의
     //  선택바에 옛 객체로 남았다 — [팀 공유]가 "공유할 항목이 없습니다"처럼 옛 상태로 대상을 가렸다. 자료는 내용이 같으면 같은 객체라
     //  (useSceneGenData 의 reconcileRecordState) 바뀌지 않은 동안에는 App 을 다시 깨우지 않는다.
@@ -3080,7 +3075,7 @@ export function SceneBoard({
       && gens.length === last.gens.length && gens.every((g, index) => g === last.gens[index])) return;
     lastSelGensRef.current = { gens, target };
     onSelGensRef.current?.(gens, target);
-  }, [selected, cards, cardsSceneId, genData, cardMenu, cardEditAllowed]);
+  }, [selected, cards, cardsSceneId, genData, cardMenu, cardEditAllowed, ktResults]);
   useEffect(() => () => onSelGensRef.current?.([]), []); // 언마운트 → 선택바 비우기
   // 명령형 핸들 바인딩은 렌더 중 write(비순수) 대신 커밋 후 useLayoutEffect 에서(refs 라 항상 최신).
   //  언마운트(탭 이탈·씬 언마운트) 시 핸들을 비워 옛 SceneBoard 클로저/refs 가 App 에 붙잡히지 않게 한다.
@@ -5751,13 +5746,15 @@ export function SceneBoard({
                 />
               ) : card.kind === "kt" ? (
                 <>
-                  <KtCard missingIds={missingIds} card={card} sceneId={cardsSceneId} cardsById={cardsById} edges={edges} laneDelta={laneDelta}
-                    workspace={workspaceContext} generations={genData} onPreview={getNodePreview(card.id)}
-                    onOutPortDown={cardFns.onOutPortDown} variantCount={variantBadgeCount(card, genData, isGenGone)} onVariants={() => setCardMenu(card.id)}
-                    onResults={showObjectToolbar ? (ids, restored) => cardsSceneIdRef.current === cardsSceneId
-                      && commitDocument({ type: "addKtResults", cardId: card.id, ids, restored }) : undefined}
-                    open={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0}
-                    onConfig={(cardId, patch) => { commitDocument({ type: "editKtConfig", cardId, patch }); }} />
+                  <KtCardResult.Provider value={tagGeneration ?? undefined}>
+                    <KtCard missingIds={missingIds} card={card} sceneId={cardsSceneId} cardsById={cardsById} edges={edges} laneDelta={laneDelta}
+                      workspace={workspaceContext} generations={genData} onPreview={getNodePreview(card.id)}
+                      onOutPortDown={cardFns.onOutPortDown} variantCount={variantBadgeCount(card, genData, isGenGone)} onVariants={() => setCardMenu(card.id)}
+                      onResults={showObjectToolbar ? (ids, restored) => cardsSceneIdRef.current === cardsSceneId
+                        && commitDocument({ type: "addKtResults", cardId: card.id, ids, restored }) : undefined}
+                      open={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0}
+                      onConfig={(cardId, patch) => { commitDocument({ type: "editKtConfig", cardId, patch }); }} />
+                  </KtCardResult.Provider>
                   {tagGeneration && tagEdit.active && <ResultTagEditor g={tagGeneration} tagEdit={tagEdit} />}
                 </>
               ) : card.kind === "stroke" ? (

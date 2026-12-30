@@ -2,7 +2,7 @@ import { defineBoardKind } from "./define";
 import type { BoardBox, BoardPort } from "./types";
 import type { BoardBuildContext, Ctx2D, ImageOf } from "../boardCanvasDraw";
 import { comfyBound, comfyDeclaredKinds, comfyInputPorts, comfyOutputMedia, comfyPortDelta, comfyTextKeys } from "../sceneEdges";
-import { comfyMiniGraph, COMFY_C } from "../comfyCardVisuals";
+import { comfyMiniGraph } from "../comfyCardVisuals";
 import { parseComfyWorkflow } from "../comfyWorkflow";
 import { displayThumb } from "../media";
 import { ownEntry } from "../ownEntry";
@@ -212,9 +212,5 @@ export const comfy = defineBoardKind({
   },
   requiresDom: comfyNeedsDom,
   rules: data => ({ transparentBody: false, border: "default", color: COLOR, radius: 12, ports: data.ports,
-    resultCount: data.resultCount, hitShape: { kind: "rect" },
-    label: { w: 28, h: 26, appearance: COLOR, sources: [], draw: g => {
-      panel(g, { x: 0, y: 0, w: 28, h: 26 }, "rgba(34,40,25,.9472)", 8);
-      g.save(); g.translate(6 + 2 * 16 / 63, 5); g.scale(16 / 63, 16 / 63); g.fillStyle = COLOR; g.fill(new Path2D(COMFY_C)); g.restore();
-    } } }),
+    resultCount: data.resultCount, hitShape: { kind: "rect" } }),
 });

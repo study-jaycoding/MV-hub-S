@@ -58,14 +58,13 @@ const show = (cards: SceneCard[], groups: Scene["groups"] = []) => act(async () 
 const key = (key: string, extra: KeyboardEventInit = {}) => act(async () => q(".scene-board").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra })));
 const currentHead = () => (saved.mock.calls.at(-1)![0] as CanvasSnapshot).cards.find(card => card.id === "h")!;
 
-it("D·E: 카드 안은 결과·상태만, 아이콘 이름표·파일 설명은 위 줄, 한 장 선택의 공통 막대만 보드 직계에 뜬다", async () => {
+it("New·Comfy 이름표를 숨기고 고른 카드의 API 단추에 워크플로 이름을 보인다", async () => {
   await show([comfy, { id: "n", kind: "generation", x: 500, y: 150 }]);
   expect(q('.scene-card[data-id="c"]').querySelector(".scene-comfynode-name, .scene-comfynode-inputs, .scene-comfynode-apiout")).toBeNull();
-  const label = q('.scene-node-icon-label[aria-label="Comfy"]');
-  expect(label.querySelector("svg")!.getAttribute("width")).toBe("16"); expect(label.querySelector('[role="tooltip"]')!.textContent).toBe(comfy.comfyCfg!.name);
-  const newLabel = q('.scene-node-icon-label[aria-label="New"]'); expect(newLabel.textContent).toBe(""); expect(newLabel.querySelector<HTMLElement>(".scene-node-logo")!.style.width).toBe("22px"); // 그림 속 여백 탓에 16 은 작아 보였다(Jay 12-01)
+  expect(host.querySelector(".scene-node-icon-label")).toBeNull();
   expect(host.querySelector(".scene-comfy-toolbar")).toBeNull(); await pick("c");
   const toolbar = q(".scene-comfy-toolbar"); expect(toolbar.parentElement).toBe(q(".scene-board"));
+  expect(toolbar.querySelector<HTMLButtonElement>(".scene-comfynode-apiout")!.title.split("\n")[0]).toBe(comfy.comfyCfg!.name);
   expect([...toolbar.querySelectorAll("button")].map(button => button.textContent)).toEqual(["IN", "P", "⚙", "↻", "📂 API"]);
   await key("a", { ctrlKey: true }); expect(host.querySelector(".scene-comfy-toolbar")).toBeNull();
 });
@@ -153,12 +152,6 @@ it("F: 크기 펼침 = 힉스필드 이름·값(Small 16…Huge 96, 숫자는 �
   await click('.scene-head-size button:nth-child(5)'); expect(currentHead().fontSize).toBe(96);
 });
 
-it("E: 아이콘만 있는 이름표(New·Comfy)는 좌우 여백 6px — 알약이 아이콘에 맞는다(Jay 12-01)", () => {
-  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
-  expect(css).toContain(".scene-card-hd.scene-node-icon-label { display: inline-flex; align-items: center; line-height: 16px; padding-left: 6px; padding-right: 6px; }");
-  // 떠 있는 이름표 공통(11px)보다 뒤에 있어야 이긴다
-  expect(css.indexOf(".scene-card-hd.scene-node-icon-label {")).toBeGreaterThan(css.indexOf(".scene-card-hd.scene-card-hd-float {"));
-});
 
 it("F: 스타일·잠금은 Undo 한 걸음이고 잠겨도 직접 선택은 되며 이동·편집·삭제·범위 선택은 막는다", async () => {
   await show([head, { id: "t", kind: "text", x: 500, y: 150 }]); await pick("h"); await click('[title="기울임"]'); await key("z", { ctrlKey: true }); expect(currentHead().italic).toBeUndefined();
@@ -250,11 +243,11 @@ it("F: 직접 크기 입력은 기존 한도로 저장·Undo 되고 삭제 단�
   await key("z", { ctrlKey: true }); expect(q('.scene-card[data-id="h"]')).not.toBeNull();
 });
 
-it("D: 이름표를 누르고 끌어도 카드 선택·이동을 그대로 시작한다", async () => {
+it("Comfy 카드 본문을 끌면 선택·이동을 시작한다", async () => {
   await show([comfy]);
-  await mouse(q('[aria-label="Comfy"]'), "mousedown"); await mouse(window, "mouseup");
+  await mouse(q('.scene-card[data-id="c"]'), "mousedown"); await mouse(window, "mouseup");
   expect(q('.scene-card[data-id="c"]').classList.contains("sel")).toBe(true);
-  await mouse(q('[aria-label="Comfy"]'), "mousedown", { clientX: 110, clientY: 140 });
+  await mouse(q('.scene-card[data-id="c"]'), "mousedown", { clientX: 110, clientY: 140 });
   await mouse(window, "mousemove", { clientX: 210, clientY: 240, buttons: 1 });
   await act(async () => frames.splice(0).forEach(callback => callback(0))); await mouse(window, "mouseup");
   expect(q('.scene-card[data-id="c"]').classList.contains("sel")).toBe(true);

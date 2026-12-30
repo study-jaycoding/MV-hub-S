@@ -13,6 +13,7 @@ import { APP_EVENTS } from "../../lib/appEvents";
 import { flashMsg } from "../../lib/flash";
 import type { GradeMode } from "../../lib/gradeStep";
 import type { Generation, Project } from "../../types";
+import { resultOrigin } from "../../lib/resultOrigin";
 import { canFinishDraft, draftRule, isDraftGeneration, normalizeSeedanceDraftParams, summarizeDraftChildren, type DraftResolution } from "../../lib/seedanceDraft";
 
 type AssignHandlers = {
@@ -215,6 +216,7 @@ function UpscaleButton({ selected, targetOf }: { selected: Generation[]; targetO
   const t = useT();
   const generation = selected.length === 1 ? selected[0] : null;
   const kind = generation?.assets?.[0]?.type;
+  if (targetOf && generation && resultOrigin(generation) === "kt") return null;
   if (!generation || generation.deleted || generation.status !== "done" || (kind !== "image" && kind !== "video")) return null;
   return (
     <button

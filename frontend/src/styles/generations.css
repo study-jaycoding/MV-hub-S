@@ -240,6 +240,34 @@ svg.thumb-broken-ic { width: 24px; height: 24px; }
   display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
   pointer-events: none;
 }
+/* 마크가 숨을 때도 이름표 양옆의 자리는 유지한다. */
+.card-bottom.with-kt { --mark-space: 28px; }
+.card-bottom.with-comfy { --mark-space: 50px; }
+.card-bottom.with-kt, .card-bottom.with-comfy {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(var(--mark-space), 1fr);
+  column-gap: 0;
+}
+.card-bottom.with-kt > *, .card-bottom.with-comfy > * { grid-column: 1 / -1; justify-self: start; }
+.card-bottom.with-kt > :last-child, .card-bottom.with-comfy > :last-child {
+  grid-column: 2; min-width: 0; justify-self: center; overflow: hidden; text-overflow: ellipsis;
+}
+.result-mark {
+  position: absolute; right: 6px; bottom: 7px; z-index: 4;
+  width: 24px; height: 16px; border-radius: 8px;
+  background: rgba(10,11,14,.82) center / auto 10px no-repeat;
+  pointer-events: none;
+}
+.result-mark.comfy { width: 48px; }
+.card-thumb > .result-mark ~ .source-badge { max-width: calc(100% - 42px); }
+.card-thumb > .result-mark.comfy ~ .source-badge { max-width: calc(100% - 64px); }
+.linb-node.has-cbar > .result-mark { bottom: 16px; }
+.result-mark:has(~ .card-bottom) { bottom: 2px; }
+.linb-node.has-cbar > .result-mark:has(~ .card-bottom) { bottom: 11px; }
+.card-thumb:focus-within .result-mark, .linb-node:focus-within .result-mark, .scene-card:focus-within .result-mark,
+.card:hover .result-mark, .card.selected .result-mark, .card-thumb:hover .result-mark,
+.linb-node:hover .result-mark, .linb-node.sel .result-mark,
+.scene-card:hover .result-mark, .scene-card.sel .result-mark { visibility: hidden; }
+
 .card-bottom > * { pointer-events: auto; }
 .card-bottom > .source-badge, .card-bottom > .status-pill { position: static; max-width: 100%; }
 .card-folder {

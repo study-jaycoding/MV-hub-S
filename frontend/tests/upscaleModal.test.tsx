@@ -465,6 +465,13 @@ describe("upscale window", () => {
     expect(upscaleButton()).toBeUndefined(); // 두 개면 없음
     await act(async () => root.render(library([{ ...gen, status: "running" } as Generation])));
     expect(upscaleButton()).toBeUndefined(); // 끝나지 않은 것도 없음
+    const kt = { ...video, model: "kt:video", params: { extras: { stage: "draft" } } };
+    await act(async () => root.render(library([kt])));
+    expect(upscaleButton()).toBeDefined();
+    await act(async () => root.render(<BoardSelectionActionBar selected={[kt]} projects={[]} onShare={noop} onDownload={noop}
+      onCompare={noop} onAssign={noop} onDelete={noop} upscaleTarget={() => undefined} onFinishDraft={noop} />));
+    expect(upscaleButton()).toBeUndefined();
+    expect(container.querySelector(".sb-draft")).toBeNull();
     await act(async () => root.render(<BoardSelectionActionBar selected={[video]} projects={[]} onShare={noop} onDownload={noop}
       onCompare={noop} onAssign={noop} onDelete={noop} upscaleTarget={() => ({ sceneId: "s1", cardId: "c9" })} />));
     await act(async () => upscaleButton()!.click());

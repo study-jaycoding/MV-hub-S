@@ -333,7 +333,7 @@ export function SceneVariantPopup({
           <div className="folder-peek-selbar">
             <BoardSelectionActionBar
               selected={selected}
-              upscaleTarget={canvasTarget ? () => canvasTarget : undefined} // 업스케일 결과를 이 카드에 쌓는다
+              upscaleTarget={canvasTarget || card.kind === "kt" ? () => canvasTarget : undefined} // 업스케일 결과를 이 카드에 쌓는다
               projects={projects}
               onShare={(s) => actions.onVariantShare?.(s)}
               onDownload={(s, mode) => actions.onVariantDownload?.(s, mode)}
