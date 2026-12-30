@@ -248,6 +248,8 @@ def _claim(tab: _Tab, target: str) -> bool:
         tab.session = tab.send("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
         if tab.run("(location.href === 'about:blank' && window.name !== 'mvhub' && !!(window.name = 'mvhub'))", anywhere=True):  # name 은 새로 고쳐도 남는다
             tab.send("Page.enable")
+            tab.send("Page.addScriptToEvaluateOnNewDocument",  # 휠은 userActivation 에 안 잡힌다 — 샷 화면이 열릴 때부터 적는다(clear)
+                     source="addEventListener('wheel', () => { window.__mvhubWheel = true; }, { passive: true })")
             tab.send("Page.bringToFront")
             return True
     except KtFillError:
@@ -273,7 +275,7 @@ def clear(tab: _Tab) -> None:
     guard.daemon = True
     guard.start()
     try:
-        if tab.run("(window.__mvhubPressed && !navigator.userActivation.hasBeenActive ? (window.name = '', location.replace('about:blank'), true) : false)"):
+        if tab.run("(window.__mvhubPressed && !window.__mvhubWheel && !navigator.userActivation.hasBeenActive ? (window.name = '', location.replace('about:blank'), true) : false)"):
             while tab.run("location.href", anywhere=True) != "about:blank":  # 비워지기 전에 잠금을 풀면 다음 요청이 새 탭을 연다
                 time.sleep(0.05)
     finally:

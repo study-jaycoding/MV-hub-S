@@ -261,13 +261,22 @@ def test_only_our_own_accepted_tab_is_cleared(queue, monkeypatch):
         time.sleep(0.3)
     then(wheel)
     assert queue.submit(prompt="휠")["state"] == "accepted" and _pages() == [shot] * 4 + [shot[:-1] + "9"]
+    then(lambda tab: None)
+    holds = kt_window._holds
+
+    def wheel_before(tab, want):  # 누르기 전 칸을 대조하는 사이
+        wheel(tab)
+        return holds(tab, want)
+    monkeypatch.setattr(kt_window, "_holds", wheel_before)
+    assert queue.submit(prompt="누르기 전 휠")["state"] == "accepted" and _pages() == [shot] * 5 + [shot[:-1] + "9"]
+    monkeypatch.setattr(kt_window, "_holds", holds)
 
     def reload(tab):  # 같은 주소라도 새 문서면 누른 화면이 아니다
         tab.send("Page.reload")
         tab.until("ready", 5, lambda got: got == "")
         time.sleep(0.5)
     then(reload)
-    assert queue.submit(prompt="새로 고침")["state"] == "accepted" and _pages() == [shot] * 5 + [shot[:-1] + "9"]
+    assert queue.submit(prompt="새로 고침")["state"] == "accepted" and _pages() == [shot] * 6 + [shot[:-1] + "9"]
 
 
 def test_two_hubs_never_take_the_same_blank_tab(queue):
