@@ -1296,6 +1296,29 @@ def test_kt_sources_library_and_video(result, api):
     assert "project_name" not in json.dumps(reply)
 
 
+def test_kt_sources_reuse_local_after_read_and_survive_full_disk(result, api, monkeypatch):
+    import os
+    from app.services import asset_io, kt_result, media_cache
+    first, second = result.look()["gen_ids"]
+    _inputs(result, ["/one.png"])
+
+    def full(*args, **kwargs):
+        raise media_cache.MediaCacheCapacityError("full")
+    with monkeypatch.context() as patch:
+        patch.setattr(kt_result, "_download", full)
+        assert api.post(path=_source_path(first)).json()["state"] == "unknown"
+    assert api.post(path=_source_path(first)).json()["state"] == "ok"
+    real = asset_io.sha256_file
+
+    def read(path):  # 읽으면 접근 시각이 바뀌는 디스크
+        digest = real(path)
+        os.utime(path, ns=(1, path.stat().st_mtime_ns))
+        return digest
+    monkeypatch.setattr(asset_io, "sha256_file", read)
+    assert api.post(path=_source_path(second)).json()["state"] == "ok"
+    assert len(list(config.MEDIA_DIR.glob("kt-ref-*"))) == 1
+
+
 def test_kt_sources_preserve_assignment(single, api):
     gid = single.look()["gen_ids"][0]
     _inputs(single, ["/ref.png"])

@@ -236,6 +236,11 @@ def _known_sources(conn, gid, marker):
     return {"state": "ok" if refs or missing else "none", "references": refs, "missing_roles": missing or []}
 
 
+def _stamp(path):
+    info = path.stat()
+    return info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino  # 접근 시각은 읽기만 해도 바뀌어 비교에서 뺀다
+
+
 def _existing_source(uid, path, digest):
     # 같은 소유자의 로컬 사본도 이동·교체될 수 있다. 현재 내용까지 일치할 때만 재사용한다.
     with db.get_connection() as conn:
@@ -245,8 +250,8 @@ def _existing_source(uid, path, digest):
     if row:
         local = Path(row[0])
         if local.parent == config.MEDIA_DIR and local.is_file() and not local.is_symlink():
-            stamp = local.stat()
-            if stamp.st_size == path.stat().st_size and asset_io.sha256_file(local) == digest:
+            stamp = _stamp(local)
+            if stamp[0] == path.stat().st_size and asset_io.sha256_file(local) == digest:
                 return local, stamp
     return None
 
@@ -254,7 +259,7 @@ def _existing_source(uid, path, digest):
 def _source_file(path, existing, created):
     if existing:
         local, stamp = existing
-        if local.is_file() and not local.is_symlink() and local.stat() == stamp:
+        if local.is_file() and not local.is_symlink() and _stamp(local) == stamp:
             return local
     target = config.MEDIA_DIR / ("kt-ref-" + uuid.uuid4().hex + path.suffix)
     path.rename(target)
@@ -336,7 +341,7 @@ def references(request, gid):
                         existing = _existing_source(uid or config.DEFAULT_WORKER_ID, path, digest)
                         downloaded.append((kind, role, path, digest, existing))
             except (kt_window.KtFillError, HTTPException, KeyError, TypeError, AttributeError,
-                    ValueError, OSError, HTTPError, Image.DecompressionBombError):
+                    ValueError, OSError, HTTPError, Image.DecompressionBombError, media_cache.MediaCacheCapacityError):
                 return unknown
             try:
                 return _store_sources(request, gid, record, marker, downloaded, missing)
