@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlsplit
@@ -351,6 +352,26 @@ def _results(job: dict, context: dict) -> list[dict]:
     return files
 
 
+def _job(number):
+    answer = kt_catalog.get(f"/api/generation-jobs/{number}")
+    job = answer.get("job", answer) if isinstance(answer, dict) else {}
+    if not isinstance(job, dict) or type(job.get("id")) is not int or job["id"] != number:
+        return {}
+    return job
+
+
+def elapsed_seconds(job):
+    try:
+        timestamps = job["started_at"], job["finished_at"]
+        if not all(isinstance(value, str) and len(value) > 10 and value[10] in "T " for value in timestamps):
+            return None
+        start, end = map(datetime.fromisoformat, timestamps)
+        seconds = (end - start).total_seconds()
+        return seconds if seconds >= 0 else None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def look(account: str, attempt: str, *, register=None, resume=False) -> Optional[dict]:
     """새 접수는 번호로 묻고, 완료 응답을 먼저 보존한다. 등록 전 종료돼도 다시 이을 수 있다."""
     path = folder(account) / f"{attempt}.json"
@@ -364,10 +385,7 @@ def look(account: str, attempt: str, *, register=None, resume=False) -> Optional
         number, job = record["job_id"], {}
         try:
             if context:
-                answer = kt_catalog.get(f"/api/generation-jobs/{number}")
-                job = answer.get("job", answer) if isinstance(answer, dict) else {}
-                if not isinstance(job, dict) or type(job.get("id")) is not int or job["id"] != number:
-                    job = {}
+                job = _job(number)
             else:  # 옛 접수는 작업 공간·주인을 추측해 등록하지 않는다
                 job = next((job for job in _jobs() if job["id"] == number), {})
             state = _outcome(job, number)
@@ -375,6 +393,9 @@ def look(account: str, attempt: str, *, register=None, resume=False) -> Optional
                 files = _results(job, context)
                 if files:
                     record["files"] = files
+                    seconds = elapsed_seconds(job)
+                    if seconds is not None:
+                        record["elapsed_seconds"] = seconds
                 else:
                     state = None
         except kt_catalog.Offline:

@@ -1158,3 +1158,100 @@ def test_a_stuck_assignment_neither_blocks_others_nor_piles_up(monkeypatch):
             release.set()
         assert [job.result() for job in stuck] == [("done", True)] * 3
     assert run("later") == ("done", True)
+
+
+def test_result_elapsed_on_completion(result):
+    result.job.update(started_at="2026-12-30T01:02:03.250Z", finished_at="2026-12-30T10:02:06+09:00")
+    ids = result.look()["gen_ids"]
+    assert json.loads(result.file.read_text("utf-8"))["elapsed_seconds"] == 2.75
+    assert [repo.get_generation_metrics(gid)["elapsed_seconds"] for gid in ids] == [2.75, 2.75]
+
+
+def test_result_info_receipt_recovers_missing_metrics(result, api, monkeypatch):
+    from app.services import kt_catalog, kt_result
+    import sqlite3
+
+    def busy(*args):
+        raise sqlite3.OperationalError("busy")
+
+    result.job.update(started_at="2026-12-30T01:02:03", finished_at="2026-12-30T01:02:09")
+    with monkeypatch.context() as patch:
+        patch.setattr(kt_result, "_store_elapsed", busy)
+        gid = result.look()["gen_ids"][0]
+    assert not repo.get_generation_metrics(gid)
+    monkeypatch.setattr(kt_catalog, "get", lambda url: pytest.fail("already known"))
+    assert api.post(path=ROOT + "kt-generations/" + gid + "/info").json() == {"elapsed_seconds": 6}
+    assert repo.get_generation_metrics(gid)["elapsed_seconds"] == 6
+
+
+def test_result_info_old_saved_and_cached(result, api, monkeypatch):
+    from app.services import kt_catalog
+    gid = result.look()["gen_ids"][0]
+    path = ROOT + "kt-generations/" + gid + "/info"
+    assert result.save(repo.get_generation(gid)["assets"][0]["file_path"].split("/")[-1]).status_code == 200
+    before = result.file.read_bytes()
+
+    def offline(url):
+        raise kt_catalog.Offline("offline")
+
+    monkeypatch.setattr(kt_catalog, "get", offline)
+    assert api.post(path=path).json() == {"elapsed_seconds": None}
+    assert not repo.get_generation_metrics(gid)
+    result.job.update(started_at="2026-12-30T01:02:03", finished_at="2026-12-30T01:02:09")
+    calls = []
+    monkeypatch.setattr(kt_catalog, "get", lambda url: calls.append(url) or result.job)
+    for _ in range(2):
+        assert api.post(path=path).json() == {"elapsed_seconds": 6}
+    assert calls == ["/api/generation-jobs/7"] and result.file.read_bytes() == before
+    assert repo.get_generation_metrics(gid)["elapsed_seconds"] == 6
+
+
+def test_result_info_denied(result, api, monkeypatch):
+    from app.services import kt_catalog
+    gid = result.look()["gen_ids"][0]
+    path = ROOT + "kt-generations/" + gid + "/info"
+    monkeypatch.setattr(kt_catalog, "get", lambda url: pytest.fail("unexpected request"))
+    assert api.post(path=path, client="192.0.2.1").status_code == 403
+    assert api.post(path=path, headers={}).status_code == 409
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET creator_uid='someone' WHERE id=?", (gid,))
+    assert api.post(path=path).status_code == 403
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET origin='shared',creator_uid=NULL WHERE id=?", (gid,))
+    assert api.post(path=path).status_code == 403
+
+
+@pytest.mark.parametrize("end", [None, "bad", "2026-01-01T00:00:00", 123])
+def test_result_bad_clock(result, end):
+    result.job.update(started_at="2026-12-30T01:02:03", finished_at=end)
+    gid = result.look()["gen_ids"][0]
+    assert "elapsed_seconds" not in json.loads(result.file.read_text("utf-8"))
+    assert not repo.get_generation_metrics(gid)
+
+
+@pytest.mark.parametrize("change", ["account", "deleted", "database", "wrong_job"])
+def test_result_info_rechecks_after_lookup(result, api, monkeypatch, change):
+    from app.services import kt_catalog
+    gid = result.look()["gen_ids"][0]
+    result.job.update(started_at="2026-12-30T01:02:03", finished_at="2026-12-30T01:02:09")
+
+    def changed(url):
+        if change == "account":
+            active_account.bump_account_epoch()
+        elif change == "wrong_job":
+            return {**result.job, "id": 8}
+        else:
+            with db.get_connection() as conn:
+                if change == "deleted":
+                    conn.execute("UPDATE generation SET deleted_at=datetime('now') WHERE id=?", (gid,))
+                else:
+                    conn.execute("UPDATE schema_meta SET database_id='3d354345-0083-4405-afa6-b9eb4f5d25a7'")
+        return result.job
+
+    monkeypatch.setattr(kt_catalog, "get", changed)
+    response = api.post(path=ROOT + "kt-generations/" + gid + "/info")
+    if change == "wrong_job":
+        assert response.json() == {"elapsed_seconds": None}
+    else:
+        assert response.status_code in (403, 409)
+    assert not repo.get_generation_metrics(gid)
