@@ -9,7 +9,7 @@ import { ktPreviewLoaded, checkKtPreview, useKtResult } from "../../../lib/ktRes
 import { thumbUrl } from "../../../lib/media";
 import { variantBadgeText, variantIds } from "../../../lib/scenes";
 import { ktModelName } from "../../../lib/sceneKt";
-import { attachKtResults, ktAttempts, refreshKtAttempt, subscribeKtAttempts, fillKt, ktCatalogNow, loadKtCatalog, readKtMedia, submitKt, subscribeKtCatalog } from "../../../lib/ktApi";
+import { attachKtResults, ktAttempts, refreshKtAttempt, subscribeKtAttempts, fillKt, ktCatalogNow, watchKtCatalog, readKtMedia, submitKt, subscribeKtCatalog } from "../../../lib/ktApi";
 import { useT } from "../../../lib/i18n";
 import { KT_FRAMES_FEATURE, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_SET_FEATURE, hubFeaturesKnown, hubHasFeature, KT_RESULT_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE, subscribeHubFeatures } from "../../../lib/hubFeatures";
 import {
@@ -132,7 +132,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
   const setEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_SET_FEATURE));
   const catalog = useSyncExternalStore(subscribeKtCatalog, ktCatalogNow);
   const hub = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_OPTIONS_FEATURE) ? "ok" : hubFeaturesKnown() ? "old" : "wait");
-  useEffect(() => { if (open) void loadKtCatalog(); }, [open, hub]);
+  useEffect(() => { if (open && hub === "ok") return watchKtCatalog(); }, [open, hub]);
   const libraryEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_LIBRARY_FEATURE));
   const mediaEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_MEDIA_FEATURE));
   const framesEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_FRAMES_FEATURE));

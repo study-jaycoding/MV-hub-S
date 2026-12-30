@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KtCard } from "../src/components/scene/cards/KtCard";
+import { setConnectionKey } from "../src/lib/accountScope";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { planAutoConnections } from "../src/lib/sceneAutoConnect";
 import { ktFingerprint, resolveKtInputs, type KtCatalog } from "../src/lib/sceneKt";
@@ -247,13 +248,17 @@ describe("KT 카드 화면(이미지)", () => {
     const sent = fetchSpy.mock.calls.filter(([url]) => url === "/api/app-windows/kt-fill");
     expect(sent).toHaveLength(1);
     expect(JSON.parse(sent[0][1].body.get("spec"))).toEqual({ kind: "image", url: SHOT, model: MODEL, ratio: "16:9", resolution: "1K", prompt: "【Image 1】 이 사막에서 모래를 뚫고 나오는 클로즈업샷.", format: "png", background: "auto", extras: {} });
-    // 시간이 지나 다시 열면 새로 읽고, 못 읽으면 막되 고른 샷은 남는다
+    // 시간이 지나 다시 열면 새로 읽고, 못 읽으면 앞 목록을 쓴다
     answer = null;
     vi.setSystemTime(Date.now() + 31_000);
-    fetchSpy.mockImplementation(() => Promise.resolve(new Response("{}", { status: 502 })));
+    fetchSpy.mockClear().mockImplementation(() => Promise.resolve(new Response("{}", { status: 502 })));
     await draw(cards({ m: model({}) }), EDGES, false);
     await draw(cards({ m: model({}) }));
     vi.useRealTimers();
+    expect(fetchSpy.mock.calls.filter(([url]) => url === "/api/app-windows/kt-catalog")).toHaveLength(1);
+    expect(pick("샷").selectedOptions[0].textContent).toBe("c_001");
+    // 연결이 바뀌어 앞 목록이 없는데 못 읽으면 막되 고른 샷은 남는다
+    await act(async () => { setConnectionKey("다른 연결"); await new Promise(done => setTimeout(done, 0)); });
     expect(host.textContent).toContain("KT 목록을 못 읽음");
     expect(host.textContent).toContain("프로젝트 3 · 시퀀스 3 · 샷 3");
     expect(button("KT 입력").disabled).toBe(true);

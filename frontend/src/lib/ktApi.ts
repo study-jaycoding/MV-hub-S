@@ -18,27 +18,64 @@ const UNREAD = "이미지를 읽지 못함";
 
 // ── KT 의 샷·모델 목록(메모리만) — 계정이 바뀌면 앞 계정이 읽은 것은 쓰지 않는다 ──
 const CATALOG_URL = "/api/app-windows/kt-catalog";
-const CATALOG_FRESH_MS = 30_000; // KT 에서 방금 만든 샷이 카드를 다시 고르면 보이게
+const CATALOG_FRESH_MS = 30_000;
 let catalog: { account: string; at: number; value: KtCatalog | null } | undefined;
-let loading: string | undefined;
+let loading = false, refreshPending = false;
+let watchers = 0;
+let catalogTimer: ReturnType<typeof setInterval>;
+let lastReturn = -Infinity;
 const listeners = new Set<() => void>();
 export const subscribeKtCatalog = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export const ktCatalogNow = (): KtCatalog | null | undefined => hubHasFeature(KT_OPTIONS_FEATURE) && catalog?.account === getAccountNamespace() ? catalog.value : undefined;
 
-/** 카드 설정을 열 때 부른다. 목록을 모르는 옛 허브면 아무것도 하지 않는다. */
-export async function loadKtCatalog(): Promise<void> {
+async function loadKtCatalog() {
+  if (loading || document.hidden || !hubHasFeature(KT_OPTIONS_FEATURE)) return;
+  const start = context;
   const account = getAccountNamespace();
-  if (!hubHasFeature(KT_OPTIONS_FEATURE) || loading === account || (catalog?.value && catalog.account === account && Date.now() - catalog.at < CATALOG_FRESH_MS)) return;
-  loading = account;
+  loading = true;
   const value = await withRequestTimeout(async signal => {
     const res = await fetch(CATALOG_URL, { signal, headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account } });
     if (!res.ok) await throwHttpError(res, CATALOG_URL);
     return await res.json() as KtCatalog;
   }, 20_000, LOST).catch(() => null);
-  if (loading === account) loading = undefined;
-  if (account !== getAccountNamespace()) return;
+  if (start !== context) return;
+  loading = false;
+  if (refreshPending) {
+    refreshPending = false;
+    void loadKtCatalog();
+  }
+  if (account !== getAccountNamespace() || (!value && catalog)) return;
+  if (catalog && JSON.stringify(catalog.value) === JSON.stringify(value)) {
+    catalog.at = Date.now();
+    return;
+  }
   catalog = { account, at: Date.now(), value };
   listeners.forEach(listener => listener());
+}
+
+function onCatalogReturn() {
+  // 복귀 때 보임과 포커스가 연달아 와도 한 번만 읽는다.
+  if (document.hidden || Date.now() - lastReturn < 200) return;
+  lastReturn = Date.now();
+  if (loading) refreshPending = true;
+  else void loadKtCatalog();
+}
+
+export function watchKtCatalog() {
+  if (++watchers === 1) {
+    window.addEventListener("focus", onCatalogReturn);
+    document.addEventListener("visibilitychange", onCatalogReturn);
+    catalogTimer = setInterval(loadKtCatalog, CATALOG_FRESH_MS);
+  }
+  if (!catalog?.value || Date.now() - catalog.at >= CATALOG_FRESH_MS) void loadKtCatalog();
+  return () => {
+    if (--watchers) return;
+    clearInterval(catalogTimer);
+    window.removeEventListener("focus", onCatalogReturn);
+    document.removeEventListener("visibilitychange", onCatalogReturn);
+    refreshPending = false;
+    lastReturn = -Infinity;
+  };
 }
 
 export async function readKtMedia(ref: KtInputs["media"][number]): Promise<Blob> {
@@ -202,6 +239,11 @@ let context = 0;
 let assigning = false;
 subscribeAccountContext(() => {
   context++;
+  catalog = undefined;
+  loading = refreshPending = false;
+  lastReturn = -Infinity;
+  listeners.forEach(listener => listener());
+  if (watchers) void loadKtCatalog();
   assigning = false;
   results.clear();
   checks.clear();
