@@ -256,12 +256,18 @@ def test_only_our_own_accepted_tab_is_cleared(queue, monkeypatch):
     then(lambda tab: tab.send("Runtime.evaluate", expression="history.pushState(0, '', '/projects/1/sequences/1/shots/9')"))
     assert queue.submit(prompt="옮김")["state"] == "accepted" and _pages() == [shot] * 3 + [shot[:-1] + "9"]
 
+    def wheel(tab):
+        tab.send("Input.dispatchMouseEvent", type="mouseWheel", x=1, y=1, deltaX=0, deltaY=50)
+        time.sleep(0.3)
+    then(wheel)
+    assert queue.submit(prompt="휠")["state"] == "accepted" and _pages() == [shot] * 4 + [shot[:-1] + "9"]
+
     def reload(tab):  # 같은 주소라도 새 문서면 누른 화면이 아니다
         tab.send("Page.reload")
         tab.until("ready", 5, lambda got: got == "")
         time.sleep(0.5)
     then(reload)
-    assert queue.submit(prompt="새로 고침")["state"] == "accepted" and _pages() == [shot] * 4 + [shot[:-1] + "9"]
+    assert queue.submit(prompt="새로 고침")["state"] == "accepted" and _pages() == [shot] * 5 + [shot[:-1] + "9"]
 
 
 def test_two_hubs_never_take_the_same_blank_tab(queue):
@@ -270,6 +276,8 @@ def test_two_hubs_never_take_the_same_blank_tab(queue):
     try:
         one, two = [kt_window._Tab(ws, time.monotonic() + 5) for ws in links]
         kt_window._attach(one)
+        one.send("Page.reload")  # 잡은 빈 탭을 사람이 새로 고쳐도 남이 못 잡는다
+        time.sleep(0.5)
         kt_window._attach(two)
         assert _pages() == ["about:blank"] * 2
         assert not kt_window._claim(one, "0" * 32)  # 그사이 닫힌 탭

@@ -246,7 +246,7 @@ def _claim(tab: _Tab, target: str) -> bool:
     tab.session = None
     try:
         tab.session = tab.send("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
-        if tab.run("(location.href === 'about:blank' && !window.__mvhubTaken && (window.__mvhubTaken = true))", anywhere=True):
+        if tab.run("(location.href === 'about:blank' && window.name !== 'mvhub' && !!(window.name = 'mvhub'))", anywhere=True):  # name 은 새로 고쳐도 남는다
             tab.send("Page.enable")
             tab.send("Page.bringToFront")
             return True
@@ -267,13 +267,13 @@ def _attach(tab: _Tab) -> None:
 
 
 def clear(tab: _Tab) -> None:
-    """접수가 확인된 탭을 비워 다음 요청이 다시 쓰게 한다. 사람이 누르거나 친 탭, 새로 고친 탭, 다른 화면으로 옮긴 탭은 남긴다."""
+    """접수가 확인된 탭을 비워 다음 요청이 다시 쓰게 한다. 사람이 누르거나 치거나 휠을 굴린 탭, 새로 고친 탭, 다른 화면으로 옮긴 탭은 남긴다."""
     tab.deadline = min(tab.deadline, time.monotonic() + 3)
     guard = threading.Timer(tab.left() + 1, _cut, (tab.ws,))  # 보내기에는 시한이 없다 — fill 의 것보다 먼저 끊는다
     guard.daemon = True
     guard.start()
     try:
-        if tab.run("(window.__mvhubPressed && !navigator.userActivation.hasBeenActive ? (location.replace('about:blank'), true) : false)"):
+        if tab.run("(window.__mvhubPressed && !navigator.userActivation.hasBeenActive ? (window.name = '', location.replace('about:blank'), true) : false)"):
             while tab.run("location.href", anywhere=True) != "about:blank":  # 비워지기 전에 잠금을 풀면 다음 요청이 새 탭을 연다
                 time.sleep(0.05)
     finally:

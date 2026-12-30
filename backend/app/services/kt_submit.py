@@ -46,6 +46,7 @@ _PRESS_JS = r"""(kt => {
   const found = [...(kt.area()?.querySelectorAll('button') ?? [])].filter(b => /%s/.test(b.textContent.trim()) && b.checkVisibility({ checkVisibilityCSS: true }));
   if (found.length !== 1 || !kt.pressable(found[0]) || found[0].getAttribute('aria-busy') === 'true') return 'button';
   window.__mvhubPressed = true;  // 이 문서에서 눌렀다(kt_window.clear)
+  addEventListener('wheel', () => { window.__mvhubPressed = false; }, { passive: true });  // 휠은 userActivation 에 안 잡힌다
   found[0].click();
   return 'pressed ' + (from + 10);
 })(%s)
