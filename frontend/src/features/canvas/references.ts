@@ -4,7 +4,7 @@ import { ownEntry } from "../../lib/ownEntry";
 import { generationForCard } from "../../lib/sceneMedia";
 import { referenceThumb } from "../../lib/media";
 import { reconcileRefs } from "../../lib/sceneDerive";
-import { collectListInputs, collectRenderGenCardIds, listGenItems, resolvePortEdges } from "../../lib/sceneEdges";
+import { collectListInputs, collectRenderGenCardIds, comfyResultCards, listGenItems, resolvePortEdges } from "../../lib/sceneEdges";
 import { variantIds, type SceneCard, type SceneEdge, type SceneRef } from "../../lib/scenes";
 
 type OnReference = (ref: SceneRef, card: SceneCard, slot: number) => void;
@@ -14,7 +14,7 @@ export function gatherCanvasReferences(
   cards: readonly SceneCard[],
   edges: SceneEdge[],
   generations: Readonly<Record<string, Generation>>,
-  listed?: Set<SceneRef>, // 받으면 List 로 온 참조를 담는다(reconcileRefs 가 List 차례 자리에 끼움)
+  listed?: Set<SceneRef>, // 받으면 List·Comfy 로 온 참조를 담는다(reconcileRefs 가 그 차례 자리에 끼움)
   onReference?: OnReference,
 ): SceneRef[] {
   const byId = new Map(cards.map(card => [card.id, card] as const));
@@ -30,7 +30,7 @@ function gatherResolvedReferences(
 ): SceneRef[] {
   const sources = incoming.map(edge => byId.get(edge.from))
     .filter((card): card is SceneCard => !!card &&
-      (card.kind === "reference" || card.kind === "generation" || card.kind === "kt" || card.kind === "list" || card.kind === "render"))
+      (card.kind === "reference" || card.kind === "generation" || card.kind === "kt" || card.kind === "comfy" || card.kind === "list" || card.kind === "render"))
     .sort((a, b) => a.y !== b.y ? a.y - b.y : a.x - b.x);
   const refs: SceneRef[] = [];
   const seen = new Set<string>();
@@ -58,7 +58,11 @@ function gatherResolvedReferences(
   for (const source of sources) {
     if (source.kind === "reference" && source.refs) refs.push(...tagged(source, source.refs));
     else if (source.kind === "generation" || source.kind === "kt") addGeneration(source);
-    else if (source.kind === "list") {
+    else if (source.kind === "comfy") {
+      const start = refs.length;
+      comfyResultCards(source).forEach(addGeneration);
+      refs.slice(start).forEach(ref => listed?.add(ref)); // 자료가 늦게 와도 제자리에 끼운다
+    } else if (source.kind === "list") {
       const inputs = collectListInputs(source.id, byId, resolved);
       for (const item of listGenItems(inputs, byId, generations)) {
         const start = refs.length;

@@ -384,7 +384,9 @@ export type ComfyOutput = { kind: "image" | "video" | "text"; url?: string; text
 export type ComfyOutputsById = Record<string, ComfyOutput[]>;
 // 배치 병렬·짝 실행의 1묶음 — 카드 1개를 그 comfy 실행 결과(overlay)와 짝지어 1장 생성한다.
 //  batchIndex = 몇 번째 복사본인지(0..N-1). SceneBoard 오케스트레이터가 만들어 App.generateCardRuns 로 넘긴다.
-export type SceneGenerationRun = { batchIndex: number; cardId: string; comfyOutputsById: ComfyOutputsById };
+export type SceneGenerationRun = { batchIndex: number; cardId: string; comfyOutputsById: ComfyOutputsById; refSlots?: GenerationRefSlot[] };
+// 누른 순간의 참조 자리 — comfyId 가 있으면 그 Comfy 의 이번 결과로 갈아 끼울 자리(sceneGenerationInputs).
+export type GenerationRefSlot = { ref: SceneRef; comfyId?: string };
 
 // 출력셋 → 텍스트/미디어 추출(순수). 카드/오버레이 어느 쪽 출력이든 같은 규칙으로 뽑는다.
 export function comfyOutputTextsFrom(outputs: ComfyOutput[]): string[] {
@@ -416,6 +418,35 @@ export function comfyOutputMedia(
   overlay?: ComfyOutputsById,
 ): { url: string; kind: "image" | "video" }[] {
   return comfyOutputMediaFrom(outputsOf(card, overlay));
+}
+
+/** Text·New 에 직접 이은 Comfy 가 생성 카드처럼 내놓는 저장된 결과. 글 전용 워크플로거나 저장이 덜 된 실행이면 빈 목록. */
+export function comfyResultCards(card: SceneCard): SceneCard[] {
+  const declared = comfyDeclaredKinds(card.comfyCfg?.content);
+  const genId = card.genId || variantIds(card).slice(-1)[0]; // 대표 — ComfyCard 와 같은 규칙
+  if (!genId || (declared.text && !declared.media)) return [];
+  const latest = (card.comfyCfg?.outputs || []).filter((o) => o.kind !== "text").map((o) => o.saved_generation_id);
+  if (latest.some((id) => !id)) return [];
+  const own = variantIds(card);
+  // 대표가 최신 실행의 것이면 그 실행 결과 전부(카드에서 뺀 것은 제외), 옛 결과를 골랐으면 그 하나
+  return (latest.includes(genId) ? [...new Set(latest as string[])].filter((id) => own.includes(id)) : [genId]).map((id) => ({ ...card, genId: id }));
+}
+
+/** Text·New 로 들어가는 글 — 그림·영상을 낸 Comfy 는 실제 글 출력만 준다(입력 프롬프트로 대신하지 않는다). */
+export function linkedTextOf(
+  cardId: string,
+  cardsById: Map<string, SceneCard>,
+  edges: SceneEdge[],
+  seen: Set<string> = new Set(),
+  overlay?: ComfyOutputsById,
+): string {
+  const card = cardsById.get(cardId);
+  if (card?.kind === "comfy") {
+    const declared = comfyDeclaredKinds(card.comfyCfg?.content);
+    if ((declared.media || !declared.text) && (variantIds(card).length > 0 || comfyOutputMedia(card, overlay).length > 0))
+      return comfyOutputTexts(card, overlay).join("\n");
+  }
+  return effectiveTextOf(cardId, cardsById, edges, seen, overlay);
 }
 
 // View 직접 연결이 읽는 출력. url 없이 저장된 출력(주소를 남기기 전 dev 가 저장한 것)은 생성물 자료로 풀고, 자료가 없으면 건너뛴다.
@@ -941,8 +972,9 @@ export function incomingTextOf(
     .filter((e) => e.to === cardId)
     .map((e) => ({ e, c: cardsById.get(e.from) }))
     .filter((x): x is { e: SceneEdge; c: SceneCard } => !!x.c);
+  const textOf = cardsById.get(cardId)?.kind === "text" ? linkedTextOf : effectiveTextOf;
   return sortByOrder(incoming)
-    .map((s) => effectiveTextOf(s.c.id, cardsById, edges, seen, overlay))
+    .map((s) => textOf(s.c.id, cardsById, edges, seen, overlay))
     .filter((t) => t.trim())
     .join("\n");
 }
@@ -1504,7 +1536,10 @@ export function collectGenText(
   // effectiveTextOf 가 텍스트 노드의 연결된 텍스트 입력(comfy→텍스트 체인)까지 펼쳐 준다.
   const blocks: string[] = [];
   for (const s of srcs) {
-    const t = effectiveTextOf(s.id, cardsById, edges, new Set(), overlay);
+    // 미디어를 만드는 Comfy 를 직접 이으면 결과가 나오기 전에도 그 입력 프롬프트를 이 카드의 글로 쓰지 않는다
+    const t = s.kind === "comfy" && comfyDeclaredKinds(s.comfyCfg?.content).media
+      ? comfyOutputTexts(s, overlay).join("\n")
+      : linkedTextOf(s.id, cardsById, edges, new Set(), overlay);
     if (t.trim()) blocks.push(t);
   }
   return { text: blocks.join("\n"), count: blocks.length };
@@ -1520,13 +1555,14 @@ export function collectGenRefs(
   cardsById: Map<string, SceneCard>,
   edges: SceneEdge[],
   overlay?: ComfyOutputsById,
+  owners?: Map<SceneRef, string>, // 받으면 참조마다 그것을 낸 Comfy 를 담는다
 ): SceneRef[] {
   const srcs = edges
     .filter((e) => e.to === genId)
     .map((e) => ({ e, c: cardsById.get(e.from) }))
     .filter(
       (x): x is { e: SceneEdge; c: SceneCard } =>
-        x.c?.kind === "comfy" || x.c?.kind === "list",
+        x.c?.kind === "comfy" || x.c?.kind === "list" || (!!overlay && x.c?.kind === "render"),
     );
   const out: SceneRef[] = [];
   const seen = new Set<string>();
@@ -1538,18 +1574,25 @@ export function collectGenRefs(
       const key = `${c.id}|${m.url}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({
+      const ref: SceneRef = {
         file_path: m.url,
         type: m.kind,
         name: c.comfyCfg?.name || "Comfy",
         thumb: m.kind === "image" ? m.url : null,
         source_gen_id: null,
-      });
+      };
+      owners?.set(ref, c.id);
+      out.push(ref);
     }
   };
   for (const s of sortByOrder(srcs)) {
     if (s.c.kind === "comfy") {
-      pushComfyMedia(s.c);
+      if (overlay || !comfyResultCards(s.c).length) pushComfyMedia(s.c); // 저장된 결과는 아래 List 경유와 같이 card.refs 가 담당한다
+    } else if (s.c.kind === "render") {
+      // 이번 실행 결과라 저장 이력(genIds)과 상관없이 모은다 — 저장된 결과는 card.refs 가 담당한다
+      const inputs = edges.filter((e) => e.to === s.c.id).map((e) => ({ e, c: cardsById.get(e.from) }))
+        .filter((x): x is { e: SceneEdge; c: SceneCard } => x.c?.kind === "comfy");
+      for (const { c } of sortByConnectionOrder(inputs)) pushComfyMedia(c);
     } else {
       // list 경유 — generation-list(와 레퍼런스+생성물로 섞인 레퍼런스 리스트) 안의 comfy 항목만 미디어로 편다(순수 generation
       //  카드·레퍼런스 카드는 다른 경로).
@@ -1686,7 +1729,8 @@ function resolveEdgeRoleWithContext(
   // 텍스트 노드 입력: 텍스트를 주는 소스(comfy 텍스트·텍스트 노드·텍스트 리스트)면 텍스트색(보라),
   // 레퍼런스(레퍼런스 카드·생성물·레퍼런스 리스트)면 파랑.
   if (to?.kind === "text") {
-    if (from?.kind === "comfy" || from?.kind === "text") return "text";
+    if (from?.kind === "comfy") return comfyResultCards(from).length ? "ref" : "text";
+    if (from?.kind === "text") return "text";
     if (from?.kind === "list" && edges)
       return (context
         ? collectRoleListInputs(from.id, cardsById, edges, context)

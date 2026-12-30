@@ -13,7 +13,7 @@ import { thumbOf } from "./media";
 import { ownEntry } from "./ownEntry";
 import type { refServerStatus } from "./sceneAssetRelink";
 import { CARD_W } from "./sceneDerive";
-import { collectListInputs, collectRenderGenCardIds, effectiveTextOf, listGenItems, listPreviewIds, listRepresentative, listResultIds } from "./sceneEdges";
+import { collectListInputs, collectRenderGenCardIds, comfyResultCards, effectiveTextOf, linkedTextOf, listGenItems, listPreviewIds, listRepresentative, listResultIds } from "./sceneEdges";
 import { refMediaType, refThumbSrc } from "./sceneMedia";
 import { shownVariantIds, variantIds, type SceneCard, type SceneEdge } from "./scenes";
 import { isDraftGeneration, normalizeSeedanceDraftParams } from "./seedanceDraft";
@@ -95,14 +95,19 @@ function textView(card: SceneCard, ctx: BoardBuildContext): { text: string; thum
     counters[t] = (counters[t] || 0) + 1;
     thumbs[`@${t}${counters[t]}`] = thumb || null;
   };
+  const seen = new Map<string, boolean>();
   const addGenRef = (gc?: SceneCard) => {
     const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
     const gen = generationForCard(gc, gid ? ownEntry(ctx.genData, gid) : undefined);
-    if (gid && !ctx.genMissing(gid) && !gen?.deleted) addRef(gen?.assets?.[0]?.type, gen ? thumbOf(gen, 128) : null);
+    const key = `${gid}\n${gen?.assets?.[0]?.file_path}`, comfy = gc?.kind === "comfy"; // textNodeRefs 와 같은 규칙
+    if (!gid || ctx.genMissing(gid) || gen?.deleted || (seen.has(key) && (comfy || seen.get(key))) || (comfy && gen && !gen.assets?.length)) return;
+    seen.set(key, comfy);
+    addRef(gen?.assets?.[0]?.type, gen ? thumbOf(gen, 128) : null);
   };
   for (const s of srcs) {
     if (s.kind === "reference") (s.refs || []).forEach((r) => addRef(r.type, refThumbSrc(r)));
     else if (s.kind === "generation" || s.kind === "kt") addGenRef(s);
+    else if (s.kind === "comfy") comfyResultCards(s).forEach(addGenRef);
     else if (s.kind === "list") {
       const li = collectListInputs(s.id, ctx.cardsById, ctx.resolvedEdges);
       for (const item of listGenItems(li, ctx.cardsById, ctx.genData, ctx.genMissing)) {
@@ -112,7 +117,7 @@ function textView(card: SceneCard, ctx: BoardBuildContext): { text: string; thum
     }
   }
   const own = card.text || "";
-  const incoming = own.trim() ? "" : srcs.map((s) => effectiveTextOf(s.id, ctx.cardsById, ctx.resolvedEdges)).filter((t) => t.trim()).join("\n");
+  const incoming = own.trim() ? "" : srcs.map((s) => linkedTextOf(s.id, ctx.cardsById, ctx.resolvedEdges)).filter((t) => t.trim()).join("\n");
   return { text: own.trim() ? own : incoming, thumbs };
 }
 const mediaOf = (type: string | undefined): Media => (type === "video" ? "video" : type === "audio" ? "audio" : "image");
