@@ -176,10 +176,14 @@ export function applyCanvasEdit(
     case "editCardPrompt":
       if (!patchCard(command.cardId, card => ({ ...card, prompt: command.prompt }))) return null;
       policy = "deferred"; break;
-    case "editNodeText":
+    case "editNodeText": {
       if (cards.some(card => card.id === command.cardId && isLockedNote(card))) return null;
+      const before = cards.find(card => card.id === command.cardId);
       if (!patchCard(command.cardId, card => ({ ...card, text: command.text }))) return null;
+      // Text 가 채워지거나 비면 New 가 번호를 따를 Text 가 바뀐다(references.ts textOrder)
+      if (before?.kind === "text" && !before.text?.trim() !== !command.text.trim()) cards = withRefs(cards);
       policy = "deferred"; break;
+    }
     case "editSetTags":
       if (!patchCard(command.cardId, card => ({ ...card, setCfg: { ...(card.setCfg || {}), tagsText: command.tagsText } }))) return null;
       policy = "deferred"; break;

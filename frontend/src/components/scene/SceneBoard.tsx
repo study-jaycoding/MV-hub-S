@@ -112,6 +112,7 @@ import {
   computeBridgeEdges,
   buildGenerationExecutionPlan,
   type SceneGenerationRun,
+  comfyOutputTexts,
   comfyTextKeys,
   comfyBound,
   comfyInputPorts,
@@ -2188,8 +2189,10 @@ export function SceneBoard({
   const genRefSourceSig = useMemo(
     () =>
       cards
-        .filter((c) => c.kind === "generation" || ((c.kind === "comfy" || c.kind === "kt") && !!(c.genIds?.length || c.genId)))
-        .map((c) => `${c.id}:${c.genId || ""}:${(c.genIds || []).join(",")}`)
+        // Comfy 의 글이 도착하면 New 가 번호를 따를 Text 가 바뀐다(references.ts textOrder)
+        .filter((c) => c.kind === "generation" || ((c.kind === "comfy" || c.kind === "kt") && !!(c.genIds?.length || c.genId)) ||
+          (c.kind === "comfy" && comfyOutputTexts(c).length > 0))
+        .map((c) => `${c.id}:${c.genId || ""}:${(c.genIds || []).join(",")}${c.kind === "comfy" && comfyOutputTexts(c).length ? ":t" : ""}`)
         .join("|"),
     [cards],
   );
