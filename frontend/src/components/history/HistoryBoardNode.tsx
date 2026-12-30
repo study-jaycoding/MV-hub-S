@@ -14,7 +14,7 @@ import { ReviewPicker } from "../generation/ReviewPicker";
 import { FinalStar } from "../generation/reviewOptions";
 import { RecoveryMemo } from "../generation/RecoveryMemo";
 import { InfoIcon } from "../common/ViewIcons";
-import { isKtResult } from "../../lib/ktResult";
+import { ktPreviewLoaded, checkKtPreview, isKtResult } from "../../lib/ktResult";
 import { ResultMark } from "../KtResultMark";
 import { isKtDraft, resultMark } from "../../lib/resultOrigin";
 import { isDraftGeneration } from "../../lib/seedanceDraft";
@@ -79,6 +79,7 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
   const sButtonRef = useRef<HTMLButtonElement>(null);
   const picking = sConfirm?.id === generation.id; // S 옆에 창이 떠 있다 — 이 노드만 흐려진다
   const asset = generation.assets[0];
+  const pendingPath = isKtResult(asset?.file_path) ? asset?.file_path : undefined;
   const thumb = thumbOf(generation);
   // 판정은 lib/boardFilters — '생성 결과' 창도 같은 기준을 쓴다(창은 필터에 안 맞으면 걸러 내고, 폴더 밖이면 흐리게).
   const origin = resultMark(generation);
@@ -153,6 +154,8 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
         isVideo={asset?.type === "video"}
         isAudio={asset?.type === "audio"}
         src={asset?.file_path}
+        onLoad={pendingPath ? () => ktPreviewLoaded(pendingPath) : undefined}
+        onError={pendingPath ? () => void checkKtPreview(pendingPath) : undefined}
         keep // 씬을 다시 열 때 그림이 늦게 차지 않게(lib/keptThumbs)
         fallback={
           <span className={"linb-ph status-" + generation.status + (isRecoveryRequired(generation) ? " recovery" : "")} title={generationStatusTitle(
@@ -183,7 +186,7 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
           style={generation.is_final ? undefined : { background: generation.color || undefined }}
         />
       )}
-      <ResultMark origin={origin} pending={isKtResult(asset?.file_path)} />
+      <ResultMark origin={origin} pending={!!pendingPath} />
       {folderChip && (
         // 라이브러리 카드 아래 변의 이름표와 같은 부품(generations.css .card-bottom·.card-folder.static) — 누를 수 없고
         //  클릭·더블클릭·끌기는 노드(카드)로 통과한다. 놓는 자리·단추 비킴은 scene.css

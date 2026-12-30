@@ -20,6 +20,7 @@ import { isKtDraft, resultMark } from "../lib/resultOrigin";
 import { isDraftGeneration } from "../lib/seedanceDraft";
 import { upscaleBadge } from "../lib/upscaleModels";
 import { MediaThumbnail } from "./MediaThumbnail";
+import ktLogo from "../assets/kt-logo.svg";
 import comfyLogo from "../assets/comfy-logo.svg";
 import resolveLogo from "../assets/davinci-resolve.png";
 import { resolveUsageKey, useResolveUsage } from "../lib/resolveUsage";
@@ -781,15 +782,15 @@ function GenerationCardImpl({
   // ── 그리드 모드 ── 정사각 썸네일 + 하단 컬러/S·T·C 바(에셋 파트와 동일). 액션은 호버 오버레이.
   // comfy 실행 중 임시 카드(프론트 전용) — 완전 비인터랙티브(드래그·오버레이·선택·액션 없음)로 렌더해
   //  가짜 id 가 삭제/배정/태그 등 어떤 API 로도 흘러가지 않게 한다. Comfy 로고로 '지금 comfy 생성중' 표시.
-  if (gen._comfyPending) {
+  if (gen._comfyPending || gen._ktPending) {
     return (
       <div className={"card card-grid" + (fill ? "" : " contain")}>
         <div className="card-clip">
         <div className="card-thumb">
           <div className="thumb-placeholder status-running">
             <span className="gen-generating gen-comfy-pending">
-              <img src={comfyLogo} alt="Comfy" className="gen-comfy-logo" />
-              <span className="gen-generating-label">{t("생성 중")}</span>
+              <img src={gen._ktPending ? ktLogo : comfyLogo} alt={gen._ktPending ? "KT" : "Comfy"} className="gen-comfy-logo" />
+              <span className="gen-generating-label">{t(gen._ktPending ?? "생성 중")}</span>
             </span>
           </div>
         </div>

@@ -6,6 +6,7 @@ import { getAccountNamespace, subscribeAccountContext } from "./accountScope";
 import { fetchBlob } from "./download";
 import { authFormHeaders, HttpError, throwHttpError, withRequestTimeout } from "./http";
 import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_FRAMES_FEATURE, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_RESULT_FEATURE, KT_SET_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
+import { activeKtRuns } from "./sceneKt";
 import { KT_FRAMES_UNAVAILABLE, KT_MEDIA_UNAVAILABLE, KT_SET_UNAVAILABLE, ktChosen, ktLibraryCount, ktLibraryVideo, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
 import { seedPending, observeStatus } from "./sceneRecentDoneStore";
 import { mediaFileName, refMediaSrc } from "./sceneMedia";
@@ -218,6 +219,25 @@ export function attachKtResults(scene: string, card: string, attempts: KtAttempt
   }
 }
 
+let attemptVersion = 0;
+let completedVersion = 0;
+export const ktCompletedVersion = () => completedVersion;
+export const ktAttemptVersion = () => attemptVersion;
+export function ktPendingCards() {
+  const cards = new Map<string, string>();
+  for (const { key, run } of activeKtRuns()) {
+    cards.set(key, run.state === "waiting" ? "차례 기다리는 중" : run.state === "filling" ? "접수 중" : "생성 중");
+  }
+  // 카드가 닫힌 뒤에는 단건 조회가 실행 기록보다 먼저 끝난다.
+  for (const items of results.values()) {
+    for (const item of items) {
+      if (!item.id) continue;
+      if (item.state === "accepted" && !item.unasked) cards.set(item.id, "생성 중");
+      else cards.delete(item.id);
+    }
+  }
+  return Array.from(cards, ([id, label]) => ({ id, label }));
+}
 const resultListeners = new Set<() => void>();
 export function subscribeKtAttempts(fn: () => void) {
   resultListeners.add(fn);
@@ -231,8 +251,14 @@ function rememberKtAttempt(link: AttemptLink, attempt: KtAttempt) {
   const key = JSON.stringify([link.scene_id, link.card_id]);
   const before = results.get(key) ?? [];
   // 늦게 온 접수 응답은 이미 받은 완료를 되돌리지 않는다 — 새 접수였다는 판정만 다시 적는다
-  const done = attempt.state === "accepted" && before.find(item => item.id === attempt.id && item.state === "done");
-  results.set(key, [...before.filter(item => item.id !== attempt.id), { ...(done || attempt), restored: !attempt.id || !fresh.has(attempt.id) }]);
+  const prior = before.find(item => item.id === attempt.id);
+  if (attempt.state === "done" && prior?.state !== "done" && (prior || (attempt.id && fresh.has(attempt.id)))) {
+    completedVersion += 1;
+  }
+  const newer = attempt.state === "accepted" && prior &&
+    (prior.state !== "accepted" || (attempt.unasked && !prior.unasked)) ? prior : attempt;
+  results.set(key, [...before.filter(item => item.id !== attempt.id), { ...newer, restored: !attempt.id || !fresh.has(attempt.id) }]);
+  attemptVersion += 1;
   resultListeners.forEach(fn => fn());
 }
 let context = 0;
@@ -248,6 +274,7 @@ subscribeAccountContext(() => {
   results.clear();
   checks.clear();
   fresh.clear();
+  attemptVersion += 1;
   resultListeners.forEach(fn => fn());
 });
 // 복원 목록을 먼저 전부 알리고 담기는 기존 단건 조회(서버의 계정·DB 재검사)로 한 건씩 잇는다.
@@ -328,7 +355,10 @@ export async function refreshKtAttempt(scene_id: string, card_id: string, id: st
   }
   const attempt = await pending;
   if (start !== context || account !== getAccountNamespace()) return null;
-  if (attempt?.state === "accepted") sawRunning(attempt);
-  else if (attempt) rememberKtAttempt({ scene_id, card_id }, attempt);
+  if (attempt?.state === "accepted") {
+    sawRunning(attempt);
+    if (ktAttempts(scene_id, card_id)?.some(item => item.id === id && item.unasked && !attempt.unasked))
+      rememberKtAttempt({ scene_id, card_id }, attempt);
+  } else if (attempt) rememberKtAttempt({ scene_id, card_id }, attempt);
   return attempt;
 }

@@ -1352,7 +1352,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
       }
       setMention(null);
       histIdxRef.current = -1;
-      if (!keepsOriginal && resultOrigin(g) === "kt") flashMsg("프롬프트를 넣었어요 · 모델이 바뀌었어요");
+      if (!keepsOriginal && resultOrigin(g) === "kt") flashMsg(translate("프롬프트를 넣었어요 · 모델이 바뀌었어요"));
       return true;
     } catch (err) {
       if (current()) setError(String(err));

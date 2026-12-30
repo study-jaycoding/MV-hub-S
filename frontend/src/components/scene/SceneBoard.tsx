@@ -265,7 +265,6 @@ import { ComfyCard } from "./cards/ComfyCard";
 import { ModelCard } from "./cards/ModelCard";
 import { InputCard } from "./cards/InputCard";
 import { HeadCard } from "./cards/HeadCard";
-import { KtCardResult } from "../KtResultMark";
 import { KtCard } from "./cards/KtCard";
 import { ViewCard } from "./cards/ViewCard";
 import { CARD_H, CARD_W, inkOn } from "./sceneColors";
@@ -4144,6 +4143,21 @@ export function SceneBoard({
     const { hideFailed: _, ...filters } = nodeFilters;
     return { disabledIds, ...filters };
   }, [disabledIds, nodeFilters]);
+  const resultHist = {
+    ...historyFilters,
+    hideFailed: nodeFilters.hideFailed,
+    sConfirm,
+    canFinalize,
+    onSClick: onNodeSClick,
+    onSConfirmYes: onNodeSConfirmYes,
+    onSConfirmNo: onNodeSConfirmNo,
+    onInfo,
+    onRegenerate,
+    onTag: onSetTags ? onNodeTag : undefined,
+    onOpenComments,
+    onOpenFolder: onOpenFolder ? onNodeFolder : undefined,
+    onItemMenu: onItemMenu ? onNodeItemMenu : undefined,
+  };
   const cullFocusedCard = document.activeElement?.closest<HTMLElement>(".scene-card[data-id]");
   const cullFocusedId = cullFocusedCard && scrollRef.current?.contains(cullFocusedCard) ? cullFocusedCard.dataset.id : undefined;
   const cullFitId = fitCardIdRef.current;
@@ -5466,7 +5480,7 @@ export function SceneBoard({
             applyCardWorkspace: onWorkspaceCommand ? cardFns.applyCardWorkspace : undefined, // 있을 때만 — 카드가 '있나'를 본다
             close: cardFns.closeTagEdit,
           };
-          const showNode = !!g && String(g.status) === "done"; // 완료 → 히스토리 카드로 표시
+          const showNode = card.kind === "kt" ? !!tagGeneration?.assets?.length && !tagGeneration.deleted : !!g && String(g.status) === "done"; // 완료 → 히스토리 카드로 표시
           // 빨간 테두리 = 서버 원본과 연결 안 됨 — 서버 어디에도 없음·판정 보류(Jay 2026-09-30: 후보 여럿·사본도 빨강).
           //  '이 PC 에만'(가진 사람)은 오른쪽 위 마크만(Jay 2026-09-29, 09-30 유지), 판정 못 끝냄(incomplete)은 빨강 아님.
           const missingHere = (refs: SceneRef[] | undefined) =>
@@ -5746,15 +5760,14 @@ export function SceneBoard({
                 />
               ) : card.kind === "kt" ? (
                 <>
-                  <KtCardResult.Provider value={tagGeneration ?? undefined}>
-                    <KtCard missingIds={missingIds} card={card} sceneId={cardsSceneId} cardsById={cardsById} edges={edges} laneDelta={laneDelta}
-                      workspace={workspaceContext} generations={genData} onPreview={getNodePreview(card.id)}
-                      onOutPortDown={cardFns.onOutPortDown} variantCount={variantBadgeCount(card, genData, isGenGone)} onVariants={() => setCardMenu(card.id)}
-                      onResults={showObjectToolbar ? (ids, restored) => cardsSceneIdRef.current === cardsSceneId
-                        && commitDocument({ type: "addKtResults", cardId: card.id, ids, restored }) : undefined}
-                      open={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0}
-                      onConfig={(cardId, patch) => { commitDocument({ type: "editKtConfig", cardId, patch }); }} />
-                  </KtCardResult.Provider>
+                  <KtCard hist={resultHist} editable={cardEditAllowed && !switchingRef.current} sel={sel} width={widthOf(card)} height={heightOf(card)} fill={fill}
+                    missingIds={missingIds} card={card} sceneId={cardsSceneId} cardsById={cardsById} edges={edges} laneDelta={laneDelta}
+                    workspace={workspaceContext} generations={genData} onPreview={getNodePreview(card.id)}
+                    onOutPortDown={cardFns.onOutPortDown} variantCount={variantBadgeCount(card, genData, isGenGone)} onVariants={() => setCardMenu(card.id)}
+                    onResults={showObjectToolbar ? (ids, restored) => cardsSceneIdRef.current === cardsSceneId
+                      && commitDocument({ type: "addKtResults", cardId: card.id, ids, restored }) : undefined}
+                    open={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0}
+                    onConfig={(cardId, patch) => { commitDocument({ type: "editKtConfig", cardId, patch }); }} />
                   {tagGeneration && tagEdit.active && <ResultTagEditor g={tagGeneration} tagEdit={tagEdit} />}
                 </>
               ) : card.kind === "stroke" ? (
@@ -5791,21 +5804,7 @@ export function SceneBoard({
                   laneDelta={laneDelta}
                   getNodePreview={getNodePreview}
                   lastViewed={genViews.lastCardId === card.id}
-                  hist={{
-                    ...historyFilters,
-                    hideFailed: nodeFilters.hideFailed,
-                    sConfirm,
-                    canFinalize,
-                    onSClick: onNodeSClick,
-                    onSConfirmYes: onNodeSConfirmYes,
-                    onSConfirmNo: onNodeSConfirmNo,
-                    onInfo,
-                    onRegenerate,
-                    onTag: onSetTags ? onNodeTag : undefined,
-                    onOpenComments,
-                    onOpenFolder: onOpenFolder ? onNodeFolder : undefined,
-                    onItemMenu: onItemMenu ? onNodeItemMenu : undefined,
-                  }}
+                  hist={resultHist}
                   actions={{
                     setCardMenu,
                     setCardBatch: cardFns.setCardBatch,

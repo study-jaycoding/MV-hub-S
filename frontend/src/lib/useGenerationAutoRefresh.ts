@@ -21,7 +21,7 @@ function isActive(g: Generation): boolean {
 // 처리 중 카드가 바뀌었나 — 바뀌었거나 확인할 수 없으면(오류·시간 초과·끊김) true. 실패를 '바뀜 없음'으로 보지 않는다.
 export async function activeGenerationsChanged(generations: Generation[], tab: Filters["tab"], stop?: AbortSignal): Promise<boolean> {
   const active = generations.filter(isActive);
-  if (!active.length || active.some((g) => g._comfyPending)) return true; // 임시 Comfy 카드는 서버에 없다 — 목록으로 맞춘다
+  if (!active.length || active.some((g) => g._comfyPending || g._ktPending)) return true; // 임시 Comfy 카드는 서버에 없다 — 목록으로 맞춘다
   const controller = new AbortController();
   const abort = () => controller.abort();
   const timer = setTimeout(abort, ACTIVE_CHECK_TIMEOUT_MS);

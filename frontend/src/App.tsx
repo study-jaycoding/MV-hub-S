@@ -7,7 +7,8 @@ import { McpScreenNotice } from "./components/mcp/McpScreenNotice";
 import { CanvasWriterStatus } from "./components/CanvasWriterStatus";
 import { CanvasRestoreNotice } from "./components/scene/CanvasRestoreNotice";
 import { useSceneWriter } from "./lib/sceneWriter";
-import { watchKtAttempts } from "./lib/ktApi";
+import { ktRunVersion, subscribeKtRuns } from "./lib/sceneKt";
+import { ktCompletedVersion, ktPendingCards, subscribeKtAttempts, ktAttemptVersion, watchKtAttempts } from "./lib/ktApi";
 import { useLibraryAuthKey } from "./lib/accountIdentity";
 import { getAccountNamespace } from "./lib/accountScope";
 import { captureSubmissionScope, configureOperationContext, watchOperationContext } from "./app/operationContext";
@@ -16,7 +17,7 @@ import { resultOrigin } from "./lib/resultOrigin";
 import { canFinishDraft, draftRequestKey, type DraftResolution } from "./lib/seedanceDraft";
 import { useDraftRequests } from "./lib/useDraftRequests";
 // 앱 루트: 탭·필터 상태, 데이터 로딩, WebSocket 진행률, 액션 오케스트레이션.
-import { cloneElement, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { cloneElement, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 // 코드 스플리팅 — 드물게 여는 구성보드는 지연 로드해 초기 번들에서 분리.
 // 씬 카드가 선택되지 않았을 때의 트레이 바인딩 refs — 렌더마다 같은 참조여야 한다(아래 trayBinding 주석).
 const EMPTY_SCENE_REFS: SceneRef[] = [];
@@ -1521,17 +1522,31 @@ export default function App() {
     return pool.gens.filter((g) => !g.deleted && g.project_id === cutScope.projectId && folderUnder(g.folder_path ?? "", cutScope.parent));
   }, [narrowing, cutScope, poolCtx]);
   const visibleGens = narrowed ?? gens;
-  // comfy 실행 중이면 '내 작업' 탭 그리드 맨 앞에 임시 생성중 카드(Comfy 로고). 서버 미저장 — 실행 끝나면 사라지고
-  //  실제 저장물이 reload 로 들어온다. tab=my 에서만(내 로컬 실행이므로 팀 탭엔 안 띄운다).
-  const comfyPlaceholders = useMemo<Generation[]>(() => {
-    if (filters.tab !== "my" || !comfyRunning.length) return [];
+  const ktRuns = useSyncExternalStore(subscribeKtRuns, ktRunVersion);
+  const ktAttemptsRevision = useSyncExternalStore(subscribeKtAttempts, ktAttemptVersion);
+  const ktRunning = useMemo(() => ktPendingCards(), [ktRuns, ktAttemptsRevision, account]);
+  // 닫힌 캔버스는 결과를 붙일 때의 완료 알림을 못 받는다. 여러 요청 중 하나만 끝나도 목록을 읽는다.
+  const completedKt = useSyncExternalStore(subscribeKtAttempts, ktCompletedVersion);
+  const previousKt = useRef(completedKt);
+  useEffect(() => {
+    if (previousKt.current === completedKt) return;
+    previousKt.current = completedKt;
+    void reload();
+  }, [completedKt, reload]);
+  // 내 작업에서만 서버에 없는 실행 카드를 격자 맨 앞에 붙인다.
+  const pendingCards = useMemo<Generation[]>(() => {
+    if (filters.tab !== "my" || (!comfyRunning.length && !ktRunning.length)) return [];
     const now = new Date();
     const created = now.toISOString().slice(0, 19).replace("T", " "); // "YYYY-MM-DD HH:MM:SS"(UTC) — 그룹핑 정합
-    return comfyRunning.map((c) => ({
-      id: "comfy-pending:" + c.id,
+    const running = [
+      ...ktRunning.map(item => ({ id: "kt-pending:" + item.id, name: "KT", label: item.label })),
+      ...comfyRunning.map(item => ({ id: "comfy-pending:" + item.id, name: item.name || "Comfy", label: undefined })),
+    ];
+    return running.map((c) => ({
+      id: c.id,
       worker_id: "",
       worker_name: null,
-      prompt: c.name || "Comfy",
+      prompt: c.name,
       display_prompt: null,
       model: null,
       params: null,
@@ -1560,9 +1575,10 @@ export default function App() {
       is_mine: true,
       project_id: null,
       deleted: false,
-      _comfyPending: true,
+      _comfyPending: !c.label,
+      _ktPending: c.label,
     }));
-  }, [filters.tab, comfyRunning, account]);
+  }, [filters.tab, comfyRunning, ktRunning, account]);
   // comfy 실행이 방금 끝났으면(1개↑→0) reload 로 저장된 결과를 당겨 placeholder→실제 카드 전환 간극을 줄인다.
   const prevComfyRunningRef = useRef(0);
   useEffect(() => {
@@ -1584,9 +1600,9 @@ export default function App() {
   const gridGens = useMemo(() => {
     if (resolveOnly && (cutOwns || finalOnly)) return NO_GENERATIONS;
     const shown = filterDisabledGenerations(visibleGens, effectiveDisabled, grayOn);
-    const combined = [...comfyPlaceholders, ...(hideFailed ? shown.filter((g) => !isFailedGeneration(g)) : shown)];
+    const combined = [...pendingCards, ...(hideFailed ? shown.filter((g) => !isFailedGeneration(g)) : shown)];
     return resolveOnly ? combined.filter(g => matchesReviewFilter(g, "resolve", resolveKeys)) : combined;
-  }, [comfyPlaceholders, visibleGens, effectiveDisabled, grayOn, hideFailed, resolveOnly, resolveKeys, cutOwns, finalOnly]);
+  }, [pendingCards, visibleGens, effectiveDisabled, grayOn, hideFailed, resolveOnly, resolveKeys, cutOwns, finalOnly]);
   // 격자 자리를 비우는 동안 — 묶음 답을 모르거나, 낱장이 될 자리인데 먼저 보일 것이 없다(위 '폴더를 옮기는 동안').
   const cutPending = cutLoading || (resolveOnly && cutOwns && cutFiltering) || (narrowing && !cutMode && gridGens.length === 0);
   // 회색 숨김을 켜면 가려지는 카드는 선택에서 뺀다(29회차 Jay "검색과 같게" — 보이는 것만 남긴다). 숨김은 gridGens 만 줄이고 gens 는 그대로라
@@ -2954,9 +2970,10 @@ export default function App() {
           loading={loading}
           onSelectedChange={(next) => {
             if (listLocked) return;
-            // comfy 임시 카드(가짜 id)는 선택에서 제외 — 전체선택/범위선택으로 삭제·배정 API 에 흘러가지 않게.
-            const clean = [...next].some((id) => id.startsWith("comfy-pending:"))
-              ? new Set([...next].filter((id) => !id.startsWith("comfy-pending:")))
+            // KT·Comfy 임시 카드(가짜 id)는 선택에서 제외 — 전체선택/범위선택으로 삭제·배정 API 에 흘러가지 않게.
+            const pending = (id: string) => id.startsWith("comfy-pending:") || id.startsWith("kt-pending:");
+            const clean = [...next].some(pending)
+              ? new Set([...next].filter((id) => !pending(id)))
               : next;
             setSelected(clean);
             // 코멘트 패널이 열려 있으면 방금 클릭한(단일 선택) 카드로 따라가 그 카드 코멘트를 바로 보여준다.

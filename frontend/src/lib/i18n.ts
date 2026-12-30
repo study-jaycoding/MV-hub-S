@@ -7,6 +7,20 @@ import { type Lang, LANG_KEY, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "KT로 만듦": "Made with KT",
+  "Comfy로 만듦": "Made with Comfy",
+  "아직 KT에만 있음": "Still only on KT",
+  "KT 카드에서 다시 만들어 주세요": "Generate again from the KT card",
+  "프롬프트를 넣었어요 · 모델이 바뀌었어요": "Prompt added · Model changed",
+  "차례 기다리는 중": "Waiting for turn",
+  "KT 목록을 읽는 중": "Reading the KT list",
+  "접수 중": "Submitting",
+  "KT에서 1080p 만들기": "Create 1080p in KT",
+  "KT 샷 열기": "Open KT shot",
+  "생성은 KT 화면에서 직접 누름": "Start generation in KT",
+  "앞 요청이 접수되면 보냄": "Sending after the previous request is accepted",
+  "저장하는 중": "Saving",
+  "저장하기 전에 지워짐": "Deleted before saving",
   "알림": "Notice",
   "나가기": "Leave",
   "관리 표에 저장하지 않은 크레딧 또는 프로젝트 설정이 있습니다. 나가면 입력이 사라집니다. 나갈까요?": "The management table has unsaved credit or project settings. Leave and discard your changes?",

@@ -447,13 +447,30 @@ export function ktFingerprint(inputs: KtInputs): string {
 // ── 실행 상태(메모리만) ──
 export type KtRunState = "waiting" | "filling" | "filled" | "queued" | "done" | "unknown" | "failed";
 /** note = 실패한 까닭 한 줄. attempt = KT 큐에 등록한 기록 번호(허브). kept = 다른 일을 하는 동안 지켜 둔 등록 상태 */
-export interface KtRun { existing?: boolean; genIds?: string[]; state: KtRunState; note?: string; attempt?: string; kept?: KtRun }
+export interface KtRun { submitting?: boolean; existing?: boolean; genIds?: string[]; state: KtRunState; note?: string; attempt?: string; kept?: KtRun }
 /** 허브가 알려 주는 등록 상태. existing = 이번에 누르지 않은 앞 기록. busy = 다른 창이 KT 창을 쓰고 있어 누르지 않음 */
 export interface KtAttempt { busy?: boolean; assignments?: Record<string, string>; restored?: boolean; unasked?: boolean; gen_ids?: string[]; state: "accepted" | "done" | "failed" | "unknown"; id?: string; note?: string; existing?: boolean }
 // 카드마다 보낸 값(지문)별로 기억한다 — 다른 값을 보낸 뒤 되돌아와도 "접수 모름"인 값을 다시 보내지 않게.
 const runs = new Map<string, Map<string, KtRun>>();
 const listeners = new Set<() => void>();
 const runKey = (sceneId: string, cardId: string) => JSON.stringify([getAccountNamespace(), sceneId, cardId]);
+let runVersion = 0;
+export const ktRunVersion = () => runVersion;
+export function activeKtRuns() {
+  const active: Array<{ key: string; run: KtRun }> = [];
+  const scope = getAccountNamespace();
+  for (const [key, byFingerprint] of runs) {
+    const [account, scene, card] = JSON.parse(key);
+    if (account !== scope) continue;
+    for (const [fingerprint, run] of byFingerprint) {
+      if (run.state === "waiting" || run.submitting) active.push({ key: JSON.stringify([scene, card, fingerprint]), run });
+      const queued = run.kept ?? run;
+      if (queued.state === "queued" && queued.attempt) active.push({ key: queued.attempt, run: queued });
+    }
+  }
+  return active;
+}
+
 export const subscribeKtRuns = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export const ktRunOf = (sceneId: string, cardId: string, fingerprint: string) => runs.get(runKey(sceneId, cardId))?.get(fingerprint);
 
@@ -461,6 +478,7 @@ export const ktRunOf = (sceneId: string, cardId: string, fingerprint: string) =>
 export const KT_FILLED_MS = 4000;
 function putKtRun(key: string, fingerprint: string, run: KtRun) {
   runs.set(key, new Map([...runs.get(key) ?? [], [fingerprint, run]]));
+  runVersion += 1;
   listeners.forEach(listener => listener());
 }
 /** KT 창은 하나다 — 한 번에 하나만 보낸다. 앞일이 어떻게 끝나든 다음이 시작한다(보내기마다 시한이 있다) */
@@ -497,6 +515,7 @@ export async function runKtFill(sceneId: string, cardId: string, inputs: KtInput
         if (map?.get(fingerprint) !== done) return; // 그사이 다시 눌렀다
         // 앞서 큐에 등록한 값이면 그 상태로 돌아간다
         runs.set(key, new Map([...map!].flatMap(([value, run]) => run !== done ? [[value, run] as const] : run.kept ? [[value, run.kept] as const] : [])));
+        runVersion += 1;
         listeners.forEach(listener => listener());
       }, KT_FILLED_MS);
     } catch (error) {
@@ -521,14 +540,14 @@ export async function runKtSubmit(sceneId: string, cardId: string, inputs: KtInp
   return takeTurn(async () => {
     try {
       const end = Date.now() + KT_BUSY_LIMIT_MS;
-      put({ state: "filling" });
+      put({ state: "filling", submitting: true });
       let attempt = await send(inputs, again);
       // busy 만 다시 보낸다 — 누르지 않은 것이 확실한 답이다. 접수를 모르면(unknown) 다시 보내지 않는다
       while (attempt.busy && !attempt.id) {
         put({ state: "waiting" });
         await new Promise(done => setTimeout(done, KT_BUSY_MS));
         if (Date.now() > end) break; // PC 가 잠들었다 깨도 늦은 요청은 보내지 않는다
-        put({ state: "filling" });
+        put({ state: "filling", submitting: true });
         attempt = await send(inputs, again, end);
       }
       put({ ...runOfAttempt(attempt), existing: attempt.existing });
