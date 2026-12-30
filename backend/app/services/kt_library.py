@@ -243,6 +243,12 @@ def _order(asset):
     return asset.get("CreateTime") or "", asset["Id"]
 
 
+class _UnreadProcessing(KtFillError):
+    def __init__(self, message, asset_id):
+        super().__init__(message)
+        self.asset_id = asset_id
+
+
 def _choose(item, found, project, group, end, recheck, uploaded=None):
     size = item.file.seek(0, 2)
     unread = None
@@ -252,19 +258,17 @@ def _choose(item, found, project, group, end, recheck, uploaded=None):
         if uploaded and _order(asset) >= _order(uploaded):
             break
         if length == size and digest == item.sha256:
-            current = _wait(asset["Id"], item, project, group, end, recheck)
-            if asset.get("UpdateTime") != current.get("UpdateTime"):
-                raise KtFillError("KT 보관함 상태가 바뀜")
-            return current
+            return _wait(asset["Id"], item, project, group, end, recheck)
         if length in (None, size) and digest is None:
             unread = asset
     if uploaded:
         return uploaded
     if unread:
-        if unread["Status"] == "Processing":
-            _wait(unread["Id"], item, project, group, end, recheck)
         name = " ".join(str(unread.get("Name") or unread["Id"]).split())[:64]
-        raise KtFillError(f"KT 보관함 원본을 읽지 못함 · {name}")
+        message = f"KT 보관함 원본을 읽지 못함 · {name}"
+        if unread["Status"] == "Processing":
+            raise _UnreadProcessing(message, unread["Id"])
+        raise KtFillError(message)
 
 
 def _upload(item, project, group, end):
@@ -288,7 +292,7 @@ def _upload(item, project, group, end):
     request = Request(f"{kt_window.KT_ORIGIN}{ROOT}/assets/upload", data=parts(), headers={
         "Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(len(head) + size + len(tail))})
     try:
-        with kt_catalog._opener.open(request, timeout=min(60, _left(end))) as answer:
+        with kt_catalog._opener.open(request, timeout=_left(end)) as answer:
             result = json.loads(answer.read(MIB))
     except (OSError, HTTPException, ValueError, RecursionError):
         raise KtFillError("KT 보관함 올리기 실패") from None
@@ -313,7 +317,8 @@ def _wait(asset_id, item, project, group, end, recheck):
 
 
 def _find(media, project, group, cache, end, recheck):
-    for attempt in range(3):
+    unread_end = None
+    for delay in (2, 4, 0):
         recheck()
         label = ""
         try:
@@ -323,9 +328,19 @@ def _find(media, project, group, cache, end, recheck):
                 selected.append(_choose(item, found, project, group, end, recheck))
             return listed, selected
         except KtFillError as error:
-            _left(end)
-            if attempt == 2:
+            if delay and isinstance(error, _UnreadProcessing):
+                if unread_end is None:
+                    unread_end = min(end, time.monotonic() + 30)
+                try:
+                    _wait(error.asset_id, item, project, group, unread_end, recheck)
+                except KtFillError:
+                    pass  # 삭제·검수 실패 여부도 다음 목록에서 다시 확인한다.
+                if time.monotonic() >= unread_end:
+                    raise KtFillError(f"{label} · {error}") from None
+            left = _left(end)
+            if not delay:
                 raise KtFillError(f"{label} · {error}" if label else str(error)) from None
+            time.sleep(min(delay, left))
 
 
 def _register(item, project, group, listed, cache, end, recheck):

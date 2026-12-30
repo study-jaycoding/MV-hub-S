@@ -33,6 +33,8 @@ def _picture(size, color="red"):
 @pytest.fixture
 def library(fake_kt, monkeypatch, tmp_path):
     monkeypatch.setattr(kt_submit, "folder", lambda _: tmp_path / "receipts")
+    sleeps = []
+    monkeypatch.setattr(kt_library, "time", SimpleNamespace(monotonic=lambda: sum(sleeps), sleep=sleeps.append))
     seen = fake_kt.seen
     data = seen["api"]
     images = (_picture((300, 300)), _picture((600, 400), "blue"))
@@ -60,7 +62,7 @@ def library(fake_kt, monkeypatch, tmp_path):
         assets.append(asset)
         add(asset, item.file.getvalue())
     fake = SimpleNamespace(data=data, assets=assets, uploads=uploads, groups=groups, limits=limits, images=images,
-                           add=add, listing=listing, originals=originals, prepared=[], downloads=[], deleted=[],
+                           add=add, listing=listing, originals=originals, prepared=[], downloads=[], deleted=[], sleeps=sleeps,
                            spec=fake_kt.spec(image=None, media=images), reply=lambda n: (200, {"Id": f"id-{n}"}))
 
     def prepare(key):
@@ -128,6 +130,31 @@ def test_upload_failure_or_unexpected_response_stops(library, reply):
     with pytest.raises(kt_window.KtFillError, match="이미지 1"):
         kt_library.prepare(library.spec, lambda: None)
     assert len(library.uploads) == 1
+
+
+def test_lost_upload_reply_reuses_video_by_content(library, monkeypatch):
+    clip = _clip()
+    spec = replace(library.spec, media=(_media("video", clip),))
+    video = dict(library.assets[0], Id="clip", AssetType="Video", Name="movie")
+    real = kt_catalog._opener.open
+    timeouts = []
+
+    def read(request, **kwargs):
+        if not isinstance(request, str) and request.full_url.endswith("/assets/upload"):
+            timeouts.append(kwargs["timeout"])
+        return real(request, **kwargs)
+
+    def lost_reply(n):
+        library.add(video, library.uploads[0]["file"])
+        library.listing(video)
+
+    monkeypatch.setattr(kt_catalog._opener, "open", read)
+    library.reply = lost_reply
+    with pytest.raises(kt_window.KtFillError, match="영상 1 · KT 보관함 올리기 실패"):
+        kt_library.prepare(spec, lambda: library.sleeps.append(1))
+    assert timeouts == [kt_library.SECONDS - sum(library.sleeps)]
+    assert kt_library.prepare(spec, lambda: None).ids == ("clip",)
+    assert len(library.uploads) == 1 and library.downloads == ["file_clip"]
 
 
 def test_processing_waits_or_times_out(library, monkeypatch):
@@ -429,7 +456,11 @@ def test_video_reuses_uploaded_id_and_only_image_goes_to_pc(api, library, monkey
 
     monkeypatch.setattr(kt_window, "fill", fill)
     monkeypatch.setattr(kt_library, "MAX_IMAGE", 10)
+    folder = kt_submit.folder("local")
+    folder.mkdir()
     for images in ([], [("a.png", library.originals["id-1"])]):
+        spec = replace(library.spec, **SPEC, media=(*library.images[:len(images)], _media("video", clip)))
+        (folder / (kt_submit._fingerprint(spec) + "-1.json")).write_text('{"state":"accepted","job_id":7}', encoding="utf-8")
         reply = api.post({**SPEC, "media": ["image"] * len(images) + ["video"]}, media=[*images, ("a.mov", clip)])
         assert reply.status_code == 200
         library.listing(video)
@@ -520,7 +551,32 @@ def test_unreadable_second_blocks_first_and_names_file(api, library):
     note = reply.json()["detail"]
     assert reply.status_code == 502 and note.startswith("이미지 2 · KT 보관함 원본을 읽지 못함 · 긴 이름 ")
     assert len(note.split(" · ")[-1]) == 64 and library.prepared == ["old"] * 3
+    assert library.sleeps == [2, 4]
     assert not library.uploads and not api.calls
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_unreadable_processing_stops_after_30_seconds(library, interrupted):
+    asset = library.assets[0]
+    asset.update(Status="Processing", Name="검수 중")
+    library.originals["id-1"] = None
+    library.listing(*library.assets)
+    if interrupted:
+        library.data[ROOT + "/assets/id-1?project_name=sha"] = lambda: (502, "") if sum(library.sleeps) == 10 else asset
+    with pytest.raises(kt_window.KtFillError, match="이미지 1 · KT 보관함 원본을 읽지 못함 · 검수 중"):
+        kt_library.prepare(library.spec, lambda: None)
+    assert sum(library.sleeps) == 30 and library.prepared.count("id-1") == (2 if interrupted else 1)
+    assert not library.uploads
+
+
+def test_matching_processing_can_finish_later_with_new_update_time(library):
+    first, second = library.assets
+    first.update(Status="Processing")
+    library.listing(first, second)
+    library.data[ROOT + "/assets/id-1?project_name=sha"] = lambda: (
+        first if sum(library.sleeps) < 31 else dict(first, Status="Active", UpdateTime="later"))
+    assert kt_library.prepare(library.spec, lambda: None).ids == ("id-1", "id-2")
+    assert sum(library.sleeps) == 31 and not library.uploads
 
 
 def test_processing_original_is_read_after_review(library, monkeypatch):

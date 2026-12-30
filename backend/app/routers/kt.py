@@ -266,7 +266,8 @@ def fill(request: Request, spec: str = Form(max_length=100_000), image: list[Upl
         if kt_window.library_media(values):
             def before_upload():
                 recheck()
-                kt_submit.check_unsubmitted(values, account)
+                if sum(item.kind == "image" for item in values.media) > 1:
+                    kt_submit.check_unsubmitted(values, account)
 
             library = kt_library.prepare(values, before_upload)
 
