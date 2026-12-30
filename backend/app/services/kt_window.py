@@ -376,13 +376,16 @@ def _give_media(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
     images = sum(item.kind == "image" for item in spec.media)
     _copy_media(tab, spec, names)
     labels = []
-    for kind, start, end in (("image", 0, images), ("video", images, len(names))):
+    framed = getattr(spec, "image_role", None) == "first_frame"  # [시작, 끝] — 역할마다 한 장씩 넣는다
+    batches = [("image", i, i + 1, role) for i, role in enumerate(kt_screens.FRAMES)] if framed else [
+        ("image", 0, images, "reference_image"), ("video", images, len(names), "reference_video")]
+    for kind, start, end, role in batches:
         if start == end:
             continue
         if screen.name == "kling":
-            _set_all(tab, {"role": "reference_" + kind})
+            _set_all(tab, {"role": role})
             _settle(tab, want, options)  # 역할을 바꾸면 KT 가 다른 칸을 되돌릴 수 있다
-        if not tab.until("giveBatch", 3, bool, kind, start, end, want):
+        if not tab.until("giveBatch", 3, bool, kind, start, end, want, role):
             raise KtFillError("KT 참고 파일 칸을 확인하세요")
         for i, name in enumerate(names[start:end], 1):
             if screen.name == "nano":
@@ -391,9 +394,9 @@ def _give_media(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
             elif screen.name == "seedream":
                 labels.append(f"【Image {i}】")
             elif screen.name == "kling":
-                labels.append(name + ("|참조 이미지" if kind == "image" else "|참조 영상"))
+                labels.append(f"{name}|{kt_screens.ROLE_NAMES[role]}")
             elif screen.name == "fal":
-                labels.append(f"Reference {kind.title()} URLs 파일 선택|{name}")
+                labels.append(f"{kt_screens.FAL_SLOTS[role]} 파일 선택|{name}")
             else:
                 labels.append("" if kind == "image" else f"【Video {i}】|{name}")
         group = None
@@ -450,7 +453,7 @@ def _give_image(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
         raise KtFillError(f"{error} · 이미지는 KT에 넘어갔을 수 있음") from None
 
 
-def _give_assets(tab: _Tab, library: Library, want: dict) -> None:
+def _give_assets(tab: _Tab, library: Library, want: dict, roles: tuple[str, ...] = ()) -> None:
     if "media" in want and json.loads(want["media"])[2] != library.group:
         raise KtFillError("KT 보관함과 영상의 Group이 다름")
     if tab.until("read", 5, lambda got: got == want) != want:
@@ -461,6 +464,14 @@ def _give_assets(tab: _Tab, library: Library, want: dict) -> None:
         want["library"] = json.dumps(library.ids[:i], separators=(",", ":"))
         if tab.until("read", 3, lambda got: got == want) != want:
             raise KtFillError(f"이미지 {i} · KT 보관함 순서나 상태가 다름")
+    rows = list(library.ids)  # 줄을 더하면 KT 가 앞 줄의 역할을 참조로 되돌린다 — 다 더한 뒤에 고른다
+    for i, (asset_id, role) in enumerate(zip(library.ids, roles)):
+        if not tab.until("setRole", 5, bool, i, asset_id, role, want):
+            raise KtFillError(f"이미지 {i + 1} · KT 보관함 입력 실패")
+        rows[i] = f"{asset_id}|{role}"
+        want["library"] = json.dumps(rows, separators=(",", ":"))
+        if tab.until("read", 3, lambda got: got == want) != want:
+            raise KtFillError(f"이미지 {i + 1} · KT 보관함 순서나 상태가 다름")
     if not _holds(tab, want):
         raise KtFillError("KT에 들어간 값이 카드와 다름")
 
@@ -497,7 +508,7 @@ def fill(spec: Spec, account: str, *, then: Optional[Callable[[_Tab, dict], None
             if library:
                 # PC 파일 칸에는 영상만 넘겨 이미지 번호가 밀리지 않게 한다.
                 want = _drive(tab, replace(spec, media=spec.media[len(library.ids):]), library)
-                _give_assets(tab, library, want)
+                _give_assets(tab, library, want, kt_screens.FRAMES if spec.image_role == "first_frame" else ())
             else:
                 want = _drive(tab, spec)
             if then:

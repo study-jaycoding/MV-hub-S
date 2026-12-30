@@ -118,8 +118,8 @@ def _check_limits(spec: kt_window.Spec, screen: kt_screens.Screen, limits: dict)
         if limit < used:
             raise kt_window.KtFillError("KT의 참고 파일 상한이 줄어듦")
 
-    if getattr(spec, "image_role", None) == "first_frame":
-        return
+    if getattr(spec, "image_role", None) == "first_frame" and (images < 2 or screen.name != "seedance"):
+        return  # Seedance 는 보관함에 올리는 시작·끝 프레임도 참조 장수로 센다
     if screen.name == "seedance" and images > 1 and limits.get("max_reference_images") is None:
         raise ValueError  # 공용 보관함에 올리기 전에 KT의 장수 제한을 확인해야 한다
     check_count(limits.get("max_reference_images"), images)

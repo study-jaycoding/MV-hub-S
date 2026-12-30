@@ -3,7 +3,7 @@
 import { gatherCanvasReferences } from "../features/canvas/api";
 import { collectListInputs, listGenItems, resolvePortEdges } from "./sceneEdges";
 import { collectSceneGenerationAssignment, type SceneGenerationAssignment } from "./sceneGenerationInputs";
-import { hubHasFeature, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_SET_FEATURE, KT_RESULT_FEATURE } from "./hubFeatures";
+import { hubHasFeature, KT_FRAMES_FEATURE, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_SET_FEATURE, KT_RESULT_FEATURE } from "./hubFeatures";
 import { getAccountNamespace } from "./accountScope";
 import type { Generation } from "../types";
 import type { SceneCard, SceneEdge, SceneRef } from "./scenes";
@@ -32,6 +32,8 @@ interface KtModel {
   modes?: readonly string[];
   limits: { image: number; video: number; total?: number };
   needsPicture?: boolean;
+  /** 시작 프레임과 함께 끝 프레임도 받는다 */
+  ends?: boolean;
   /** 글이 꼭 있어야 하는 역할 */
   needsText?: readonly KtRole[];
   /** 이 모델의 KT 화면에 더 있는 칸 */
@@ -73,16 +75,16 @@ const KLING_MODES = ["text-to-video", "image-to-video", "reference-to-video"]; /
 const FRAME = { image: 1, video: 0 }, OMNI = { image: 10, video: 5, total: 15 };
 const video = (label: string, id: KtModel["id"], rest: Partial<KtModel>): KtModel => ({ label, id, kind: "video", ratios: WIDE, resolutions: HD, roles: BOTH, limits: FRAME, seconds: [4, 30], ...rest });
 const happy = (label: string, path: string, resolutions: readonly string[]) => video(label, (_picture, role) => `alibaba/happy-wan/${path}${role === "first_frame" ? "image" : "reference"}-to-video`,
-  { limits: { image: 50, video: 10 }, resolutions, seconds: [2, 45], modes: ["generate"], needsPicture: true, needsText: BOTH });
+  { limits: { image: 50, video: 10 }, resolutions, seconds: [2, 45], modes: ["generate"], needsPicture: true, ends: true, needsText: BOTH });
 const SEEDANCE_EXTRAS = ["audio", "last_frame", "watermark", "seed"] as const;
 /** 기존 한 장 입력은 모델 목록을 못 읽어도 된다 */
 const SEEDANCE_ID = "dreamina-seedance-2-5-260628";
-const SEEDANCE = video("Seedance 2.5", () => SEEDANCE_ID, { limits: { image: 30, video: 10 }, resolutions: [...HD, "4k"], modes: ["t2v", "omni_reference"], extras: ["stage", ...SEEDANCE_EXTRAS] });
+const SEEDANCE = video("Seedance 2.5", () => SEEDANCE_ID, { limits: { image: 30, video: 10 }, resolutions: [...HD, "4k"], modes: ["t2v", "omni_reference"], ends: true, extras: ["stage", ...SEEDANCE_EXTRAS] });
 const KT_MODELS: Readonly<Record<string, KtModel>> = {
   seedance_2_5: SEEDANCE,
-  seedance_2_0: video("Seedance 2.0", () => "dreamina-seedance-2-0-260128", { limits: { image: 9, video: 3 }, resolutions: [...HD, "4k"], seconds: [4, 15], modes: ["std"], extras: ["bitrate", "tier", ...SEEDANCE_EXTRAS] }),
-  kling_4_5_preview: video("Kling 4.5 Preview", () => "kling-v4-5-preview", { resolutions: ["480p", "1080p"], seconds: [3, 42], roles: ["first_frame"], extras: ["style", "watermark"] }),
-  kling4_0: video("Kling 4.0", () => "kling-v4", { limits: OMNI, ratios: KLING, resolutions: ["720p", "1080p", "4k"], seconds: [3, 30], modes: KLING_MODES, needsText: ["reference_image"], extras: ["range", "watermark"] }),
+  seedance_2_0: video("Seedance 2.0", () => "dreamina-seedance-2-0-260128", { limits: { image: 9, video: 3 }, resolutions: [...HD, "4k"], seconds: [4, 15], modes: ["std"], ends: true, extras: ["bitrate", "tier", ...SEEDANCE_EXTRAS] }),
+  kling_4_5_preview: video("Kling 4.5 Preview", () => "kling-v4-5-preview", { resolutions: ["480p", "1080p"], seconds: [3, 42], roles: ["first_frame"], ends: true, extras: ["style", "watermark"] }),
+  kling4_0: video("Kling 4.0", () => "kling-v4", { limits: OMNI, ratios: KLING, resolutions: ["720p", "1080p", "4k"], seconds: [3, 30], modes: KLING_MODES, ends: true, needsText: ["reference_image"], extras: ["range", "watermark"] }),
   kling_4_0_flash: video("Kling 4.0 Flash", () => "kling-v4-flash", { limits: OMNI, ratios: KLING, resolutions: ["720p"], seconds: [3, 20], modes: KLING_MODES, needsText: ["reference_image"], extras: ["watermark"] }),
   happy_wan: happy("Happy Wan", "", HD),
   happy_wan_prime: happy("Happy Wan Prime", "prime/", [...HD, "4k"]),
@@ -149,7 +151,12 @@ export function ktShotSteps(catalog: KtCatalog, at: string): { name: string; val
 
 export const KT_SET_UNAVAILABLE = "KT에 SET을 쓰려면 MV Hub를 업데이트하세요.";
 export const KT_MEDIA_UNAVAILABLE = "여러 파일이나 영상은 MV Hub 업데이트 필요";
+export const KT_FRAMES_UNAVAILABLE = "끝 프레임은 MV Hub 업데이트 필요";
+const FRAME_MIX = "시작·끝 프레임은 다른 레퍼런스와 함께 못 씀";
+const FRAME_MARK = /(?:@|<<<)[se]image\d/i;
 export interface KtInputs {
+  /** 글의 @simage·@eimage 로 정한 프레임 — media 는 [시작] 또는 [시작, 끝] */
+  framed?: boolean;
   setLinked?: boolean;
   assignment?: SceneGenerationAssignment;
   projectName?: string; // 화면에 보일 이름 — SET 에 이름이 없으면 번호(SET 카드와 같음)
@@ -195,7 +202,7 @@ function original(card: SceneCard, slot: number, genId?: string, path?: string) 
 
 function ktPrompt(texts: SceneCard[], cards: Map<string, SceneCard>, links: SceneEdge[], generations: Record<string, Generation>,
   numbers: Map<string, number>, limits: { image: number; video: number }, frame: boolean, happy: boolean, marks: boolean,
-  issues: Set<string>, missingIds?: ReadonlySet<string>): string {
+  issues: Set<string>, missingIds?: ReadonlySet<string>, frames?: { start: Set<number>; end: Set<number>; words: boolean }): string {
   return texts.map(text => {
     const from = links.filter(edge => edge.to === text.id).map(edge => cards.get(edge.from));
     if (from.some(item => !item || !(item.kind === "reference" || ((item.kind === "generation" || item.kind === "kt") && (item.genId || item.genIds?.length))
@@ -211,8 +218,13 @@ function ktPrompt(texts: SceneCard[], cards: Map<string, SceneCard>, links: Scen
     if (!marks && /【\s*image/i.test(raw)) issues.add("【Image】는 직접 못 씀");
     if (!marks && /【\s*video/i.test(raw)) issues.add("【Video】는 직접 못 씀");
     const out = raw.replace(new RegExp(TEXT_TOKEN_SRC, "gi"), (...found) => {
-      const { label, kind, key } = textTokenInfo(found as unknown as RegExpExecArray);
-      if (frame || (kind !== "image" && kind !== "video")) {
+      const { label, kind: word, key } = textTokenInfo(found as unknown as RegExpExecArray);
+      const edge = frames && (word === "start" || word === "end") ? word : undefined, kind = edge ? "image" : word;
+      if (frames && !edge && kind !== "audio") {
+        issues.add(FRAME_MIX);
+        return "";
+      }
+      if ((frame && !edge) || (kind !== "image" && kind !== "video")) {
         issues.add(label + "은 못 씀");
         return "";
       }
@@ -222,8 +234,12 @@ function ktPrompt(texts: SceneCard[], cards: Map<string, SceneCard>, links: Scen
         issues.add(known.has(key) ? (kind === "image" ? "Text와 KT의 이미지가 다름" : "Text와 KT의 영상이 다름") : label + "에 맞는 " + name + " 없음");
         return "";
       }
-      const word = (kind === "image" ? "Image " : "Video ") + n;
-      return happy ? word + (/\d/.test(raw.charAt(found[found.length - 2] + label.length)) ? " " : "") : "【" + word + "】";
+      if (edge) {
+        frames![edge].add(n);
+        return frames!.words ? (edge === "start" ? "첫 프레임" : "끝 프레임") : ""; // New 의 글과 같다
+      }
+      const name = (kind === "image" ? "Image " : "Video ") + n;
+      return happy ? name + (/\d/.test(raw.charAt(found[found.length - 2] + label.length)) ? " " : "") : "【" + name + "】";
     });
     if (/@(simage|eimage|audio)\b|@(simage|eimage|image|video|audio)_?\d|<<</i.test(out)) issues.add("@이미지 표기는 못 씀");
     return out;
@@ -289,13 +305,14 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
     origins.set(ref, original(source, slot, id, path));
   }) : [];
   const images = refs.filter(ref => ref.type === "image"), videos = refs.filter(ref => ref.type === "video");
-  const media = [...images, ...videos];
   const numbers = new Map<string, number>();
   for (const group of [images, videos]) group.forEach((ref, index) => {
     const key = origins.get(ref)!;
     if (!numbers.has(key)) numbers.set(key, index + 1);
   });
-  const imageRole = cfg.imageRole !== undefined && spec.roles.includes(cfg.imageRole) ? cfg.imageRole : spec.roles[0] ?? "reference_image";
+  const texts = sources.filter(item => item.kind === "text");
+  const framed = !image && texts.some(text => FRAME_MARK.test(text.text ?? ""));
+  const imageRole = framed ? "first_frame" : cfg.imageRole !== undefined && spec.roles.includes(cfg.imageRole) ? cfg.imageRole : spec.roles[0] ?? "reference_image";
   const modelId = spec.id(references.length > 0, imageRole); // 빈 Reference 는 아래에서 막는다 — 글만으로 만들기로 바꾸지 않는다
   if (!models.length) issues.push("Model 필요");
   else if (models.length > 1) issues.push("Model은 하나만");
@@ -354,11 +371,30 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
     if (!keys.includes("grounding") && ["enable_web_search", "enable_image_search"].some(name => !["undefined", "false"].includes(String(params[name])))) issues.push("검색 참고는 못 씀");
   }
 
-  const frame = imageRole === "first_frame";
+  const frame = imageRole === "first_frame", seedance = modelId.startsWith("dreamina-");
+  const frames = framed ? { start: new Set<number>(), end: new Set<number>(), words: seedance } : undefined;
+  const textIssues = new Set<string>();
+  const written = ktPrompt(texts, map, resolved, generations, numbers, { image: images.length, video: videos.length },
+    // 한 장까지의 영상 요청은 직접 쓴 표기를 전처럼 그대로 보낸다
+    frame, modelId.startsWith("alibaba/"), !image && !framed && images.length < 2 && !videos.length, textIssues, missingIds, frames);
+  const prompt = framed ? written.trim() : written; // 표기를 뺀 자리의 빈칸 — Kling 은 제출 때 스스로 지워 큐의 글과 어긋난다
+  const [start] = frames?.start ?? [], [end] = frames?.end ?? [];
+  const media = start ? [images[start - 1], ...(end ? [images[end - 1]] : [])] : [...images, ...videos];
   const limits: KtModel["limits"] = frame ? FRAME : spec.limits;
   if (empty || refs.some(ref => !ref.file_path?.trim())) issues.push("Reference가 비었음");
-  else if (media.length !== refs.length) issues.push("이미지와 영상만 가능");
-  else if (!frame && modelId.startsWith("dreamina-") && images.length > 1 && !hubHasFeature(KT_LIBRARY_FEATURE)) issues.push("Seedance는 이미지 한 장만");
+  else if (images.length + videos.length !== refs.length) issues.push("이미지와 영상만 가능");
+  else if (frames) {
+    if (frames.start.size > 1 || frames.end.size > 1) issues.push("시작·끝 프레임은 한 장씩만");
+    else if (end && !start) issues.push("끝 프레임은 시작 프레임과 함께만");
+    else if (end && !spec.ends) issues.push("이 모델은 끝 프레임을 못 씀");
+    else if (end && !hubHasFeature(KT_FRAMES_FEATURE)) issues.push(KT_FRAMES_UNAVAILABLE);
+    else if (end && seedance && !hubHasFeature(KT_LIBRARY_FEATURE)) issues.push("Seedance는 이미지 한 장만");
+    else if (end && seedance && (media[0].file_path === media[1].file_path || (media[0].content_sha && media[0].content_sha === media[1].content_sha))) issues.push("시작과 끝에 같은 그림은 못 씀");
+    // 이어 두고 프레임으로 쓰지 않은 것을 말없이 빼지 않는다
+    else if (start && refs.some(ref => ref.type === "video" || ![start, end].includes(numbers.get(origins.get(ref)!)!))) issues.push(FRAME_MIX);
+    else if (ratio !== "adaptive") issues.push("첫 프레임은 비율 자동만");
+  }
+  else if (!frame && seedance && images.length > 1 && !hubHasFeature(KT_LIBRARY_FEATURE)) issues.push("Seedance는 이미지 한 장만");
   else if (images.length > limits.image) issues.push("이미지는 최대 " + limits.image + "장");
   else if (videos.length > limits.video) issues.push(limits.video ? "영상은 최대 " + limits.video + "개" : "이 모델은 영상을 못 넣음");
   else if (limits.total && media.length > limits.total) issues.push("참고 파일은 최대 " + limits.total + "개");
@@ -367,13 +403,9 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   else if (mapped && refs.length && imageRole === "first_frame" && ratio !== "adaptive") issues.push("첫 프레임은 비율 자동만");
 
   if ((media.length > 1 || videos.length) && !hubHasFeature(KT_MEDIA_FEATURE)) issues.push(KT_MEDIA_UNAVAILABLE);
-  const texts = sources.filter(item => item.kind === "text");
-  const textIssues = new Set<string>();
-  const prompt = ktPrompt(texts, map, resolved, generations, numbers, { image: images.length, video: videos.length },
-    // 한 장까지의 영상 요청은 직접 쓴 표기를 전처럼 그대로 보낸다
-    frame, modelId.startsWith("alibaba/"), !image && media.length < 2 && !videos.length, textIssues, missingIds);
-  issues.push(...textIssues);
+  issues.push(...[...textIssues].filter(issue => !issues.includes(issue)));
   if (texts.some(text => !text.text?.trim())) issues.push("연결한 Text가 비었음");
+  if (framed && !prompt && spec.needsText?.includes(imageRole)) issues.push("프롬프트 필요");
   if (!texts.length && (image || spec.needsPicture || (references.length && spec.needsText?.includes(imageRole)))) issues.push("프롬프트 필요");
   else if (!texts.length && !references.length) issues.push("프롬프트나 이미지 필요");
 
@@ -383,15 +415,16 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
     model: !mapped ? { id: "", label: models.length ? linked?.modelName || linked?.model || "없음" : "" } : { id: modelId, label: nano && !references.length ? spec.label + " · 글만" : spec.label },
     choices: { ratios, resolutions, seconds: spec.seconds, roles: spec.roles, thinking: nano },
     ktIds: media.flatMap(ref => ref.source_gen_id && ownEntry(generations, ref.source_gen_id)?.generator === "kt" ? [ref.source_gen_id] : []),
-    media, image: media.length === 1 && images.length ? (references[0]?.kind === "reference" ? references[0].refs?.[0] ?? images[0] : images[0]) : null, imageRole, prompt, ratio, duration, resolution, format, background,
+    ...(framed && { framed }),
+    media, image: media.length !== 1 || !images.length ? null : (images.length === 1 && references[0]?.kind === "reference" && references[0].refs?.[0]) || media[0], imageRole, prompt, ratio, duration, resolution, format, background,
     extras, given,
     issues, ignored: Object.keys(params).filter(name => !(image ? IMAGE_PARAMS : VIDEO_PARAMS).includes(name) && !keys.some(key => KT_EXTRAS[key].params?.includes(name))),
   };
 }
 
-export function ktLibraryCount({ model, media, imageRole }: KtInputs): number {
+export function ktLibraryCount({ model, media }: KtInputs): number {
   const count = media.filter(ref => ref.type === "image").length;
-  return model.id.startsWith("dreamina-") && imageRole === "reference_image" && count > 1 ? count : 0;
+  return model.id.startsWith("dreamina-") && count > 1 ? count : 0;
 }
 
 /** 기본값이 아닌 추가 값만(열쇠 순서로) — 기본값뿐이면 추가 칸이 없던 때와 같은 요청이다 */
