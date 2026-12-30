@@ -1,3 +1,4 @@
+import { resultOrigin } from "../lib/resultOrigin";
 // 스포트라이트 프롬프트(항상 하단 도킹) — PV 스타일.
 //  · contentEditable 프롬프트 + 선택 소스를 인라인 이미지 칩으로 삽입
 //  · @ → 소스 피커, # → 태그 목록 피커. 태그 선택 시 tagFilter 고정 + @ 피커가 그 태그로 필터되어 열림
@@ -1351,6 +1352,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
       }
       setMention(null);
       histIdxRef.current = -1;
+      if (!keepsOriginal && resultOrigin(g) === "kt") flashMsg("프롬프트를 넣었어요 · 모델이 바뀌었어요");
       return true;
     } catch (err) {
       if (current()) setError(String(err));

@@ -137,7 +137,7 @@ it("Jay 11-27 — 결과를 더블클릭하면 안으로 들어가지 않고(크
   const result = cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap > [style]")!;
   await act(async () => { result.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
   expect(host.querySelector(".comfy-inside")).toBeNull();
-  await act(async () => { cardEl().querySelector<HTMLElement>(".scene-comfy-topline .scene-card-hd")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  await act(async () => { cardEl().querySelector<HTMLElement>(".scene-comfynode")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
   expect(host.querySelector(".comfy-inside")).not.toBeNull();
 });
 
@@ -222,7 +222,7 @@ it("Jay 12-02 — [Open in canvas] 로 들어간 카드는 U 로 나오면 판 �
   const [x, y, zoom] = /translate[(]([-0-9.]+)px, ([-0-9.]+)px[)] scale[(]([-0-9.]+)[)]/.exec(camera())!.slice(1).map(Number);
   expect([x + 100 * zoom, y + 90 * zoom, zoom]).toEqual([500, 400, 1]); // 카드(200×180) 가운데 = 판 가운데
   const centered = camera();
-  await act(async () => { cardEl().querySelector<HTMLElement>(".scene-comfy-topline .scene-card-hd")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  await act(async () => { cardEl().querySelector<HTMLElement>(".scene-comfynode")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
   expect(host.querySelector(".comfy-inside")).not.toBeNull();
   await pressU();
   expect(camera()).toBe(centered); // 평소 나오기 — 한 번만 맞추고 그 뒤로는 보던 자리 그대로

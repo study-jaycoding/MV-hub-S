@@ -58,13 +58,13 @@ const canvas = () => {
 };
 afterEach(() => vi.unstubAllGlobals());
 
-it("미설정·대기·완료·실패가 모두 지원되고 이름표·입력/출력·불투명 몸통·사각 판정을 쓴다", () => {
+it("미설정·대기·완료·실패가 모두 지원되고 입력/출력·불투명 몸통·사각 판정을 쓴다", () => {
   for (const cfg of [undefined, { content }, { content, status: "done" as const }, { content, status: "failed" as const, error: "원인" }]) {
     const c = { ...card, comfyCfg: cfg }, item = build(c), model = buildGpuScene(input(c));
     expect(model.undrawable).toEqual([]);
     expect(item.rules).toMatchObject({ transparentBody: false, border: "default", radius: 12, hitShape: { kind: "rect" },
-      label: { w: 28, h: 26 }, ports: [{ side: "in", dy: 0 }, { side: "in", key: "$set", dy: 26 }, { side: "out" }] });
-    expect(model.requests.some(r => r.id === "label:c")).toBe(true);
+      ports: [{ side: "in", dy: 0 }, { side: "in", key: "$set", dy: 26 }, { side: "out" }] });
+    expect(model.requests.some(r => r.id === "label:c")).toBe(false);
   }
   expect(boardHasReadBody("comfy")).toBe(false);
 });

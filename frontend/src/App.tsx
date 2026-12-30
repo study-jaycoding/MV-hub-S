@@ -12,6 +12,7 @@ import { useLibraryAuthKey } from "./lib/accountIdentity";
 import { getAccountNamespace } from "./lib/accountScope";
 import { captureSubmissionScope, configureOperationContext, watchOperationContext } from "./app/operationContext";
 import { prepareCreateSubmission, prepareRegenerateSubmission, runSubmission } from "./features/generation/api";
+import { resultOrigin } from "./lib/resultOrigin";
 import { canFinishDraft, draftRequestKey, type DraftResolution } from "./lib/seedanceDraft";
 import { useDraftRequests } from "./lib/useDraftRequests";
 // 앱 루트: 탭·필터 상태, 데이터 로딩, WebSocket 진행률, 액션 오케스트레이션.
@@ -2184,7 +2185,9 @@ export default function App() {
   const confirmSceneRegenerate = useConfirmRegenerate(workspaceContext.scope, workspaceContext.id, activeScene?.id);
   // Comfy 결과는 힉스필드 모델이 없어 여기서 다시 만들 수 없다 — Comfy 카드와 그 묶음 창의 ↻ 는 SceneBoard 가 카드를 다시 실행한다.
   //  공유로 받은 것은 generator 가 비고 model 만 남는다.
-  const regenerateBlocked = (generation: Generation) => generation.generator === "comfy" || generation.model === "comfy"
+  const regenerateBlocked = (generation: Generation) => resultOrigin(generation) === "kt"
+    ? t("KT 카드에서 다시 만들어 주세요")
+    : resultOrigin(generation) === "comfy"
     ? t("Comfy 결과는 캔버스의 Comfy 카드에서 다시 실행해 주세요.")
     : isRegenerating(generation.id) || isSceneRegenerating(generation.id) ? t("재생성 처리 중입니다 — 완료 후 다시 누르세요.") : null;
   const askRegenerate = confirmRegenerate((generation: Generation) => onRegenerate(generation), regenerateBlocked);

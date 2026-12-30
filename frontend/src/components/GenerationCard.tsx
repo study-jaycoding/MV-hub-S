@@ -11,11 +11,12 @@ import { notifyGenerationDragStart } from "../lib/peekDragOut";
 import { APP_EVENTS, dispatchAppEvent } from "../lib/appEvents";
 import { ackTeamFresh } from "../lib/teamSeen";
 import type { GradeMode } from "../lib/gradeStep";
-import { KtResultMark } from "./KtResultMark";
+import { KtResultMark, ResultMark } from "./KtResultMark";
 import { checkKtPreview, ktPreviewLoaded, isKtResult, useKtResult } from "../lib/ktResult";
 import { thumbOf, thumbUrl } from "../lib/media";
 import { folderChipLabel, folderFullLabel } from "../lib/folderLabel";
 import { useClickSeparation } from "../lib/useClickSeparation";
+import { isKtDraft, resultMark } from "../lib/resultOrigin";
 import { isDraftGeneration } from "../lib/seedanceDraft";
 import { upscaleBadge } from "../lib/upscaleModels";
 import { MediaThumbnail } from "./MediaThumbnail";
@@ -396,9 +397,11 @@ function GenerationCardImpl({
         : null;
   const bottomLead = folderChip ?? hereMark;
 
+  const origin = resultMark(gen);
+  const draft = isDraftGeneration(gen) || isKtDraft(gen);
   const thumbBox = (
     <div
-      className={isKtResult(kt.path) ? "card-thumb kt-pending" : "card-thumb"}
+      className="card-thumb"
       // 리스트: 미디어 종횡비와 무관하게 행 높이를 꽉 채우는 정사각(에셋 리스트와 동일 — 이미지·영상 동일 크기)
       style={isList ? { aspectRatio: "1 / 1" } : undefined}
       title={readOnly ? t("클릭 = 선택 · 더블클릭 = 미리보기") : `${isList ? "클릭 = 미리보기" : "클릭 = 선택 · 더블클릭 = 미리보기"} · 휠클릭 = ${wheelMenu ? "넣을 트랙" : "정보"}`
@@ -473,7 +476,8 @@ function GenerationCardImpl({
         </div>
       )}
 
-      {isKtResult(kt.path) && <KtResultMark path={kt.path} />}
+      {isKtResult(kt.path) && <KtResultMark path={kt.path} statusOnly />}
+      <ResultMark origin={origin} pending={isKtResult(kt.path)} />
       {!bottomLead && sourceBadge}
       {gen.invalid_input_result && (
         <span
@@ -484,11 +488,11 @@ function GenerationCardImpl({
         </span>
       )}
       {/* Draft 생성물(Jay 10-22) — 캔버스 카드와 같은 라임 알약. 남의 카드는 작성자 배지 아래. 목록 보기는 썸네일이 작아 뺀다. */}
-      {!isList && isDraftGeneration(gen) && (
+      {!isList && draft && (
         <span className={"linb-draft" + (gen.is_mine ? "" : " below-creator")}>Draft</span>
       )}
       {/* 업스케일 결과(Jay 11-20 시안 v3) — Draft 와 같은 자리·모양의 알약에 '⤢ 4K'. 왼쪽 위는 S·T·C 단추 자리라 비켰다 */}
-      {!isList && !isDraftGeneration(gen) && upscaleBadge(gen.model, gen.params) && (
+      {!isList && !draft && upscaleBadge(gen.model, gen.params) && (
         <span className={"linb-draft linb-upscale" + (gen.is_mine ? "" : " below-creator")} title="업스케일 결과">
           ⤢ {upscaleBadge(gen.model, gen.params)}
         </span>
@@ -594,7 +598,7 @@ function GenerationCardImpl({
       {/* 아래 — 이름표('방금 누른 카드' 표시도 같은 자리)가 있으면 다른 배지(소스·상태)와 한 묶음으로 쌓는다: 이름표가 맨 아래
           (카드 아래 변에 붙는다)·가운데, 배지는 그 위 왼쪽. 없으면 종전 그대로. */}
       {bottomLead ? (
-        <div className="card-bottom">
+        <div className={origin ? `card-bottom with-${origin}` : "card-bottom"}>
           {sourceBadge}
           {statusPill}
           {bottomLead}

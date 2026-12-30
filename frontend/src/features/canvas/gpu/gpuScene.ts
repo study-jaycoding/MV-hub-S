@@ -481,16 +481,6 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       q.owner = owner;
       textQuads.push(q);
     }
-    if (sel && card.kind === "generation") {
-      const logo = input.build.logo;
-      // DOM .scene-node-icon-label 과 같은 수치 — 좌우 6px·로고 22px·여백 −3/−2 = 알약 30×26, 로고 (4,2)(Jay 12-01, 묶음 리뷰 3 A3)
-      requests.push({ id: "label:" + card.id, key: appearanceKey(["new-icon", pc, logo]), w: 30, h: 26, sources: [logo],
-        draw: (g, image) => {
-          g.fillStyle = mixRgbaCss(pc, 0.12, [12, 14, 18, 0.94]); g.beginPath(); g.roundRect(0, 0, 30, 26, 8); g.fill();
-          const source = image(logo); if (source) g.drawImage(source, 4, 2, 22, 22);
-        } });
-      quads.push({ id: "label:" + card.id, x: card.x, y: card.y - 34, w: 30, h: 26, owner });
-    }
     if (card.kind === "generation" || rules?.resultCount) {
       const n = rules?.resultCount ?? input.variantCount(card); // 배지에 띄울 수 — 0 이면 없음(scenes.variantBadgeCount, DOM 배지와 같은 규칙)
       if (n > 0) {
@@ -504,8 +494,9 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       const chip = input.folderChip(card);
       if (chip && item.kind === "generation" && item.state === "done") {
         const q = pillQuad("folder:" + card.id, chip, 0, 0, { size: 11, weight: 600, padX: 10, padY: 2, radius: 9, bg: "rgba(8,9,12,0.34)", fg: "rgba(255,255,255,0.9)", border: "rgba(255,255,255,0.14)" });
-        q.w = Math.min(q.w, Math.max(0, w - 16));
-        q.x = card.x + w / 2 - q.w / 2;
+        const reserve = item.mark === "comfy" ? 50 : item.mark === "kt" ? 28 : 0;
+        q.w = Math.min(q.w, Math.max(0, w - 16 - reserve));
+        q.x = card.x + Math.min((w - q.w) / 2, w - 8 - reserve - q.w);
         q.y = card.y + h - q.h - (item.color || item.final ? 9 : 0);
         q.hideLow = !sel;
         q.owner = owner;
@@ -517,7 +508,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       let extra = 0;
       if (!sel) {
         extra += Number(isHead) + Number(!!rules?.inputCounts?.length) + Number(!!rules?.renderBar);
-        extra += Number(!!label && !(typeof label !== "string" && label.always)) + Number(card.kind === "generation");
+        extra += Number(!!label && !(typeof label !== "string" && label.always));
         if (input.linkedPorts && !isHead) {
           if (!rules?.ports || rules.ports === "legacy") {
             extra += 1 + (card.kind === "generation" ? GEN_LANES.length : card.kind === "text" || card.kind === "list" ? 1 : 0);

@@ -234,6 +234,17 @@ describe("생성", () => {
   const card = (patch: Record<string, unknown> = {}) => ({ id: "g", kind: "generation", x: 0, y: 0, ...patch }) as unknown as SceneCard;
   const state = (c: SceneCard, over: Partial<BoardBuildContext> = {}) => (buildBoardItem(c, box("g"), ctx(over)) as (BoardItem & { state?: string }) | null)?.state ?? null;
 
+  it("공유 Comfy 결과는 로고까지 불러오고 선택할 때 숨긴다", () => {
+    const genData = { x: gen("x", { model: "comfy" }) } as never;
+    const build = (sel: boolean) => buildBoardItem(card({ genId: "x" }), box("g"), ctx({ genData, isSelected: () => sel }))!;
+    const item = build(false);
+    expect(boardItemSources(item)).toHaveLength(2);
+    const r = recorder();
+    drawBoardItem(r.g, item, () => img);
+    expect(r.count("drawImage")).toBe(2);
+    expect(boardItemSources(build(true))).toHaveLength(1);
+  });
+
   it("GenerationCard 와 같은 갈래 — 빈 카드·대기·삭제됨·실패·답 전·생성 중·완료", () => {
     expect(state(card())).toBe("empty");
     expect(state(card({ genId: "x" }), { waiting: () => true })).toBe("loading");

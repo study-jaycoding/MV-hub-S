@@ -85,14 +85,15 @@ it("shows the same stacked-result badge as New above the card", () => {
 });
 
 it("shows the mark, pending save and local result together on two cards", async () => {
-  const { KtResultMark } = await import("../src/components/KtResultMark");
+  const { KtResultMark, KtCardResult } = await import("../src/components/KtResultMark");
   const { savedKtBody, resetKtResults } = await import("../src/lib/ktResult");
   resetKtResults();
   setHubFeatures(["kt_result_v1"]);
   const host = document.createElement("div"), root = createRoot(host);
   const preview = vi.fn();
-  act(() => root.render(<><KtCard onPreview={preview} card={result} sceneId="s" cardsById={new Map()} edges={[]} laneDelta={() => 0}
-    open={false} generations={data} onConfig={() => {}} /><KtResultMark path={path} /></>));
+  const draft = { ...data.two, status: "done" as const, params: { extras: { stage: "draft" } } };
+  act(() => root.render(<><KtCardResult.Provider value={draft}><KtCard onPreview={preview} card={result} sceneId="s" cardsById={new Map()} edges={[]} laneDelta={() => 0}
+    open={false} generations={data} onConfig={() => {}} /></KtCardResult.Provider><KtResultMark path={path} /></>));
   expect(host.querySelectorAll(".kt-result-mark")).toHaveLength(2);
   expect(host.querySelector(".scene-kt-foot")?.textContent).toContain("Seedance 2.5");
   expect(host.querySelector(".scene-port.out")).toBeTruthy();
@@ -110,6 +111,9 @@ it("shows the mark, pending save and local result together on two cards", async 
     expect(await sent).not.toContain("kt-results");
   });
   expect(host.querySelector(".kt-result-mark")).toBeNull();
+  expect(host.querySelectorAll(".result-mark")).toHaveLength(1);
+  expect(host.querySelector(".result-mark")?.getAttribute("title")).toBe("KT로 만듦");
+  expect(host.querySelector(".scene-kt-face .linb-draft")?.textContent).toBe("Draft");
   expect(host.querySelector(".scene-kt-pic")?.getAttribute("src")).not.toContain("kt-results");
   act(() => root.unmount());
 });

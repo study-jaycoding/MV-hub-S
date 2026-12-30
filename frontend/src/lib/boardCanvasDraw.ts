@@ -16,6 +16,9 @@ import { CARD_W } from "./sceneDerive";
 import { collectListInputs, collectRenderGenCardIds, comfyResultCards, effectiveTextOf, linkedTextOf, listGenItems, listPreviewIds, listRepresentative, listResultIds } from "./sceneEdges";
 import { refMediaType, refThumbSrc } from "./sceneMedia";
 import { shownVariantIds, variantIds, type SceneCard, type SceneEdge } from "./scenes";
+import { resultMark, isKtDraft } from "./resultOrigin";
+import comfyLogo from "../assets/comfy-logo.svg";
+import ktLogo from "../assets/kt-logo.svg";
 import { isDraftGeneration, normalizeSeedanceDraftParams } from "./seedanceDraft";
 import { parseSceneSetTags, sceneSetListRows } from "./sceneSet";
 import { spotlightParamLabel, spotlightValueLabel } from "./spotlightPromptConfig";
@@ -40,7 +43,7 @@ export type BoardItem = RegisteredBoardItem | Box & (
       rows: Array<ListRow> }
   | { kind: "generation"; state: "empty" | "blank" | "loading" | "fail" | "deleted" | "done" | "recovery"; label: string; src: string | null; fill: boolean;
       sub?: string; note?: string; // recovery(확인 쪽지)만 — 원인 또는 '자동 재실행 안 함' · 조사 결론 한 줄
-      dim: boolean; final: boolean; shared: boolean; held: boolean; color: string | null; draft: boolean; logo: string;
+      dim: boolean; final: boolean; shared: boolean; held: boolean; color: string | null; draft: boolean; mark?: "kt" | "comfy"; folder?: boolean; logo: string;
       media: Media; disabled: boolean; unshared: boolean; lastViewed: boolean; sel: boolean }
   | ({ kind: "head"; text: string; color: string; fontSize: number } & HeadStyle)
   | { kind: "set"; project: string | null; steps: string[]; tags: string[]; asset?: boolean; assetCount?: number | null }
@@ -247,10 +250,13 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
     if (g && String(g.status) === "done") {
       const disabled = ctx.disabled(g.id);
       const unshared = !g.shared && !g.is_mine;
-      return { ...base, state: "done", src: thumbOf(g) || null, final: !!g.is_final, shared: !!g.shared, held: !!g.is_held, color: g.color || null, draft: isDraftGeneration(g),
+      const selected = !!ctx.isSelected?.(card.id);
+      const mark = selected ? undefined : resultMark(g);
+      const folder = !!mark && !!g.folder_path;
+      return { ...base, state: "done", src: thumbOf(g) || null, final: !!g.is_final, shared: !!g.shared, held: !!g.is_held, color: g.color || null, draft: !selected && (isDraftGeneration(g) || isKtDraft(g)), mark, folder,
         dim: !matchesBoardFilters(g, ctx.filters) || !inBoardFolder(g, ctx.folderSel), media: mediaOf(g.assets?.[0]?.type), disabled, unshared,
         // 고름은 이 둘의 크기·투명도만 바꾼다 — 나머지 카드의 모습 열쇠에는 넣지 않는다(선택이 바뀌어도 다시 굽지 않게)
-        sel: (disabled || unshared) && !!ctx.isSelected?.(card.id),
+        sel: (disabled || unshared) && selected,
         label: thumbOf(g) ? "" : generationStatusLabelFor(String(g.status), g.error, g.execution_phase) };
     }
     if (!card.genId) return { ...base, state: "empty" };
@@ -271,6 +277,7 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
   }
   return boardKind(card.kind)?.build(card, box, card.kind === "comfy" ? { ...ctx, generationBody: (nested, at) => {
     const item = buildBoardItem({ ...nested, kind: "generation" }, at, { ...ctx, waiting: () => false, lastViewedCardId: null });
+    if (item?.kind === "generation") item.folder = false;
     return item && { item, sources: boardItemSources(item), draw: (g, box, imageOf) => drawBoardItem(g, { ...item, ...box }, imageOf) };
   } } : ctx) ?? null;
 }
@@ -280,7 +287,12 @@ export function boardItemSources(item: BoardItem): string[] {
   if (item.kind === "registered") return item.sources;
   if (item.kind === "reference") return item.tiles.flatMap((t) => (t.src ? [t.src] : []));
   if (item.kind === "list") return [...item.tiles.flatMap((t) => (t.src ? [t.src] : [])), ...item.rows.flatMap((r) => (r.src ? [r.src] : []))];
-  if (item.kind === "generation") return item.state === "done" && item.src && item.media !== "audio" ? [item.src] : item.state === "empty" || item.state === "loading" ? [item.logo] : [];
+  if (item.kind === "generation") {
+    if (item.state === "empty" || item.state === "loading") return [item.logo];
+    const sources = item.state === "done" && item.src && item.media !== "audio" ? [item.src] : [];
+    if (item.mark) sources.push(item.mark === "kt" ? ktLogo : comfyLogo);
+    return sources;
+  }
   if (item.kind === "text") return Object.values(item.thumbs).filter((s): s is string => !!s);
   return [];
 }
@@ -856,6 +868,18 @@ function drawDoneNode(g: Ctx2D, item: Extract<BoardItem, { kind: "generation" }>
   if (item.color || item.final) {
     g.fillStyle = item.final ? "#ffcf33" : item.color!;
     g.fillRect(ix, iy + ih - 9, iw, 9);
+  }
+  if (item.mark) {
+    const logo = imageOf(item.mark === "kt" ? ktLogo : comfyLogo);
+    const width = item.mark === "kt" ? 24 : 48;
+    const left = ix + iw - width - 6;
+    const top = iy + ih - (item.folder ? 18 : 23) - (item.color || item.final ? 9 : 0);
+    if (logo) {
+      roundRect(g, left, top, width, 16, 8);
+      g.fillStyle = "rgba(10,11,14,.82)";
+      g.fill();
+      g.drawImage(logo, left + 6, top + 3, width - 12, 10);
+    }
   }
   if (item.lastViewed) lastViewedBadge(g, ix + iw / 2, iy + ih / 2);
   g.restore();

@@ -123,19 +123,13 @@ it("접힌 막대 글자는 오른쪽 끝 정렬 — 왼쪽은 안쪽 이름표 
   expect(calls).toEqual([{ align: "right", x: folded.w }]);
 });
 
-it("E: GPU New 이름표도 고를 때만 22px 로고를 굽고 글자는 그리지 않는다 — DOM 알약과 같은 30×26(묶음 리뷰 3 A3)", () => {
+it("GPU New 카드는 선택해도 로고 이름표를 그리지 않는다", () => {
   const card: SceneCard = { id: "n", kind: "generation", x: 100, y: 100 };
   const cards = [{ card, w: 260, h: 200 }];
   expect(buildGpuScene(input({ cards })).requests.find(request => request.id === "label:n")).toBeUndefined();
   const model = buildGpuScene(input({ cards, selected: new Set(["n"]) }));
-  const label = model.requests.find(request => request.id === "label:n")!;
-  expect(label.sources).toEqual(["/logo.svg"]);
-  const drawImage = (...args: unknown[]) => calls.push(args), calls: unknown[][] = [];
-  const image = {} as CanvasImageSource;
-  label.draw({ beginPath() {}, roundRect() {}, fill() {}, drawImage } as never, () => image);
-  expect(calls).toEqual([[image, 4, 2, 22, 22]]);
-  expect(label).toMatchObject({ w: 30, h: 26 });
-  expect(model.quads.find(quad => quad.id === "label:n")).toMatchObject({ x: 100, y: 66, w: 30, h: 26 });
+  expect(model.requests.find(request => request.id === "label:n")).toBeUndefined();
+  expect(model.quads.find(quad => quad.id === "label:n")).toBeUndefined();
 });
 
 it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", version => {

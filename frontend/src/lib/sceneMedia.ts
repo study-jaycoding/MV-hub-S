@@ -87,3 +87,22 @@ export function listReferenceTargets(items: readonly SceneCard[]): ListReference
       : { generation_id }];
   });
 }
+
+/** KT 결과는 선택 막대에만 올린다. New 전용 작업의 대상 카드로 연결하지 않는다. */
+export function canvasActionSelection(cards: readonly SceneCard[], selected: ReadonlySet<string>,
+  genData: Record<string, Generation>, sceneId: string, ktResults: boolean) {
+  const gens: Generation[] = [];
+  let target: { sceneId: string; cardId: string } | undefined;
+  for (const id of selected) {
+    const card = cards.find(c => c.id === id);
+    if (!card || (card.kind !== "generation" && card.kind !== "kt")) continue;
+    const genId = card.genId || (card.kind === "kt" ? card.genIds?.find(Boolean) : undefined);
+    const gen = genId && ownEntry(genData, genId);
+    if (!gen || (card.kind === "kt" && (!ktResults || gen.deleted || gen.status !== "done"))) continue;
+    const result = generationForCard(card, gen);
+    if (!result?.assets?.[0]) continue;
+    gens.push(result);
+    target = gens.length === 1 && card.kind === "generation" ? { sceneId, cardId: id } : undefined;
+  }
+  return { gens, target };
+}
