@@ -4280,6 +4280,7 @@ export function SceneBoard({
     };
     prune(heightsRef.current);
     prune(widthsRef.current);
+    prune(measuredSigRef.current); // 크기와 함께 지운다 — 지문만 남으면 돌아온 카드를 '이미 쟀다'고 보고 기본 높이로 그린다
     prune(cardEls.current);
   }, [cards]);
   // 숨긴(회색) 카드가 중간에 있어도 앞뒤 흐름이 끊긴 것처럼 보이지 않게 — 숨김 노드를 건너뛰어
