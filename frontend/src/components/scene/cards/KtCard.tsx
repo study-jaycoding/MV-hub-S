@@ -300,7 +300,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
               {choices.thinking && <Row name="생각 수준">{THINKING}</Row>}
               {(Object.keys(inputs.extras) as (keyof typeof KT_EXTRAS)[]).map(key => key === "seed"
                 ? <Row key={key} name="Seed"><input type="number" aria-label="Seed" min={-1} step={1} placeholder="비우면 랜덤" value={inputs.extras.seed} onChange={event => saveExtra(key, event.target.value || undefined)} /></Row>
-                : option(key, KT_EXTRAS[key].label, inputs.extras[key]!, Object.entries(KT_EXTRAS[key].values), value => saveExtra(key, value)))}
+                : option(key, KT_EXTRAS[key].label, inputs.extras[key]!, Object.entries(KT_EXTRAS[key].values).filter(([value]) => value !== "draft" || inputs.resolution === "480p"), value => saveExtra(key, value)))}
             </>}
             {inputs.ignored.length > 0 && <Row name="안 넘김">{inputs.ignored.map(spotlightParamLabel).join(", ")}</Row>}
             <span className="scene-kt-once" role="status">{state === "filling" ? "KT에 입력하는 중 · KT 창을 건드리지 마세요" : "입력하는 동안 KT 창을 건드리지 마세요"}</span>

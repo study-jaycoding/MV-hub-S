@@ -10,6 +10,7 @@ import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { canConnect, collectListInputs } from "../src/lib/sceneEdges";
 import { resolveKtInputs } from "../src/lib/sceneKt";
 import { exportSceneText, parseSceneImport, variantBadgeCount, type Scene, type SceneCard } from "../src/lib/scenes";
+import { textNodeRefs } from "../src/lib/textNodeRefs";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 import type { Generation } from "../src/types";
 
@@ -24,7 +25,7 @@ afterEach(() => { setHubFeatures([]); vi.unstubAllGlobals(); });
 it("opens a media output only with a result and keeps the selected version", () => {
   setHubFeatures(["kt_result_v1"]);
   expect(unifiedPorts(result, { x: 0, y: 0, w: 180, h: 150 }, 1, 24, () => 0).some(p => p.part === "out")).toBe(true);
-  for (const kind of ["kt", "generation", "comfy", "list"] as const) {
+  for (const kind of ["kt", "generation", "comfy", "list", "text"] as const) {
     const next = { ...result, id: "next", kind };
     const cards = [result, next];
     expect(canConnect(result, next)).toBe(true);
@@ -38,7 +39,21 @@ it("opens a media output only with a result and keeps the selected version", () 
       .toMatchObject([{ url: path, source_gen_id: "two" }]);
     if (kind === "kt") expect(resolveKtInputs(next, byId, [edge], undefined, data).image?.file_path).toBe(path);
     if (kind === "list") expect(collectListInputs(next.id, byId, [edge]).generationCardIds).toEqual(["k"]);
+    if (kind === "text") {
+      expect(textNodeRefs(next.id, byId, [edge], data)).toMatchObject([{ label: "@image1", genId: "two" }]);
+      expect(textNodeRefs(next.id, byId, [edge], data, new Set(["two"]))).toEqual([]);
+    }
   }
+});
+
+it("uses the same number when the Text and the next KT card share a KT result", () => {
+  setHubFeatures(["kt_result_v1"]);
+  const text = { id: "t", kind: "text", x: 0, y: 0, text: "@image1 확대" } as SceneCard;
+  const next = { id: "next", kind: "kt", x: 400, y: 0 } as SceneCard;
+  const got = resolveKtInputs(next, new Map([result, text, next].map(c => [c.id, c])),
+    [edge, { id: "a", from: "k", to: "t" }, { id: "b", from: "t", to: "next" }], undefined, data);
+  expect(got.prompt).toBe("【Image 1】 확대");
+  expect(got.issues).not.toContain("다른 노드가 이어진 Text는 못 씀");
 });
 
 

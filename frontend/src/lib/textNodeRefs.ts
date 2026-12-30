@@ -35,7 +35,7 @@ export function textNodeRefs(
   const sources = edges.filter(edge => edge.to === textId).map(edge => cardsById.get(edge.from)).filter((card): card is SceneCard => !!card)
     .sort((a, b) => a.y - b.y || a.x - b.x);
   for (const source of sources) {
-    if (source.kind === "reference" || source.kind === "generation") addCard(source);
+    if (source.kind === "reference" || source.kind === "generation" || source.kind === "kt") addCard(source);
     else if (source.kind === "list")
       listGenItems(collectListInputs(source.id, cardsById, edges), cardsById, genData, missingIds && (id => missingIds.has(id))).forEach(addCard);
   }

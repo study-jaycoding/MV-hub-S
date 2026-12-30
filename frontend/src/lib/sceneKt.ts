@@ -198,7 +198,7 @@ function ktPrompt(texts: SceneCard[], cards: Map<string, SceneCard>, links: Scen
   issues: Set<string>, missingIds?: ReadonlySet<string>): string {
   return texts.map(text => {
     const from = links.filter(edge => edge.to === text.id).map(edge => cards.get(edge.from));
-    if (from.some(item => !item || !(item.kind === "reference" || (item.kind === "generation" && (item.genId || item.genIds?.length))
+    if (from.some(item => !item || !(item.kind === "reference" || ((item.kind === "generation" || item.kind === "kt") && (item.genId || item.genIds?.length))
       || (item.kind === "list" && ["reference", "generation"].includes(collectListInputs(item.id, cards, links).kind)))))
       issues.add("다른 노드가 이어진 Text는 못 씀");
     const known = new Map<string, number | undefined>();
@@ -309,7 +309,7 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   if (!image && params.mode !== undefined && params.mode !== "" && !spec.modes?.includes(String(params.mode))) issues.push(params.mode === "fast" ? "빠른 모드는 못 씀" : "영상 수정 모드는 못 씀");
   if (!keys.includes("range") && ![undefined, "", "sdr"].includes(params.dynamic_range as string)) issues.push("다이내믹 레인지는 SDR만");
   if (!keys.includes("style") && ![undefined, "", "director"].includes(params.prompt_mode as string)) issues.push("프롬프트 모드는 director만");
-  // draft: true 는 MV 가 480p 에 붙이는 표시라 일반 480p 로 넘긴다. 완성 작업은 옛 Draft 를 가리켜 KT 로 옮길 수 없다.
+  // draft: true 는 MV 가 480p 에 붙이는 표시라 읽지 않는다(생성 단계는 아래에서 해상도로 정한다). 완성 작업은 옛 Draft 를 가리켜 KT 로 옮길 수 없다.
   if (params.draft_job_id) issues.push("Draft 완성은 못 씀");
   const pick = (name: string) => params[name] === undefined || params[name] === "" ? undefined : plainText(params[name]);
   const seconds = spec.seconds, inside = (value: string) => /^\d+$/.test(value) && Number(value) >= seconds[0] && Number(value) <= seconds[1];
@@ -330,8 +330,10 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   const background = image ? choose("background", cfg.background, pick("background"), known(KT_BACKGROUNDS), "auto") : "auto";
   const extras: Partial<Record<KtExtra, string>> = {};
   for (const key of keys) {
-    const linkedValue = KT_EXTRAS[key].linked?.(params);
-    extras[key] = choose(key, cfg.extras?.[key], linkedValue === undefined ? undefined : plainText(linkedValue), value => extraOk(key, value), extraDefault(key));
+    const linkedValue = KT_EXTRAS[key].linked?.(params), draft = key === "stage" && resolution === "480p";
+    // New 처럼 480p 면 저절로 draft 다. 카드에서 고른 normal 은 남고, 남아 있던 draft 는 다른 해상도에서 꺼진다
+    const own = key === "stage" && !draft && cfg.extras?.stage === "draft" ? undefined : cfg.extras?.[key];
+    extras[key] = choose(key, own, linkedValue === undefined ? undefined : plainText(linkedValue), value => extraOk(key, value), draft ? "draft" : extraDefault(key));
     if (!extraOk(key, extras[key]!)) issues.push(key === "seed" ? `Seed는 -1~${SEED_MAX} 정수` : `KT에 없는 ${KT_EXTRAS[key].label}`);
   }
   // 어느 모델인지 모르면 옵션을 따지지 않는다
@@ -339,7 +341,6 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
     if (!ratios.includes(ratio)) issues.push(!seedream ? "KT에 없는 비율" : resolution === "4K" ? "Seedream 4K는 16:9나 9:16만" : "Seedream은 비율 자동만");
     if (!image && !inside(length)) issues.push(`길이는 ${seconds[0]}~${seconds[1]}초`);
     if (!resolutions.includes(resolution)) issues.push("KT에 없는 해상도");
-    if (extras.stage === "draft" && resolution !== "480p") issues.push("draft는 480p만");
     if (extras.range === "hdr" && resolution === "720p") issues.push("hdr은 1080p나 4k만");
   }
   if (image) {

@@ -117,11 +117,23 @@ it("Text 의 번호 — 위에서 아래로 종류별, 리스트는 펼치고, �
 });
 
 describe("'c' 자동 연결", () => {
+  afterEach(() => setHubFeatures([]));
   const plan = (list: SceneCard[], edges: SceneEdge[]) => planAutoConnections(list, new Map(list.map(card => [card.id, card])), edges).filter(([from]) => from === "t1");
   it("KT 와 같은 Reference 가 이어진 Text 도 잇는다", () => {
     expect(plan(cards(), [link("r1", "t1")])).toEqual([["t1", "kt1"]]);
     expect(plan(cards({ m: model({}, "seedance_2_5") }), [link("r1", "t1")])).toEqual([["t1", "kt1"]]);
     expect(plan(cards(), [link("r1", "t1"), link("x", "t1")])).toEqual([]);
+  });
+  it("왼쪽 KT 의 결과가 이어진 Text 도 오른쪽 KT 에 잇고, KT 결과를 Text 에 저절로 잇지는 않는다", () => {
+    setHubFeatures(["kt_result_v1"]);
+    const before = at("k0", "kt", { x: 100, genId: "a" }), list = cards({}, [before]).filter(card => card.id !== "r1");
+    const all = (edges: SceneEdge[]) => planAutoConnections(list, new Map(list.map(card => [card.id, card])), edges).map(([from, to]) => from + ">" + to);
+    expect(all([link("k0", "t1")])).toEqual(expect.arrayContaining(["k0>kt1", "t1>kt1", "m1>kt1"]));
+    expect(all([link("k0", "t1")])).not.toContain("t1>k0"); // 순환
+    expect(all([link("x", "t1")])).not.toContain("k0>t1");
+    // New → 왼쪽 KT 는 KT 끼리의 연결보다 먼저다
+    const mixed = [before, { ...kt(), genId: "b" }, at("g", "generation", { x: 200, genId: "c" })];
+    expect(planAutoConnections(mixed, new Map(mixed.map(card => [card.id, card])), [link("kt1", "g")])).toContainEqual(["g", "k0"]);
   });
 });
 

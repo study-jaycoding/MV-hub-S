@@ -1256,7 +1256,7 @@ function readSceneBody(raw: unknown, fallbackName: string): SceneSnapshot {
     if (ktIds.has(item.from)) {
       const source = cards.find(c => c.id === item.from), target = cards.find(c => c.id === item.to);
       if (!source || !variantIds(source).length || !target || source === target ||
-          !["kt", "generation", "comfy", "list"].includes(target.kind)) return null;
+          !["kt", "generation", "comfy", "list", "text"].includes(target.kind)) return null;
     }
     const edge = { ...item };
     keepShaped(edge, { role: oneOf("model", "ref", "text", "set", "lineage", "list"), order: isFiniteNum,

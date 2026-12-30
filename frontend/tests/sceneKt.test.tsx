@@ -41,7 +41,6 @@ describe("KT 노드 입력", () => {
   it.each<[string, SceneCard, SceneCard[]]>([
     ["대상 샷 필요", kt({}), [at("t", "text", { text: "a" })]],
     ["대상 샷 필요", kt({ targetId: "mock-ok" }), [at("t", "text", { text: "a" })]], // 앞 판의 모의 샷
-    ["draft는 480p만", kt({ targetId: SHOT, extras: { stage: "draft" } }), []],
     ["Seed는 -1~4294967295 정수", kt({ targetId: SHOT, extras: { seed: "4294967296" } }), []],
     ["Seed는 -1~4294967295 정수", kt({ targetId: SHOT, extras: { seed: "1.5" } }), []],
     ["KT에 없는 워터마크", kt({ targetId: SHOT, extras: { watermark: ["on"] as never } }), []],
@@ -79,7 +78,18 @@ describe("KT 노드 입력", () => {
     const card = kt({ targetId: SHOT, ratio: "2:1", extras: { stage: "draft" } }), text = at("t", "text", { text: "a" });
     const got = resolveKtInputs(card, new Map([[card.id, card], [text.id, text]]), [link("t")]);
     expect(got).toMatchObject({ model: { id: "", label: "" }, issues: ["Model 필요"], extras: {} });
-    expect(resolve(card, [text]).issues).toEqual(["KT에 없는 비율", "draft는 480p만"]); // 이으면 남아 있던 값이 다시 쓰인다
+    expect(resolve(card, [text]).issues).toEqual(["KT에 없는 비율"]); // 이으면 남아 있던 값이 다시 쓰인다
+  });
+
+  it("Seedance 2.5 는 최종 해상도가 480p 면 저절로 draft 이고, 카드에서 고른 normal 은 남는다", () => {
+    const text = at("t", "text", { text: "a" });
+    const stage = (linked: string, cfg: SceneCard["ktCfg"] = {}, id?: string) => {
+      const got = resolve(kt({ targetId: SHOT, ...cfg }), [text, model({ resolution: linked, draft: linked === "480p" }, id)]);
+      expect(got.issues).toEqual([]);
+      return got.extras.stage;
+    };
+    expect([stage("480p"), stage("720p"), stage("720p", { resolution: "480p" }), stage("480p", { resolution: "1080p" })]).toEqual(["draft", "normal", "draft", "normal"]);
+    expect([stage("480p", { extras: { stage: "normal" } }), stage("720p", { extras: { stage: "draft" } }), stage("480p", {}, "seedance_2_0")]).toEqual(["normal", "normal", undefined]);
   });
 
   it("카드에서 고른 값이 Model 보다 앞서고, 이 모델에서 못 쓰는 값이면 Model 값으로 시작한다", () => {
@@ -284,6 +294,20 @@ describe("KT 카드 화면", () => {
     enter("비율", "16:9"); show(); enter("오디오 생성", "on"); show(); enter("Seed", ""); show();
     expect(card.ktCfg).toEqual({ targetId: SHOT, ratio: undefined, extras: {} });
     expect(dotted("비율")).toBe(true);
+  });
+
+  it("480p 에서 저절로 켜진 draft 를 카드에서 끄면 끈 채로 남고, 다른 해상도에서는 고를 수 없다", () => {
+    let card = kt();
+    const show = (resolution: string) => drawBare("d", card, [text, model({ resolution })], true, (_, patch) => { card = { ...card, ktCfg: { ...card.ktCfg, ...patch } }; });
+    const stages = () => [...(field("생성 단계") as HTMLSelectElement).options].map(item => item.value);
+    show("480p");
+    expect([field("생성 단계")!.value, stages()]).toEqual(["draft", ["normal", "draft"]]);
+    enter("생성 단계", "normal"); show("480p");
+    expect([field("생성 단계")!.value, card.ktCfg!.extras]).toEqual(["normal", { stage: "normal" }]);
+    enter("생성 단계", "draft"); show("480p");
+    expect(field("생성 단계")!.value).toBe("draft");
+    show("720p");
+    expect([field("생성 단계")!.value, stages()]).toEqual(["normal", ["normal"]]);
   });
 
   it("KT 로 넘기지 않는 값과 기본값이 아닌 옵션은 확인 창에 적는다", () => {

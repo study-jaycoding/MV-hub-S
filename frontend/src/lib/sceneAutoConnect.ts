@@ -124,18 +124,23 @@ export function planAutoConnections(
     const planned = rest.every(card => ["model", "reference", "text", "set"].includes(card.kind)
       || (card.kind === "list" && currentKindOf(card) === "set")) ? [] : planAutoConnections(rest, cardsById, edges);
     const graph = [...edges, ...planned.map(([from, to]) => ({ id: "plan:" + from + ">" + to, from, to }))];
-    const links = [...edges.map((edge) => [edge.from, edge.to]), ...planned];
-    const toKt = kts.flatMap((kt) => {
-      const sources = [...rest, ...links.filter(([, to]) => to === kt.id).map(([from]) => cardsById.get(from))];
-      const media = new Set((sources.some(card => card?.kind === "model") ? sources : []).filter(card => card && (card.kind === "reference" || card.kind === "generation"
-        || (card.kind === "list" && ["reference", "generation"].includes(currentKindOf(card))))).map(card => card!.id));
-      return rest.filter((card) => canConnect(card, kt, cardsById, graph) && !(card.kind === "text" && links.some(([from, to]) => to === card.id && !media.has(from))))
-        .map((card): [string, string] => [card.id, kt.id]);
-    });
     pairs.push(...planned);
-    for (const [from, to] of toKt) add(cardsById.get(from)!, cardsById.get(to)!);
+    const addToKt = () => {
+      const links = [...edges.map((edge) => [edge.from, edge.to]), ...pairs];
+      const toKt = kts.flatMap((kt) => {
+        const sources = [...rest, ...links.filter(([, to]) => to === kt.id).map(([from]) => cardsById.get(from))];
+        const media = new Set((sources.some(card => card?.kind === "model") ? sources : []).filter(card => card && (card.kind === "reference" || card.kind === "generation" || card.kind === "kt"
+          || (card.kind === "list" && ["reference", "generation"].includes(currentKindOf(card))))).map(card => card!.id));
+        return rest.filter((card) => canConnect(card, kt, cardsById, graph) && !(card.kind === "text" && links.some(([from, to]) => to === card.id && !media.has(from))))
+          .map((card): [string, string] => [card.id, kt.id]);
+      });
+      for (const [from, to] of toKt) add(cardsById.get(from)!, cardsById.get(to)!);
+    };
+    addToKt();
+    // 결과를 Text 에 잇는 것은 New 처럼 손으로만
     for (const source of kts) for (const target of selectedCards)
-      if (ok(source, target) && (target.kind !== "kt" || source.x < target.x)) add(source, target);
+      if (target.kind !== "text" && ok(source, target) && (target.kind !== "kt" || source.x < target.x)) add(source, target);
+    addToKt(); // 왼쪽 KT 의 결과가 이어진 Text 는 KT 끼리 이은 뒤에야 재료로 보인다
     return pairs;
   }
 

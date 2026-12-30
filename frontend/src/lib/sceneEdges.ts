@@ -54,7 +54,7 @@ export function canConnect(
 ): boolean {
   if (from.id === to.id) return false;
   if (from.kind === "page" || to.kind === "page") return false;
-  if (from.kind === "kt") return hubHasFeature(KT_RESULT_FEATURE) && !!(from.genId || from.genIds?.length) && ["kt", "generation", "comfy", "list"].includes(to.kind);
+  if (from.kind === "kt") return hubHasFeature(KT_RESULT_FEATURE) && !!(from.genId || from.genIds?.length) && ["kt", "generation", "comfy", "list", "text"].includes(to.kind);
   if (to.kind === "kt") {
     if (from.kind === "model" || from.kind === "reference" || from.kind === "text") return true;
     if (from.kind === "generation") return !!(from.genId || from.genIds?.length);

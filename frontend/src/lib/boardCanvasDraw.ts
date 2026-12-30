@@ -102,7 +102,7 @@ function textView(card: SceneCard, ctx: BoardBuildContext): { text: string; thum
   };
   for (const s of srcs) {
     if (s.kind === "reference") (s.refs || []).forEach((r) => addRef(r.type, refThumbSrc(r)));
-    else if (s.kind === "generation") addGenRef(s);
+    else if (s.kind === "generation" || s.kind === "kt") addGenRef(s);
     else if (s.kind === "list") {
       const li = collectListInputs(s.id, ctx.cardsById, ctx.resolvedEdges);
       for (const item of listGenItems(li, ctx.cardsById, ctx.genData, ctx.genMissing)) {

@@ -164,6 +164,13 @@ describe("글·모델", () => {
     expect(r.count("stroke")).toBeGreaterThan(0);
   });
 
+  it("KT 결과를 이은 글도 New 처럼 번호 알약을 그린다", () => {
+    const text = { id: "t", kind: "text", x: 0, y: 0, text: "@image1" } as SceneCard;
+    const kt = { id: "k", kind: "kt", x: 0, y: 0, genId: "g" } as SceneCard;
+    const item = buildBoardItem(text, box(), ctx({ cardsById: new Map([["k", kt], ["t", text]]), resolvedEdges: [{ id: "e", from: "k", to: "t" }] as never, genData: { g: gen("g") } as never }))!;
+    expect(boardItemSources(item)).toHaveLength(1);
+  });
+
   it("자기 글이 비면 이어 들어온 글을 보이고, 둘 다 없으면 '텍스트 입력'", () => {
     const src = { id: "s", kind: "text", x: 0, y: 0, text: "from upstream" } as SceneCard;
     const t = { id: "t", kind: "text", x: 0, y: 100, text: "" } as SceneCard;
