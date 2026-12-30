@@ -37,9 +37,8 @@ SEEDANCE_JS = r"""(() => {
     : !fits(spot) || spot.el.validity?.valid === false || (spot.kind === 'select' && (!spot.el.selectedOptions[0] || locked(spot.el.selectedOptions[0]))) ? BAD : value;
   const area = () => one(document, '.seedance-workspace');
   const byLabel = name => one(area(), `[aria-label="Seedance ${name}"]`);
-  // 역할 칸은 그림마다 하나다 — Library 의 그림이 더 붙으면 둘이 되어 못 찾는다
   // 영상이 함께 있으면 KT 는 선택지를 reference_image 하나만 남긴다
-  const role = () => one(area(), 'select', s => ['first_frame,last_frame,reference_image', 'reference_image'].includes([...s.options].map(o => o.value).filter(Boolean).sort().join()));
+  const role = () => one(area(), 'select', s => !s.closest('.seedance-reference-row') && ['first_frame,last_frame,reference_image', 'reference_image'].includes([...s.options].map(o => o.value).filter(Boolean).sort().join()));
   const file = () => area()?.querySelector('button.seedance-drop-zone')?.parentElement?.querySelector('input[type=file]')
     ?? role()?.closest('.form-group')?.querySelector('input[type=file]');
   const text = value => value.replace(/\r\n?/g, '\n');
@@ -63,9 +62,11 @@ SEEDANCE_JS = r"""(() => {
   // draft 는 KT 가 해상도를 480p 로 두고 잠근다 — 잠긴 칸을 맞다고 보는 것은 이때뿐이다
   const draftSize = () => valued(spot('stage')) === 'draft' && known(spot('resolution')) && spot('resolution').el.matches(':disabled') && spot('resolution').el.value === '480p';
   // 카드에 없는데 결과나 비용을 바꾸는 값이나 첨부가 있지 않은가 — 모델에 따라 칸이 없을 수 있다
-  const plain = (videos, library) => !!area() && pictures().length < 2
-    && !area().querySelector(library ? '.seedance-source-preview,.seedance-reference-error' : '.seedance-reference-row')
-    && (videos || !area().querySelector('.seedance-local-video-row'))
+  const plain = (localImage, library) => !!area() && pictures().length < 2
+    && !area().querySelector('.seedance-local-video-row,.seedance-reference-error')
+    && (library || !area().querySelector('.seedance-reference-row'))
+    && (!library || (area().querySelectorAll('.seedance-source-preview').length === pictures().length
+      && pictures().every(img => localImage && img.closest('.seedance-source-preview'))))
     && ![...area().querySelectorAll('input[type=checkbox]')].some(el => el.checked && el.checkVisibility({ checkVisibilityCSS: true }) && !Object.values(toggles).includes(named(el)))
     && [...area().querySelectorAll('[aria-label="Seedance 참조 작업 유형"]')].every(el => el.value === 'auto');
   return {
@@ -160,10 +161,10 @@ SEEDANCE_JS = r"""(() => {
       let at = 0;
       return got.length === sent.reduce((sum, part) => sum + part.length, 0) && sent.every(part => part.every(byte => byte === got[at++]));
     },
-    read(videos = false, library = false) {
+    read(localImage = false, library = false) {
       const got = Object.fromEntries([...Object.keys(fields), ...Object.keys(groups)].map(key => [key, key === 'resolution' && draftSize() ? '480p' : valued(spot(key))]));
       for (const key of Object.keys(toggles)) got[key] = this.toggled(spot(key));
-      return { ...got, prompt: this.words(spot('prompt')), role: this.roleOpen() ? valued(spot('role')) : null, picture: this.pictured(spot('file'), picture()), plain: plain(videos, library), url: location.href };
+      return { ...got, prompt: this.words(spot('prompt')), role: this.roleOpen() ? valued(spot('role')) : null, picture: this.pictured(spot('file'), picture()), plain: plain(localImage, library), url: location.href };
     },
   };
 })()"""
@@ -278,44 +279,29 @@ _MEDIA_JS = r"""((base, model) => {
   const all = css => [...(base.area()?.querySelectorAll(css) ?? [])];
   const only = els => els.length === 1 ? els[0] : null;
   const visual = el => el instanceof HTMLImageElement && (!el.complete || !el.naturalWidth) ? 'invalid' : el?.currentSrc || el?.src || '';
-  const group = () => ({ el: only(all('#seedance-video-asset-group')), kind: 'select', names: ['첨부 저장 Group'] });
-  const errors = () => all('.seedance-reference-error,.seedance-local-video-row.invalid,.kling-reference-list .invalid,.fal-media-input .invalid,.ref-images-section .invalid,[role=alert]')
+  const errors = () => all('.seedance-reference-error,.kling-reference-list .invalid,.fal-media-input .invalid,.ref-images-section .invalid,[role=alert]')
     .some(el => el.classList.contains('invalid') || el.textContent.trim());
   const rows = () => {
     if (model === 'nano') return all('.ref-images-section [aria-label="레퍼런스 이미지 파일 드롭 영역"] img').map(el => ['', visual(el)]);
     if (model === 'seedream') return all('.seedream-reference-row').map(row =>
       [row.querySelector('.seedance-reference-token')?.textContent.trim(), visual(row.querySelector('.seedream-reference-preview img'))]);
-    if (model === 'seedance') return [
-      ...all('img[src^="blob:"]').map(el => ['', visual(el)]),
-      ...all('.seedance-local-video-row').map(row => [row.textContent.match(/【Video \d+】|mvhub-[\da-f]+-\d+\.(mp4|mov)/g)?.join('|') ?? '', visual(row.querySelector('video'))]),
-    ];
+    if (model === 'seedance') return all('img[src^="blob:"]').map(el => ['', visual(el)]);
     if (model === 'kling') return all('.kling-reference-list > li').map(row => [
       [...row.querySelectorAll('strong,strong + span')].map(el => el.textContent.trim()).join('|'), visual(row.querySelector('img,video'))]);
     return all('.fal-media-input li').map(row => [
       row.closest('.fal-media-input').querySelector('input[type=file]')?.getAttribute('aria-label') + '|' + row.querySelector('span[title]')?.title,
       visual(row.querySelector('img,video'))]);
   };
-  // Group 칸은 화면이 뜬 뒤 저절로 채워진다 — 영상이 있을 때만 본다
-  const details = () => JSON.stringify([rows(), errors(), all('.seedance-local-video-row').length ? base.valued(group()) : null]);
-  const target = (kind, role) => {
+  const details = () => JSON.stringify([rows(), errors()]);
+  const target = role => {
     if (model === 'fal') {
       const label = { first_frame: 'Start Image URL', last_frame: 'End Image URL', reference_image: 'Reference Image URLs', reference_video: 'Reference Video URLs' }[role] + ' 파일 선택';
       return { el: only(all('input[type=file][aria-label="' + label + '"]')), kind: 'file', names: [label] };
     }
-    if (model === 'seedance' && kind === 'video') return {
-      el: only(all('input[type=file][multiple]').filter(el => ['.mp4','.mov'].every(ext => el.accept.split(',').map(s => s.trim()).includes(ext)))),
-      kind: 'file', names: [''] };
     return base.fileSpot();
   };
   return { ...base,
-    read(videos = true, library = false) { return { ...base.read(videos, library), media: details() }; },
-    chooseGroup() {
-      const at = group();
-      if (!base.fits(at)) return null;
-      const choices = [...at.el.options].filter(o => o.value && !o.disabled);
-      const pick = only(choices) || only(choices.filter(o => o.value === 'base' || o.text.trim() === 'base'));
-      return pick && base.put(at, pick.value) ? pick.value : null;
-    },
+    read(localImage, library) { return { ...base.read(localImage, library), media: details() }; },
     async copy(names) {
       const files = [...window.__mvhubSource.files];
       delete window.__mvhubSource;
@@ -335,7 +321,7 @@ _MEDIA_JS = r"""((base, model) => {
       const current = this.read();
       if (Object.keys(before).some(key => current[key] !== before[key])) return false;
       if (model === 'kling' && base.selectedRole() !== role) return false;
-      const at = target(kind, role);
+      const at = target(role);
       if (!base.fits(at) || (!at.el.multiple && end - start > 1) || errors()) return false;
       const data = new DataTransfer();
       for (const file of window.__mvhubFiles.slice(start, end)) {
@@ -380,15 +366,20 @@ LIBRARY_JS = r"""(base => {
     const el = box.length === 1 && one(box[0], 'input,select');
     return {el, kind: el?.tagName === 'SELECT' ? 'select' : 'text', names: ['']};
   };
-  // 참조는 ID 만, 프레임은 'ID|역할' — 역할이 다르면 맞는 줄로 보지 않는다
-  const rows = () => all(base.area(), '.seedance-reference-row').map((row, i) => {
-    const id = one(row, '.seedance-reference-name > span:not(.seedance-reference-state)')?.textContent;
-    const token = one(row, 'button.seedance-reference-token');
-    const role = base.valued({ el: one(row, 'select'), kind: 'select', names: [id + ' 역할'] });
-    return id && row.classList.contains('available') && !row.querySelector('.seedance-reference-state')
-      && one(row, '.seedance-reference-name-button')?.textContent === id && ['reference_image', 'first_frame', 'last_frame'].includes(role)
-      && token && base.pressable(token) && token.textContent === '【Image ' + (i + 1) + '】' ? id + (role === 'reference_image' ? '' : '|' + role) : null;
-  });
+  const rows = () => {
+    const numbers = { Image: 0, Video: 0 };
+    return all(base.area(), '.seedance-reference-row').map(row => {
+      const id = one(row, '.seedance-reference-name > span:not(.seedance-reference-state)')?.textContent;
+      const token = one(row, 'button.seedance-reference-token');
+      const field = one(row, 'select,span.seedance-role-label');
+      const kind = field?.tagName === 'SELECT' ? 'Image' : 'Video';
+      const role = kind === 'Image' ? base.valued({ el: field, kind: 'select', names: [id + ' 역할'] })
+        : field?.textContent.trim() === '참조 영상' ? 'reference_video' : null;
+      return id && row.classList.contains('available') && !row.querySelector('.seedance-reference-state')
+        && one(row, '.seedance-reference-name-button')?.textContent === id
+        && token && base.pressable(token) && token.textContent === '【' + kind + ' ' + (++numbers[kind]) + '】' ? [kind, id, role] : null;
+    });
+  };
   return { ...base,
     read() { return { ...base.read(!!base.giveBatch, true), project: base.valued(project()), library: JSON.stringify(rows()) }; },
     writeProject(value) {
@@ -403,12 +394,12 @@ LIBRARY_JS = r"""(base => {
       at.el.blur();
       return document.activeElement !== at.el;
     },
-    writeId(id) {
-      return base.put(field('Asset 타입', 'select'), 'Image') && base.put(field('Asset ID', 'text'), id);
+    writeId(id, kind) {
+      return base.put(field('Asset 타입', 'select'), kind) && base.put(field('Asset ID', 'text'), id);
     },
-    addAsset(id, before) {
+    addAsset(id, kind, before) {
       const now = this.read(), button = field('Asset ID 추가', 'button');
-      if (Object.keys(before).some(k => before[k] !== now[k]) || base.valued(field('Asset 타입', 'select')) !== 'Image'
+      if (Object.keys(before).some(k => before[k] !== now[k]) || base.valued(field('Asset 타입', 'select')) !== kind
           || base.valued(field('Asset ID', 'text')) !== id || !base.fits(button) || button.el.type !== 'button') return false;
       button.el.click();
       return true;
@@ -494,7 +485,7 @@ _HD = ("480p", "720p", "1080p")
 _SEEDANCE_EXTRAS = ("audio", "last_frame", "watermark", "seed")
 SCREENS = {
     "dreamina-seedance-2-5-260628": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 30), _BOTH, ends=True, images=30, videos=10, video_bytes=200_000_000, video_seconds=(2, 30), extras=("stage", *_SEEDANCE_EXTRAS)),
-    "dreamina-seedance-2-0-260128": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 15), _BOTH, ends=True, images=9, videos=3, video_bytes=200_000_000, video_seconds=(0, 15), extras=("bitrate", "tier", *_SEEDANCE_EXTRAS)),
+    "dreamina-seedance-2-0-260128": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 15), _BOTH, ends=True, images=9, videos=3, video_bytes=200_000_000, video_seconds=(2, 15), extras=("bitrate", "tier", *_SEEDANCE_EXTRAS)),
     "kling-v4": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p", "1080p", "4k"), (3, 30), _BOTH, ends=True, files=("png", "jpg"), images=10, videos=5, image_bytes=30 * MIB, video_bytes=300 * MIB, extras=("range", "watermark")),
     "kling-v4-flash": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p",), (3, 20), _BOTH, files=("png", "jpg"), images=10, videos=5, image_bytes=30 * MIB, video_bytes=300 * MIB, extras=("watermark",)),
     "kling-v4-5-preview": Screen("kling", _KLING_JS, _I2V, _WIDE, ("480p", "1080p"), (3, 42), ("first_frame",), ends=True, files=("png", "jpg"), image_bytes=30 * MIB, extras=("style", "watermark")),

@@ -114,7 +114,9 @@ it("확인한 모든 파일만 보내고 영상 등록을 알린다", async () =
   await draw("seedance_2_5", SHOT, true, false, undefined, refs);
   await press("KT 생성");
   const summary = document.querySelector(".scene-kt-summary")!;
-  expect(summary.textContent).toContain("영상은 KT Asset Library에도 등록됨");
+  const notice = "영상은 KT 공용 보관함에 등록됨 · 같은 영상이 있으면 그것을 씀";
+  expect(host.querySelector(".scene-kt-pop")?.textContent).toContain(notice);
+  expect(summary.textContent).toContain(notice);
   expect(summary.textContent).toContain("영상 2");
   expect(summary.querySelectorAll("video")).toHaveLength(2);
   picture = "changed";
@@ -123,6 +125,22 @@ it("확인한 모든 파일만 보내고 영상 등록을 알린다", async () =
   expect(JSON.parse(sent[0].get("spec") as string).media).toEqual(["image", "video", "video"]);
   expect(sent[0].getAll("media").map(file => (file as File).size)).toEqual([3, 3, 3]);
   expect(sent[0].has("image")).toBe(false);
+});
+
+it("영상과 함께 보내는 PC 이미지 한 장은 30MiB를 넘어도 되고 보관함은 660초 기다린다", async () => {
+  setHubFeatures([...ALL, "kt_media_v1", "kt_library_v1"]);
+  const previous = fetch, big = new Uint8Array(30 * 1024 * 1024 + 1);
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => url.includes("a.png") ? new Response(big) : previous(url, init)));
+  submit = async () => Response.json({ state: "failed", note: "영상 1 · KT 보관함 원본을 읽지 못함 · my clip" });
+  await draw("seedance_2_5", SHOT, true, false, undefined, [twoImages[0], { type: "video", file_path: "/media/1.mp4" }]);
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  try {
+    await request();
+    expect(timer).toHaveBeenCalledWith(expect.any(Function), 660_000);
+    expect((sent[0].get("media") as File).size).toBe(big.length);
+    act(() => setLang("en"));
+    expect(host.textContent).toContain("Video 1 · Cannot read the original file in the KT Asset Library · my clip");
+  } finally { timer.mockRestore(); act(() => setLang("ko")); }
 });
 
 it("두 번째 KT 파일 저장본이 같은 크기라도 내용이 다르면 보내지 않는다", async () => {

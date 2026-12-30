@@ -310,7 +310,7 @@ v3 전체 서버 백업의 로컬 복원은 [클라이언트 복원 계약](stat
 `backend/tests/test_db_restore_account_boundary.py`, `frontend/tests/assetRestore.test.tsx`다. 생산 manifest 판은 아직2이며 새 백업 생산·송신 활성화는 별도다.
 
 편집 탭의 소스 클립·테이프 재생은 [useSourcePane.ts](../frontend/src/components/timeline/useSourcePane.ts),
-MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_picture.py)다.
+MP4 그림 트랙 길이와 KT 참고 영상의 가로·세로 판독은 [mp4_picture.py](../backend/app/services/mp4_picture.py)다.
 
 | 하고 싶은 일 | 프런트 진입 파일 | 백엔드 진입 파일 | 비고 |
 |---|---|---|---|
@@ -779,7 +779,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `kt_result.py` | [KT 결과](status/KT결과_카드_2026-12-23.md) 등록·소유권 검사·부분 읽기·사용 시 원본 저장 | `routers/kt`, 공유·전송·프로젝트 배정 |
 | `kt_submit.py` | KT 이미지·영상 요청을 큐에 한 번만 등록하고 그 작업만 따라간다([기본 켜짐](status/KT생성_기본켜짐_2026-12-24.md)). 기록 파일 이름 = 값의 지문. 모르면 다시 누르지 않는다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md). 여러 카드의 요청은 화면(`lib/sceneKt.ts`)에서 줄을 선다([기록](status/KT_탭하나_차례접수_2026-12-30.md)) | `routers/kt`, `routers/auth`(표식) |
 | `kt_catalog.py` | KT 의 샷 이름·모델 목록 읽기(GET 만, 로그인 없음)와 채우기 직전 재확인 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `routers/kt` |
-| `kt_library.py` | Seedance 참고 이미지 여러 장의 KT 공용 보관함 조회·등록·대조 — [기록](status/KT_Seedance여러장_2026-12-24.md) | `routers/kt`, `services/kt_submit` |
+| `kt_library.py` | Seedance 참고 이미지 여러 장과 영상의 KT 공용 보관함 조회·원본 대조·등록 — [여러 장](status/KT_Seedance여러장_2026-12-24.md) · [중복 막기](status/KT_보관함_중복막기_2026-12-30.md) | `routers/kt`, `services/kt_submit` |
 | `final_export.py` | 폴더 저장과 완료 탭의 대상 판정 — 종류 `final`(최종) · `shared`(공유 중·최종 아님, 보류 포함). 두 집합은 겹치지 않는다. 완료 탭의 비교·업데이트·미러는 최종만 다룬다 | `manage` |
 | `export_names.py` | 파일 이름 규칙과 렌더 폴더의 이름 장부. **v2(2026-10-13, `docs/EXPORT_SYNC_DESIGN.md` §7)** = `<프로젝트>_<폴더 마디>_<work\|share\|fin\|davinci>_<작업자>_<번호>` · 장부 `_mvhub_sync/names2`(`NameBook2` — n·g·d·r 항목): 번호는 '컷 폴더 × 작업자' 한 줄에서 이름을 처음 받은 순서, 종류와 무관하게 생성물마다 하나. 열쇠는 `job_id`·`id` 둘(`Ident` — 적을 때 `id` 먼저, 찾을 때 `job_id` 먼저), 같은 생성물이 두 번호를 받으면 `r` 로 잇는다. `allocate` 는 쓰기 직전에 장부가 바뀌었는지 보고(`refresh`) 다시 읽는다. 이름 읽기는 `parse_v2`·`saved_shape`(비교·미러의 '저장본 꼴'). **v1(§6)** = `<폴더 마디>_<share\|fin\|davinci>_<번호>` · 장부 `names`(`NameBook`) — 이미 있는 옛 파일을 알아보는 데 계속 쓴다. 번호의 권위는 서버가 아니라 이 장부다. 확정은 덮어쓰지 않는 이름 바꾸기(`commit_new`) | `manage`(저장·비교)·`resolve_transfer`·`library`(다운로드 이름) |
 

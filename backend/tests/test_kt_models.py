@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import struct
 import time
 from dataclasses import replace
 
@@ -14,7 +15,7 @@ from PIL import Image
 
 from app.routers import kt
 from app.services import kt_catalog, kt_screens, kt_submit, kt_window
-from test_mp4_picture import moov, mp4, trak
+from test_mp4_picture import box, moov, mp4, trak
 from test_kt_fill import SPEC as VIDEO
 from test_kt_fill import _png, _settled, api, fake_kt  # noqa: F401
 
@@ -398,12 +399,19 @@ def test_model_list_check_uses_the_size_kt_shows(fake_kt):  # noqa: F811
     kt_catalog.check(kt_window.KtFill(url=_url(), model=FALS + "image-to-video", ratio="adaptive", duration=7, resolution="720p", prompt="가", image_role="first_frame", image=_png()))
 
 
-def _clip(seconds=3, fps=24):
+def _clip(seconds=3, fps=24, size=(1280, 720)):
     frames = seconds * fps
-    return mp4(moov(trak(b"vide", frames, fps, [(frames, 1)])))
+    track = trak(b"vide", frames, fps, [(frames, 1)])
+    if size:
+        header = box("tkhd", bytes(76), struct.pack(">HHHH", size[0], 0, size[1], 0))
+        track = box("trak", header, track[8:])
+    return mp4(moov(track))
 
 
 def test_media_route_and_old_fingerprints(api, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(kt.kt_library, "prepare", lambda *_: None)
+    monkeypatch.setattr(kt_window, "KT_ORIGIN", "http://127.0.0.1:1")
+    monkeypatch.setattr(kt_window, "fill", lambda spec, account, **kw: api.calls.append((spec, account)))
     monkeypatch.setattr(kt_catalog, "check", lambda _: None)
     image = ("a.png", _png(), "image/png")
     video = ("b.mp4", _clip(), "video/mp4")
@@ -437,7 +445,7 @@ def test_media_route_and_old_fingerprints(api, monkeypatch):  # noqa: F811
     (SD2, ["video"] * 4, ("a.mp4", _clip()), 422),
     (SD2, ["video"] * 3, ("a.mp4", _clip(6)), 422),
     (SD2, ["video"] * 3, ("a.mov", _clip(5)), 200),
-    (SD2, ["video"], ("a.mp4", _clip(1)), 200),
+    (SD2, ["video"], ("a.mp4", _clip(1)), 422),
     (VIDEO["model"], ["video"], ("a.mp4", _clip(1)), 422),
     (SD2, ["video"], ("a.gif", _clip()), 422),
     (SD2, ["video"], ("a.mp4", _png()), 422),
@@ -450,6 +458,9 @@ def test_media_route_and_old_fingerprints(api, monkeypatch):  # noqa: F811
     (FALS + "reference-to-video", ["video"] * 2, ("a.mp4", _clip(23)), 422),
 ])
 def test_media_limits(api, monkeypatch, model, kinds, file, status):  # noqa: F811
+    monkeypatch.setattr(kt.kt_library, "prepare", lambda *_: None)
+    monkeypatch.setattr(kt_window, "KT_ORIGIN", "http://127.0.0.1:1")
+    monkeypatch.setattr(kt_window, "fill", lambda spec, account, **kw: api.calls.append((spec, account)))
     monkeypatch.setattr(kt_catalog, "check", lambda _: None)
     assert api.post({**VIDEO, "model": model, "resolution": "720p", "media": kinds}, media=[file] * len(kinds)).status_code == status
     if status == 200 and model == "kling-v4":
@@ -565,6 +576,8 @@ def test_media_submit_never_repeats_uncertain_click(api, monkeypatch, tmp_path):
                           run=lambda code: presses.append(code) or "pressed 1")
     monkeypatch.setenv("CONTENT_HUB_KT_SUBMIT", "1")
     monkeypatch.setattr(kt_submit, "folder", lambda _: tmp_path)
+    monkeypatch.setattr(kt.kt_library, "prepare", lambda *_: None)
+    monkeypatch.setattr(kt_window, "KT_ORIGIN", "http://127.0.0.1:1")
     monkeypatch.setattr(kt_catalog, "check", lambda _: None)
     monkeypatch.setattr(kt_submit, "_jobs", lambda: [])
     monkeypatch.setattr(kt_submit, "_asked", lambda _: {})
@@ -588,7 +601,7 @@ def test_partial_batch_stops_at_failed_video_input(monkeypatch):
     monkeypatch.setattr(kt_window, "_settle", lambda *_: None)
     given = []
     label = f"mvhub-{spec.media[0].sha256[:16]}-1.png|참조 이미지"
-    snapshot = {"picture": "blob:1", "media": json.dumps([[[label, "blob:1"]], False, None])}
+    snapshot = {"picture": "blob:1", "media": json.dumps([[[label, "blob:1"]], False])}
 
     class Tab:
         def until(self, code, seconds, done, *args):
@@ -631,21 +644,6 @@ def test_multiple_files_on_fake_image_form(queue, nano):
                                  ratio="16:9" if nano else "auto", resolution="1K", format="png",
                                  background="auto", prompt="【Image 2】", media=_pictures())
     queue.fill(spec)
-    assert queue.seen["generate"] == 0
-
-
-@pytest.mark.parametrize("shot", [41, 42, 43, 44, 45])  # 45 = KT 가 번호를 다르게 붙인 화면
-def test_seedance_videos_group_and_invalid_rows(queue, shot, monkeypatch):
-    from test_kt_fill import PAGE as SEEDANCE
-    queue.seen["page"] = SEEDANCE
-    spec = queue.spec(shot, image=None, prompt="【Image 1】 이 【Video 2】 처럼", media=(_pictures()[0], _media("video", _clip()), _media("video", _clip(4))))
-    if shot in (41, 44):
-        queue.fill(spec)
-    else:
-        real = kt_window._Tab.until
-        monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real(self, code, min(2, seconds), done, *args))
-        with pytest.raises(kt_window.KtFillError, match="Group|순서"):
-            queue.submit(spec, "image-to-video")
     assert queue.seen["generate"] == 0
 
 

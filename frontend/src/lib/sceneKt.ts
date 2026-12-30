@@ -427,6 +427,10 @@ export function ktLibraryCount({ model, media }: KtInputs): number {
   return model.id.startsWith("dreamina-") && count > 1 ? count : 0;
 }
 
+export function ktLibraryVideo({ model, media }: KtInputs): boolean {
+  return model.id.startsWith("dreamina-") && media.some(ref => ref.type === "video");
+}
+
 /** 기본값이 아닌 추가 값만(열쇠 순서로) — 기본값뿐이면 추가 칸이 없던 때와 같은 요청이다 */
 export const ktChosen = ({ extras }: KtInputs) => (Object.entries(extras) as [KtExtra, string][]).filter(([key, value]) => value !== extraDefault(key)).sort(([a], [b]) => a < b ? -1 : 1);
 /** 보낼 값의 지문 — 이 값이 달라지면 앞 실행의 상태는 지금 입력의 것이 아니다. */

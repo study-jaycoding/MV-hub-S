@@ -169,23 +169,13 @@ function draw() {
     '<div class=form-group><span></span><button class="drop-zone seedance-drop-zone">이미지 선택</button><input type=file hidden>' + select('role', '', ['first_frame', 'last_frame', 'reference_image']) + '</div>' +
     '<div contenteditable=true style="white-space:pre-wrap" aria-label="Seedance 프롬프트" data-prompt-value=""></div>' + select('ratio', '화면비', ['adaptive', '16:9']) +
     '<input type=number data-key=duration aria-label="Seedance 영상 길이">' + select('resolution', '해상도', ['480p', '720p', '1080p']) + '<div id=more></div>';
-  if (['41', '42', '43', '44', '45'].includes(mode)) {
-    body.insertAdjacentHTML('beforeend', '<input id=clips type=file multiple hidden accept=".mp4,.mov"><select id=seedance-video-asset-group aria-label="첨부 저장 Group"><option>one</option></select>');
-    const group = document.getElementById('seedance-video-asset-group');
-    if (mode !== '44') group.add(new Option(mode === '42' ? 'two' : 'base'));
-    document.getElementById('clips').onchange = e => {
-      prompt.textContent = prompt.textContent.replace(/【Video (\d+)】/g, (_, n) => `【Video ${+n + e.target.files.length}】`); prompt.oninput();  // KT 는 넣은 영상 수만큼 앞의 번호를 민다
-      body.querySelector('[data-key=role]').innerHTML = '<option>reference_image</option>';  // 역할도 하나만 남긴다
-      for (const file of e.target.files) body.insertAdjacentHTML('beforeend', `<div class="seedance-local-video-row ${mode === '43' ? 'invalid' : ''}"><button>【Video ${mode === '45' ? 1 : body.querySelectorAll('.seedance-local-video-row').length + 1}】</button>${file.name}</div>`);
-    };
-  }
   if (mode === '15') setTimeout(() => { const img = new Image(); img.src = URL.createObjectURL(new Blob(['x'])); body.querySelector('span').append(img); body.querySelector('[data-key=role]').hidden = true; }, 200);
   if (mode === '12') { body.insertAdjacentHTML('beforebegin', '<div hidden><button role=tab aria-selected=false onclick="report(`generate`)">생성</button><input type=number value=5 aria-label="Seedance 영상 길이"></div>'); }
   setTimeout(() => body.querySelector('[data-key=model]').add(new Option('dreamina-seedance-2-5-260628')), 600);  // 목록이 늦게 온다
   const prompt = body.querySelector('[contenteditable]'), shown = body.querySelector('span'), file = body.querySelector('[type=file]');
   prompt.onpaste = e => { e.preventDefault(); prompt.textContent = e.clipboardData.getData('text/plain'); prompt.oninput(); };  // KT 처럼 붙여넣기를 직접 처리한다
   prompt.oninput = () => { state.prompt = prompt.textContent; prompt.dataset.promptValue = state.prompt; };
-  file.onchange = async () => { const name = file.files[0].name, size = (await file.files[0].arrayBuffer()).byteLength; if (mode !== '8') { state.file = name + ':' + size; state.ratio = 'adaptive'; const img = new Image(); img.src = URL.createObjectURL(file.files[0]); shown.append(img); if (mode === '4') setTimeout(() => img.remove(), 400); if (mode === '13') setTimeout(() => shown.append(img.cloneNode()), 300); if (mode === '14') setTimeout(() => shown.insertAdjacentHTML('beforeend', '<div class=seedance-reference-row></div>'), 300); if (mode === '2') img.src = URL.createObjectURL(new Blob(['other'])); } };  // KT 처럼 화면비를 되돌린다
+  file.onchange = async () => { const name = file.files[0].name, size = (await file.files[0].arrayBuffer()).byteLength; if (mode !== '8') { state.file = name + ':' + size; state.ratio = 'adaptive'; const img = new Image(); img.src = URL.createObjectURL(file.files[0]); shown.className = 'seedance-source-preview'; shown.append(img); if (mode === '4') setTimeout(() => img.remove(), 400); if (mode === '13') setTimeout(() => shown.append(img.cloneNode()), 300); if (mode === '14') setTimeout(() => shown.insertAdjacentHTML('beforeend', '<div class=seedance-reference-row></div>'), 300); if (mode === '2') img.src = URL.createObjectURL(new Blob(['other'])); } };  // KT 처럼 화면비를 되돌린다
   body.querySelectorAll('[data-key]').forEach(el => el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => { if (!(mode === '9' && el.dataset.key === 'ratio')) state[el.dataset.key] = el.value; }));
   // 모델마다 다른 칸. 생성 단계만 이름표가 칸과 묶여 있고, 생성 단계를 바꾸면 해상도도 바뀐다(draft 면 480p 로 잠김)
   const group = (key, name, inner) => `<div class=form-group><label class=form-label ${key === 'stage' ? 'for=stage' : ''}>${name}</label>${inner}</div>`;
@@ -221,8 +211,16 @@ def fake_kt(monkeypatch, tmp_path):
     seen = {"generate": 0, "state": {}, "page": PAGE, "api": {}}
 
     class Handler(BaseHTTPRequestHandler):
+        def do_DELETE(self):
+            seen["deleted"].append(self.path)
+            self.send_error(405)
+
         def do_GET(self):
+            if "/prepared-downloads/" in self.path:
+                seen["downloads"].append(self.path.split("/")[-1])
             found = seen["api"].get(self.path) if self.path.startswith("/api/") else None
+            if callable(found):
+                found = found()
             if isinstance(found, tuple):
                 code, location = found
                 self.send_response(code)
@@ -239,12 +237,19 @@ def fake_kt(monkeypatch, tmp_path):
 
         def do_POST(self):
             raw = self.rfile.read(int(self.headers["Content-Length"]))
-            if self.path == "/api/seedance/asset-library/assets/upload":
-                seen["upload"](self.headers["Content-Type"], raw)
-            else:
-                body = json.loads(raw)
+            if self.path.endswith("/prepare-download?project_name=sha") and not raw:
+                out = seen["prepare"](self.path.split("/")[-2])
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
             if self.path.startswith("/api/"):  # 가짜 KT 큐(test_kt_submit). None 이면 답 없이 끊는다
-                answer = seen["post"](self.path)
+                if self.path == "/api/seedance/asset-library/assets/upload":
+                    answer = seen["upload"](self.headers["Content-Type"], raw)
+                else:
+                    answer = seen["post"](self.path)
                 if answer:
                     out = json.dumps(answer[1]).encode()
                     self.send_response(answer[0]); self.send_header("Content-Type", "application/json")
@@ -255,7 +260,7 @@ def fake_kt(monkeypatch, tmp_path):
             if self.path == "/generate":
                 seen["generate"] += 1
             else:
-                seen["state"] = body
+                seen["state"] = json.loads(raw)
             self.send_response(204)
             self.end_headers()
 

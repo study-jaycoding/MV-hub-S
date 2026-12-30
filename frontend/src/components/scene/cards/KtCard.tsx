@@ -14,7 +14,7 @@ import { useT } from "../../../lib/i18n";
 import { KT_FRAMES_FEATURE, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_SET_FEATURE, hubFeaturesKnown, hubHasFeature, KT_RESULT_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE, subscribeHubFeatures } from "../../../lib/hubFeatures";
 import {
   KT_BACKGROUNDS, KT_EXTRAS, KT_FORMATS, KT_IMAGE_ROLES,
-  followKtRun, ktChosen, ktFingerprint, ktLibraryCount, ktRunOf, ktShotSteps, ktShotUrl, resolveKtInputs, failKtRun, runKtFill, runKtSubmit, subscribeKtRuns, type KtInputs,
+  followKtRun, ktChosen, ktFingerprint, ktLibraryCount, ktLibraryVideo, ktRunOf, ktShotSteps, ktShotUrl, resolveKtInputs, failKtRun, runKtFill, runKtSubmit, subscribeKtRuns, type KtInputs,
 } from "../../../lib/sceneKt";
 import { refMediaSrc, refThumbSrc } from "../../../lib/sceneMedia";
 import { type SceneCard, type SceneEdge, type SceneKtCfg, type ScenePortLane } from "../../../lib/scenes";
@@ -92,7 +92,7 @@ function Summary({ inputs, pictures }: { inputs: KtInputs; pictures?: string[] }
       {!!count && <span className="warn scene-kt-once">{t("누르면 이미지 {n}장이 KT 공용 보관함에 올라가 남음 · KT 사용자에게 보일 수 있음").replace("{n}", String(count))}</span>}
       {inputs.media.length ? <MediaRows inputs={inputs} pictures={pictures} /> : <Row name="이미지">없음</Row>}
       {inputs.kind === "video" && inputs.media.length > 0 && <Row name="이미지 역할">{roleText(inputs)}</Row>}
-      {video && inputs.model.id.startsWith("dreamina-") && <span className="warn">{t("영상은 KT Asset Library에도 등록됨")}</span>}
+      {ktLibraryVideo(inputs) && <span className="warn">{t("영상은 KT 공용 보관함에 등록됨 · 같은 영상이 있으면 그것을 씀")}</span>}
       {video && inputs.model.id.startsWith("alibaba/") && <span className="warn">{t("넣은 영상 길이도 비용에 들어감")}</span>}
       <Row name="프롬프트"><span className="prompt">{inputs.prompt || "없음"}</span></Row>
       {inputs.ignored.length > 0 && <Row name="안 넘김">{inputs.ignored.map(spotlightParamLabel).join(", ")}</Row>}
@@ -161,18 +161,24 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
     ? t(folderError) + setIssue.slice(folderError.length) : t(setIssue));
   const issues = setMessage ? [...inputs.issues, setMessage] : inputs.issues;
   const describe = (issue: string) => {
-    const asset = /^이미지 (\d+) · (.+)$/.exec(issue);
-    if (asset) return t("이미지") + " " + asset[1] + " · " + t(asset[2]);
+    const asset = /^(이미지|영상) (\d+) · (.+)$/.exec(issue);
+    if (asset) {
+      const [, kind, number, reason] = asset;
+      const unread = "KT 보관함 원본을 읽지 못함";
+      const message = reason.startsWith(unread + " · ") ? t(unread) + reason.slice(unread.length) : t(reason);
+      return t(kind) + " " + number + " · " + message;
+    }
     const match = /^(?:이미지는 최대 |영상은 최대 |참고 파일은 최대 )(\d+)|^(@\w+\d+|<<<\w+\d+>>>)/.exec(issue);
     const value = match?.[1] || match?.[2];
     return value ? t(issue.replace(value, "{n}")).replace("{n}", value) : t(issue);
   };
   const count = libraryEnabled ? ktLibraryCount(inputs) : 0;
-  const leftover = count && (run?.state === "unknown" || run?.state === "failed" || run?.note) && t("KT 보관함에 남은 그림이 있을 수 있음");
+  const video = ktLibraryVideo(inputs);
+  const leftover = (count || video) && (run?.state === "unknown" || run?.state === "failed" || run?.note) && t(video ? "KT 보관함에 남은 파일이 있을 수 있음" : "KT 보관함에 남은 그림이 있을 수 있음");
   const notices = [leftover, run?.existing && t("앞 요청을 이어 봄 · 저장 위치는 그때 것"), notice && t(notice), asset && inputs.issues.map(describe).join(" · "), asset && setMessage].filter(Boolean).join("\n");
   const blocked = inputs.issues.length > 0;
   // 폴더 변경으로 KT의 중복 과금 방지 지문은 바꾸지 않는다.
-  const confirmation = JSON.stringify([fingerprint, inputs.setLinked, inputs.assignment, setIssue, workspace, setEnabled, mediaEnabled, framesEnabled, count, count && run?.attempt, blocked, inputs.media.map(ref => ref.file_path)]);
+  const confirmation = JSON.stringify([fingerprint, inputs.setLinked, inputs.assignment, setIssue, workspace, setEnabled, mediaEnabled, framesEnabled, count, (count || video) && run?.attempt, blocked, inputs.media.map(ref => ref.file_path)]);
   const targetId = ktShotUrl(card.ktCfg?.targetId) ?? "";
   const state = blocked ? "none" : run?.state ?? "ready";
   // 갓 만든 카드(이은 것도 고른 샷도 없음)는 New·Comfy 처럼 흐린 마크만 보인다
@@ -283,6 +289,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
           </div>
           <div className="scene-kt-pop">
             {!!count && <span className="scene-kt-once">{t("누르면 이미지 {n}장이 KT 공용 보관함에 올라가 남음 · KT 사용자에게 보일 수 있음").replace("{n}", String(count))}</span>}
+            {video && <span className="scene-kt-once">{t("영상은 KT 공용 보관함에 등록됨 · 같은 영상이 있으면 그것을 씀")}</span>}
             {catalog ? ktShotSteps(catalog, targetId || halfway).map(({ name, value, options }, i) =>
               <Row key={name} name={name}><Pick name={name} value={value} options={options} onPick={key => { if (i < 2) setHalfway(key); onConfig(card.id, { targetId: i < 2 ? "" : key }); }} /></Row>)
               : inputs.target && <Row name="대상 샷">{inputs.target.label}</Row>}

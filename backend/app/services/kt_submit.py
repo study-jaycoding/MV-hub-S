@@ -169,7 +169,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
     if kt_window.busy():
         raise kt_window.KtBusy("다른 KT 입력이 진행 중")
     library = None
-    if kt_library.needed(spec):
+    if kt_window.library_media(spec):
         kt_catalog.check(spec)
 
         busy = kt_window.KtFillError  # 보관함에 올린 뒤에는 저절로 다시 보내 또 올리지 않게
