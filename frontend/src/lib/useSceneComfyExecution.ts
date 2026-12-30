@@ -42,7 +42,9 @@ import {
 import {
   captureSceneGenerationInputSnapshot,
   collectSceneGenerationAssignment,
+  generationRefSlots,
   isSceneGenerationInputSnapshotCurrent,
+  savedComfyState,
   type SceneGenerationAssignment,
 } from "./sceneGenerationInputs";
 import { comfyRunningScope, isComfyAttemptActive, isComfyRunning, setComfyRunning as setStoredComfyRunning } from "./sceneComfyRunningStore";
@@ -872,18 +874,30 @@ export function useSceneComfyExecution({
     } finally { releaseScene(); }
   };
 
+  // 생성 카드마다 직접 기다리는 Comfy 의 저장된 결과 상태. 자료가 오는 중이면 참조 자리(번호)를 아직 몰라 알리고 멈춘다.
+  const savedState = (generationIds: string[], plan: SceneExecutionPlan, cardsById: Map<string, SceneCard>, resolved: SceneEdge[]) => {
+    const states = generationIds.map((id) => savedComfyState(id,
+      plan.steps.find((step) => step.id === id)?.dependsOn ?? [], cardsById, resolved, genDataRef.current));
+    if (states.includes("loading")) {
+      flashMsg("Comfy 결과를 불러오는 중입니다. 잠시 뒤 다시 누르세요.");
+      return "loading";
+    }
+    return states.every((state) => state === "ready") ? "ready" : "rerun";
+  };
+
   const orchestrateGenerate = async (generationId: string) => {
     if (!isDocumentCurrent()) return;
     flushPending();
     const cardsById = new Map(cardsRef.current.map((card) => [card.id, card] as const));
     const plan = buildGenerationExecutionPlan(generationId, cardsById, edgesRef.current);
+    const resolved = resolvePortEdges(cardsById, edgesRef.current);
+    const generateNow = () => onGenerateCard?.(
+      generationId,
+      cardBatch(cardsById.get(generationId)),
+      collectSceneGenerationAssignment(generationId, cardsById, resolved) ?? null,
+    );
     if (!plan.comfyIds.length) {
-      const resolved = resolvePortEdges(cardsById, edgesRef.current);
-      onGenerateCard?.(
-        generationId,
-        cardBatch(cardsById.get(generationId)),
-        collectSceneGenerationAssignment(generationId, cardsById, resolved) ?? null,
-      );
+      generateNow();
       return;
     }
     if (orchestratingRef.current) {
@@ -891,9 +905,48 @@ export function useSceneComfyExecution({
       flashMsg("이 씬은 이미 생성 요청을 제출하고 있습니다.");
       return;
     }
+    const sceneId = sceneIdRef.current;
+    const scope = comfyRunningScope(getAccountNamespace(), sceneId);
+    if (plan.comfyIds.some((id) => runningComfyRef.current.has(id) || isComfyRunning(id, scope))) {
+      flashMsg("연결된 Comfy 가 실행 중입니다. 끝난 뒤 다시 누르세요.");
+      return;
+    }
+    // 기다리는 Comfy 가 모두 저장된 결과를 가졌으면 다시 실행하지 않고 그 결과로 바로 생성한다.
+    const saved = savedState([generationId], plan, cardsById, resolved);
+    if (saved === "loading") return;
+    if (saved === "ready") {
+      const busyNotice = () => {
+        if (plan.comfyIds.some((id) => isWorkflowLoading?.(id))) return WORKFLOW_LOADING_MESSAGE;
+        const running = plan.comfyIds.some((id) => runningComfyRef.current.has(id) || isComfyRunning(id, scope) || isComfyRunning(id, scope, readScene()));
+        return running ? "연결된 Comfy 가 실행 중입니다. 끝난 뒤 다시 누르세요." : null; // 다른 창·PC 에서 도는 것까지
+      };
+      let notice = busyNotice();
+      if (notice) { flashMsg(notice); return; }
+      // 정산되지 않은 기록이 이 PC 의 것이면 안내하고 멈춘다. 다른 PC 의 기록뿐이면 그대로 재사용한다.
+      const unsettled = () => readScene()?.comfyRuns?.filter((run) => plan.comfyIds.includes(run.cardId) && run.localState !== "applied").length ?? 0;
+      const before = unsettled();
+      if (!before) {
+        generateNow();
+        return;
+      }
+      const cards = cardsRef.current, edges = edgesRef.current;
+      const batch = cardBatch(cardsById.get(generationId)), model = getGenerationFallbackModel?.() ?? null;
+      orchestratingRef.current = true; // 묻는 동안 다시 눌러 두 번 생성되지 않게
+      try { notice = await conflictNotice(plan.comfyIds); } finally { orchestratingRef.current = false; }
+      if (!notice && (!isDocumentCurrent() || sceneIdRef.current !== sceneId)) return;
+      if (!notice && unsettled() === before) { // 줄었으면 사람이 "다시 실행"을 골라 기록을 지운 것 — 아래로 내려가 실행한다
+        notice = busyNotice() ?? (cardsRef.current !== cards || edgesRef.current !== edges ? "확인하는 동안 캔버스가 바뀌었습니다. 다시 누르세요." : null);
+        if (!notice) {
+          // 기다리는 동안 다른 카드를 골랐을 수 있어 하단 입력창이 아니라 이 카드의 내용으로 보낸다(Render 와 같은 길)
+          await onRenderCards?.([generationId], batch, model);
+          return;
+        }
+      }
+      if (notice) { flashMsg(notice); return; }
+    }
     orchestratingRef.current = true;
     setComfyWaitingIds(new Set([generationId]));
-    const sceneId = sceneIdRef.current;
+    const refSlots = generationRefSlots(generationId, cardsById, resolved, plan.comfyIds);
     const fallbackModel = getGenerationFallbackModel?.() ?? null; // 클릭 시점 고정
     const generationInputSnapshot = captureSceneGenerationInputSnapshot(
       plan.generationIds,
@@ -927,7 +980,7 @@ export function useSceneComfyExecution({
       );
       const matchingRuns = runs.filter((run) => run.cardId === generationId);
       if (!aborted && isPlanCurrent() && matchingRuns.length) {
-        await onRenderCardRuns?.(matchingRuns, fallbackModel);
+        await onRenderCardRuns?.(matchingRuns.map((run) => ({ ...run, refSlots })), fallbackModel);
       }
     } finally {
       orchestratingRef.current = false;
@@ -949,6 +1002,9 @@ export function useSceneComfyExecution({
       const cardsById = new Map(cardsRef.current.map((card) => [card.id, card] as const));
       const plan = buildRenderExecutionPlan(renderId, cardsById, edgesRef.current);
       const batch = cardBatch(cardsById.get(renderId));
+      const resolved = resolvePortEdges(cardsById, edgesRef.current);
+      if (plan.comfyIds.length && savedState(plan.generationIds, plan, cardsById, resolved) === "loading") return;
+      const refSlots = new Map(plan.generationIds.map((id) => [id, generationRefSlots(id, cardsById, resolved, plan.comfyIds)] as const));
       const generationInputSnapshot = captureSceneGenerationInputSnapshot(
         plan.generationIds,
         plan.comfyIds,
@@ -975,7 +1031,7 @@ export function useSceneComfyExecution({
           isPlanCurrent,
         );
         if (!aborted && isPlanCurrent() && runs.length) {
-          await onRenderCardRuns?.(runs, fallbackModel);
+          await onRenderCardRuns?.(runs.map((run) => ({ ...run, refSlots: refSlots.get(run.cardId) })), fallbackModel);
         }
       } else {
         const { runnableGenIds, aborted } = await runPlanComfy(plan, sceneId);

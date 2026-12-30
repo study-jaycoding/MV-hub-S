@@ -387,7 +387,7 @@ function GenerationCardEditParts({ card, sel, g, edit }: { card: SceneCard; sel:
           </button>
           <button
             className="scene-cardgen-go"
-            title={"Generate\n연결된 Comfy 가 있으면 먼저 실행하고, 모델·레퍼런스·텍스트로 생성"}
+            title={"Generate\n연결된 Comfy 는 이미 나온 결과를 쓰고(없으면 먼저 실행), 모델·레퍼런스·텍스트로 생성"}
             onClick={(e) => {
               e.stopPropagation();
               void actions.orchestrateGenerate(card.id);

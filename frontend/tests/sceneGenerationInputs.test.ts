@@ -288,9 +288,10 @@ describe("sceneGenerationInputs", () => {
       },
     );
 
+    // 옛 결과가 있던 자리에 새 결과가 들어간다(글의 @image 번호 유지)
     expect(job?.refs.map((ref) => ref.file_path)).toEqual([
-      "/unrelated-old.png",
       "/current.png",
+      "/unrelated-old.png",
     ]);
 
     const textOnlyJob = buildSceneGenerationJobInput(

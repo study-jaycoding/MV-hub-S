@@ -375,7 +375,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       const savedIds = command.savedResults.map(saved => saved.generation_id);
       const outputs = (command.executedOutputs ?? cfg.outputs ?? []).map(output => output.url && byUrl.has(output.url)
         ? { ...output, saved_generation_id: byUrl.get(output.url) } : output);
-      const genIds = [...(card.genIds || [])];
+      const genIds = variantIds(card); // 옛 씬의 genId 만 있는 카드도 지난 결과를 잃지 않게
       for (const id of savedIds) if (id && !genIds.includes(id)) genIds.push(id);
       next = { ...card, genIds, genId: savedIds[savedIds.length - 1] || card.genId || genIds[genIds.length - 1] || null,
         comfyCfg: { ...cfg, outputs } };
