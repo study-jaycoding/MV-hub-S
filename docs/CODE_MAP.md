@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-27
+updated: 2026-12-30
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -774,10 +774,10 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `clean_feed_session.py`(약 1000줄) | 클린 피드 세션(허브당 하나) — 앱(main)·피드 창(feed) WS 중계(역할별 글 종류·최신만 대기·key 순서·보내기 1초 시한·보임 때 재동기 번호) · 계정 세대값·식별값이 open 때와 다르면 영구 종료(사유 32개 기억) · 장면의 같은 출처 미디어 주소에 번호 → 로컬 파일 직접 또는 서버 보존본만 세션 계정(pin)으로 중계 · 크롬을 띄우자마자 등록·응답(창 찾기는 `arm` 뒤 창 스레드 — 늦은 실패 `window-not-found`·`wrong-monitor` 는 세션 종료 사유) · 끝난 세션의 창을 대기 창으로 두는 대기 기록(`Standby` reserved→ready→assigned→delivered · 일회용 토큰은 피드 연결로만 · 대기 WS 에 `assign` 한 번 · 다시 쓴 창은 새 피드 ready 전엔 안 보임·3초) | `routers/clean_feed` |
 | `clean_feed_window.py`(약 690줄) | 클린 피드 창(윈도우 전용 ctypes) — 전용 프로필 키오스크 크롬을 멈춘 채 만들어 허브 Job 에 넣고 재개 · 두 단계(띄우기 → 허브의 `arm` 뒤 제목 창 찾기·맞춤·고른 모니터 = 나온 모니터·초점 되돌림, 창 탐색 중엔 0.02초 폴링) · 앱 active 또는 맨 앞이 피드일 때만 TOPMOST 보임, 아니면 숨김(0.15초 거둠) · 사람이 닫음 감지 · 대기 창(`release` 로 숨김 → `open(reuse=)` 로 숨긴 채 새 세션 · `ready` 뒤 보임 · 10분). Win32 호출과 폴링은 **전용 스레드 하나**에서만 | `clean_feed_session` |
 | `app_windows.py`(약 150줄) | 별도 창을 앱 창 위로(윈도우 전용 ctypes) — 맨 앞 창(제목 = 앱 창 제목)과 같은 프로세스의, 제목이 별도 창 제목(뒤 ` - Chrome` 허용)인 보이는·최소화 안 된 창을 아래 것부터 TOPMOST → NOTOPMOST(NOACTIVATE·ASYNC — 초점은 앱 창 그대로). 다른 프로세스의 HWND_TOP 은 맨 앞 창 밑에 놓여 못 쓴다(실측). `bring_forward` = 백엔드가 띄운 MV Board 창을 앞으로·초점(앞창 잠금이면 AttachThreadInput, 안 되면 위로만, 그새 다른 창으로 갔으면 안 건드림) — [기록](status/보드탭_앞으로_2026-12-15.md) | `routers/app_windows`, `mvboard_install.bring_board_forward` |
-| `kt_window.py` | KT 입력(윈도우 전용) — 계정마다 전용 크롬 창 하나를 띄우거나 다시 써서 KT 샷 화면에서 모델에 맞는 칸을 채우고 다시 읽어 비교한다. 한 번에 하나, 전체 75초. 생성 단추는 찾지도 누르지도 않는다 — [기록](status/캔버스_KT입력_2026-12-23.md) | `routers/kt` |
+| `kt_window.py` | KT 입력(윈도우 전용) — 계정마다 전용 크롬 창 하나를 띄우거나 다시 써서 KT 샷 화면에서 모델에 맞는 칸을 채우고 다시 읽어 비교한다. 한 번에 하나, 전체 75초. 생성 단추는 찾지도 누르지도 않는다 — [기록](status/캔버스_KT입력_2026-12-23.md). 접수를 마친 탭은 비워 다시 쓴다(`clear`, [기록](status/KT_탭하나_차례접수_2026-12-30.md)) | `routers/kt` |
 | `kt_screens.py` | KT 모델 표(화면·받는 값·역할)와 화면마다 칸을 찾고 채우는 JS. 화면의 `lib/sceneKt.ts` 표와 같아야 한다. 생성 단추는 모른다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `services/kt_window`, `services/kt_submit`, `services/kt_catalog`, `routers/kt` |
 | `kt_result.py` | [KT 결과](status/KT결과_카드_2026-12-23.md) 등록·소유권 검사·부분 읽기·사용 시 원본 저장 | `routers/kt`, 공유·전송·프로젝트 배정 |
-| `kt_submit.py` | KT 이미지·영상 요청을 큐에 한 번만 등록하고 그 작업만 따라간다([기본 켜짐](status/KT생성_기본켜짐_2026-12-24.md)). 기록 파일 이름 = 값의 지문. 모르면 다시 누르지 않는다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `routers/kt`, `routers/auth`(표식) |
+| `kt_submit.py` | KT 이미지·영상 요청을 큐에 한 번만 등록하고 그 작업만 따라간다([기본 켜짐](status/KT생성_기본켜짐_2026-12-24.md)). 기록 파일 이름 = 값의 지문. 모르면 다시 누르지 않는다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md). 여러 카드의 요청은 화면(`lib/sceneKt.ts`)에서 줄을 선다([기록](status/KT_탭하나_차례접수_2026-12-30.md)) | `routers/kt`, `routers/auth`(표식) |
 | `kt_catalog.py` | KT 의 샷 이름·모델 목록 읽기(GET 만, 로그인 없음)와 채우기 직전 재확인 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `routers/kt` |
 | `kt_library.py` | Seedance 참고 이미지 여러 장의 KT 공용 보관함 조회·등록·대조 — [기록](status/KT_Seedance여러장_2026-12-24.md) | `routers/kt`, `services/kt_submit` |
 | `final_export.py` | 폴더 저장과 완료 탭의 대상 판정 — 종류 `final`(최종) · `shared`(공유 중·최종 아님, 보류 포함). 두 집합은 겹치지 않는다. 완료 탭의 비교·업데이트·미러는 최종만 다룬다 | `manage` |
