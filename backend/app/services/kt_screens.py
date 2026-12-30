@@ -241,8 +241,9 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
     : { el: field(key), kind: setup.numbers?.includes(key) ? 'number' : 'select', names: [setup.fields[key]] };
   // 선택지의 값이 번호인 칸(texts)은 화면에 보이는 글로 고르고 읽는다
   const value = key => base.valued(spot(key), setup.texts?.includes(key) ? field(key)?.selectedOptions?.[0]?.text.trim() : undefined);
-  // 넣은 그림마다 한 줄 — 이름과 역할이 함께 나온다
-  const given = () => all(setup.rows).map(row => [...row.querySelectorAll(setup.row)].map(el => el.textContent.trim()).join('|'));
+  // 넣은 그림마다 한 줄 — 이름과 역할이 함께 나온다. 역할이 칸으로 갈리는 화면(slot)은 어느 칸인지도 읽는다
+  const given = () => all(setup.rows).map(row => [...(setup.slot ? [row.closest(setup.slot)?.querySelector('input[type=file]')?.getAttribute('aria-label') ?? ''] : []),
+    ...[...row.querySelectorAll(setup.row)].map(el => el.textContent.trim())].join('|'));
   const picture = () => { const got = setup.preview ? all(setup.preview) : []; return got.length === 1 && got[0].complete && got[0].naturalWidth > 0 ? got[0].src : ''; };
   return { ...base, picture, area: panel, fileSpot: () => spot("file"),
     ready() {
@@ -296,9 +297,9 @@ _MEDIA_JS = r"""((base, model) => {
   };
   // Group 칸은 화면이 뜬 뒤 저절로 채워진다 — 영상이 있을 때만 본다
   const details = () => JSON.stringify([rows(), errors(), all('.seedance-local-video-row').length ? base.valued(group()) : null]);
-  const target = kind => {
+  const target = (kind, role) => {
     if (model === 'fal') {
-      const label = 'Reference ' + (kind === 'image' ? 'Image' : 'Video') + ' URLs 파일 선택';
+      const label = { first_frame: 'Start Image URL', last_frame: 'End Image URL', reference_image: 'Reference Image URLs', reference_video: 'Reference Video URLs' }[role] + ' 파일 선택';
       return { el: only(all('input[type=file][aria-label="' + label + '"]')), kind: 'file', names: [label] };
     }
     if (model === 'seedance' && kind === 'video') return {
@@ -330,11 +331,11 @@ _MEDIA_JS = r"""((base, model) => {
       }
       return true;
     },
-    giveBatch(kind, start, end, before) {
+    giveBatch(kind, start, end, before, role) {
       const current = this.read();
       if (Object.keys(before).some(key => current[key] !== before[key])) return false;
-      if (model === 'kling' && base.selectedRole() !== 'reference_' + kind) return false;
-      const at = target(kind);
+      if (model === 'kling' && base.selectedRole() !== role) return false;
+      const at = target(kind, role);
       if (!base.fits(at) || (!at.el.multiple && end - start > 1) || errors()) return false;
       const data = new DataTransfer();
       for (const file of window.__mvhubFiles.slice(start, end)) {
@@ -379,13 +380,14 @@ LIBRARY_JS = r"""(base => {
     const el = box.length === 1 && one(box[0], 'input,select');
     return {el, kind: el?.tagName === 'SELECT' ? 'select' : 'text', names: ['']};
   };
+  // 참조는 ID 만, 프레임은 'ID|역할' — 역할이 다르면 맞는 줄로 보지 않는다
   const rows = () => all(base.area(), '.seedance-reference-row').map((row, i) => {
     const id = one(row, '.seedance-reference-name > span:not(.seedance-reference-state)')?.textContent;
     const token = one(row, 'button.seedance-reference-token');
-    const role = { el: one(row, 'select'), kind: 'select', names: [id + ' 역할'] };
+    const role = base.valued({ el: one(row, 'select'), kind: 'select', names: [id + ' 역할'] });
     return id && row.classList.contains('available') && !row.querySelector('.seedance-reference-state')
-      && one(row, '.seedance-reference-name-button')?.textContent === id && base.valued(role) === 'reference_image'
-      && token && base.pressable(token) && token.textContent === '【Image ' + (i + 1) + '】' ? id : null;
+      && one(row, '.seedance-reference-name-button')?.textContent === id && ['reference_image', 'first_frame', 'last_frame'].includes(role)
+      && token && base.pressable(token) && token.textContent === '【Image ' + (i + 1) + '】' ? id + (role === 'reference_image' ? '' : '|' + role) : null;
   });
   return { ...base,
     read() { return { ...base.read(!!base.giveBatch, true), project: base.valued(project()), library: JSON.stringify(rows()) }; },
@@ -410,6 +412,11 @@ LIBRARY_JS = r"""(base => {
           || base.valued(field('Asset ID', 'text')) !== id || !base.fits(button) || button.el.type !== 'button') return false;
       button.el.click();
       return true;
+    },
+    setRole(i, id, role, before) {
+      const now = this.read();
+      if (Object.keys(before).some(k => before[k] !== now[k])) return false;
+      return base.put({ el: one(all(base.area(), '.seedance-reference-row')[i], 'select'), kind: 'select', names: [id + ' 역할'] }, role);
     },
   };
 })"""
@@ -439,7 +446,7 @@ _FAL_JS = _form(
     tabs=["fal.ai", "Image → Video"], panel=".generate-panel", owns="fal.ai 모델",
     fields={"model": "fal.ai 모델", "resolution": "Resolution", "ratio": "Aspect Ratio", "timing": "Duration 형식", "duration": "Duration"}, texts=["resolution", "ratio", "timing"], numbers=["duration"],
     prompt="", files=["Reference Image URLs 파일 선택", "Start Image URL 파일 선택"],
-    file='[aria-label="Reference Image URLs 파일 선택"],[aria-label="Start Image URL 파일 선택"]', rows=".fal-media-input li", row="span[title]", preview="",
+    file='[aria-label="Reference Image URLs 파일 선택"],[aria-label="Start Image URL 파일 선택"]', rows=".fal-media-input li", row="span[title]", slot=".fal-media-input", preview="",
 )
 
 _WIDE = ("adaptive", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
@@ -453,7 +460,9 @@ EXTRAS = {
     "watermark": ("off", "on"), "seed": ("",), "range": ("sdr", "hdr"), "style": ("director", "precision"), "grounding": ("off", "web", "image", "web_image"),
 }
 SEED_MAX = 2**32 - 1
-_ROLE_NAMES = {"first_frame": "첫 프레임", "reference_image": "참조 이미지"}
+ROLE_NAMES = {"first_frame": "첫 프레임", "last_frame": "끝 프레임", "reference_image": "참조 이미지", "reference_video": "참조 영상"}
+FAL_SLOTS = {"first_frame": "Start Image URL", "last_frame": "End Image URL", "reference_image": "Reference Image URLs", "reference_video": "Reference Video URLs"}
+FRAMES = ("first_frame", "last_frame")  # 첫 프레임 역할에 이미지 두 장이면 이 순서다
 
 
 @dataclass(frozen=True)
@@ -469,6 +478,7 @@ class Screen:
     picture: Optional[bool] = None  # True = 꼭 있어야 함, False = 넣을 수 없음, None = 있어도 없어도
     files: tuple[str, ...] = ("png", "jpg", "webp", "gif", "bmp", "tiff")
     images: int = 1
+    ends: bool = False  # 시작 프레임과 함께 끝 프레임도 받는다
     videos: int = 0
     image_bytes: int = REFERENCE_UPLOAD_MAX_BYTES
     video_bytes: int = 0
@@ -483,14 +493,14 @@ _WEB = ("png", "jpg", "webp")
 _HD = ("480p", "720p", "1080p")
 _SEEDANCE_EXTRAS = ("audio", "last_frame", "watermark", "seed")
 SCREENS = {
-    "dreamina-seedance-2-5-260628": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 30), _BOTH, images=30, videos=10, video_bytes=200_000_000, video_seconds=(2, 30), extras=("stage", *_SEEDANCE_EXTRAS)),
-    "dreamina-seedance-2-0-260128": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 15), _BOTH, images=9, videos=3, video_bytes=200_000_000, video_seconds=(0, 15), extras=("bitrate", "tier", *_SEEDANCE_EXTRAS)),
-    "kling-v4": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p", "1080p", "4k"), (3, 30), _BOTH, files=("png", "jpg"), images=10, videos=5, image_bytes=30 * MIB, video_bytes=300 * MIB, extras=("range", "watermark")),
+    "dreamina-seedance-2-5-260628": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 30), _BOTH, ends=True, images=30, videos=10, video_bytes=200_000_000, video_seconds=(2, 30), extras=("stage", *_SEEDANCE_EXTRAS)),
+    "dreamina-seedance-2-0-260128": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 15), _BOTH, ends=True, images=9, videos=3, video_bytes=200_000_000, video_seconds=(0, 15), extras=("bitrate", "tier", *_SEEDANCE_EXTRAS)),
+    "kling-v4": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p", "1080p", "4k"), (3, 30), _BOTH, ends=True, files=("png", "jpg"), images=10, videos=5, image_bytes=30 * MIB, video_bytes=300 * MIB, extras=("range", "watermark")),
     "kling-v4-flash": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p",), (3, 20), _BOTH, files=("png", "jpg"), images=10, videos=5, image_bytes=30 * MIB, video_bytes=300 * MIB, extras=("watermark",)),
-    "kling-v4-5-preview": Screen("kling", _KLING_JS, _I2V, _WIDE, ("480p", "1080p"), (3, 42), ("first_frame",), files=("png", "jpg"), image_bytes=30 * MIB, extras=("style", "watermark")),
-    "alibaba/happy-wan/image-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, _HD, (2, 45), ("first_frame",), True, _WEB, preview=False),
+    "kling-v4-5-preview": Screen("kling", _KLING_JS, _I2V, _WIDE, ("480p", "1080p"), (3, 42), ("first_frame",), ends=True, files=("png", "jpg"), image_bytes=30 * MIB, extras=("style", "watermark")),
+    "alibaba/happy-wan/image-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, _HD, (2, 45), ("first_frame",), True, _WEB, ends=True, preview=False),
     "alibaba/happy-wan/reference-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, _HD, (2, 45), ("reference_image",), True, _WEB, images=50, videos=10, video_bytes=100_000_000, video_seconds=(2, 45), preview=False),
-    "alibaba/happy-wan/prime/image-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, (*_HD, "4k"), (2, 45), ("first_frame",), True, _WEB, preview=False),
+    "alibaba/happy-wan/prime/image-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, (*_HD, "4k"), (2, 45), ("first_frame",), True, _WEB, ends=True, preview=False),
     "alibaba/happy-wan/prime/reference-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, (*_HD, "4k"), (2, 45), ("reference_image",), True, _WEB, images=50, videos=10, video_bytes=100_000_000, video_seconds=(2, 45), preview=False),
     "gemini-nano-banana-3:i2i": Screen("nano", IMAGE_JS, "image-to-image", _NANO_RATIOS, ("1K", "2K", "4K", "8K"), picture=True, files=_WEB, images=14, image_bytes=50 * MIB, extras=("grounding",)),
     "gemini-nano-banana-3": Screen("nano", IMAGE_TEXT_JS, "text-to-image", _NANO_RATIOS, ("1K", "2K", "4K", "8K"), picture=False, images=0, extras=("grounding",)),
@@ -524,7 +534,7 @@ def options(spec) -> dict[str, Optional[str]]:
         return {"model": spec.model, "sizing": "tier", "resolution": size, "format": spec.format, "tuning": "standard", "background": spec.background, "watermark": extra["watermark"]}
     if screen.name == "kling":
         preview = spec.model == "kling-v4-5-preview"
-        frame = spec.image is not None and spec.image_role == "first_frame"
+        frame = spec.image_role == "first_frame" and (spec.image is not None or bool(spec.media))
         operation = "text" if spec.image is None and not spec.media else "image" if frame else "omni"
         # 4.5 는 첫 프레임을 넣으면 화면비 칸이 사라진다(그림의 비율을 따른다)
         return {"model": spec.model, "operation": operation, "resolution": spec.resolution, "range": extra["range"],
@@ -550,4 +560,4 @@ def filled(spec, file_name: str) -> dict:
     """그림을 넣은 뒤 달라지는 값."""
     name = SCREENS[spec.model].name
     return {"seedance": lambda: {"role": spec.image_role}, "nano": lambda: {"count": 1}, "seedream": lambda: {"given": "【Image 1】"},
-            "kling": lambda: {"given": f"{file_name}|{_ROLE_NAMES[spec.image_role]}"}, "fal": lambda: {"given": f"1. {file_name}"}}[name]()
+            "kling": lambda: {"given": f"{file_name}|{ROLE_NAMES[spec.image_role]}"}, "fal": lambda: {"given": f"{FAL_SLOTS[spec.image_role]} 파일 선택|1. {file_name}"}}[name]()

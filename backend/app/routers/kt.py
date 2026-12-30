@@ -177,7 +177,8 @@ def _values(spec: str, image: Optional[UploadFile] | list[UploadFile], media: li
     images = body.media.count("image") + int(image is not None)
     videos = body.media.count("video")
     frame = isinstance(body, FillIn) and body.image_role == "first_frame"
-    if images > (1 if frame else screen.images) or videos > (0 if frame else screen.videos):
+    most = screen.images if not frame else 2 if screen.ends else 1  # 첫 프레임 역할의 두 장은 [시작, 끝]
+    if images > most or videos > (0 if frame else screen.videos):
         raise HTTPException(422, "이 모델의 참고 파일 수를 초과함")
     if body.media != sorted(body.media):
         raise HTTPException(422, "이미지 다음에 영상 필요")
@@ -206,7 +207,7 @@ def _values(spec: str, image: Optional[UploadFile] | list[UploadFile], media: li
 
     try:
         limit = kt_library.MAX_IMAGE if screen.name == "seedance" and images > 1 else screen.image_bytes
-        validate_upload_batch([image] if image else files[:images], max_files=screen.images, max_file_bytes=limit,
+        validate_upload_batch([image] if image else files[:images], max_files=most, max_file_bytes=limit,
                               max_total_bytes=200 * MIB if screen.name == "nano" else KT_UPLOAD_MAX_BYTES)
         validate_upload_batch(files[images:], max_files=screen.videos, max_file_bytes=screen.video_bytes, max_total_bytes=KT_UPLOAD_MAX_BYTES)
     except UploadLimitExceeded:

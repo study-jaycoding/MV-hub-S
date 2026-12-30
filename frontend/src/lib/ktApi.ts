@@ -5,8 +5,8 @@ import { prepareKtResult, isKtResult } from "./ktResult";
 import { getAccountNamespace, subscribeAccountContext } from "./accountScope";
 import { fetchBlob } from "./download";
 import { authFormHeaders, HttpError, throwHttpError, withRequestTimeout } from "./http";
-import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_RESULT_FEATURE, KT_SET_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
-import { KT_MEDIA_UNAVAILABLE, KT_SET_UNAVAILABLE, ktChosen, ktLibraryCount, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
+import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_FRAMES_FEATURE, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_RESULT_FEATURE, KT_SET_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
+import { KT_FRAMES_UNAVAILABLE, KT_MEDIA_UNAVAILABLE, KT_SET_UNAVAILABLE, ktChosen, ktLibraryCount, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
 import { seedPending, observeStatus } from "./sceneRecentDoneStore";
 import { mediaFileName, refMediaSrc } from "./sceneMedia";
 
@@ -71,6 +71,8 @@ async function ktForm(inputs: KtInputs, shown?: Blob[]) {
   if (batch && !hubHasFeature(KT_MEDIA_FEATURE)) throw new Error(KT_MEDIA_UNAVAILABLE);
   const library = ktLibraryCount(inputs);
   if (library && !hubHasFeature(KT_LIBRARY_FEATURE)) throw new Error("Seedance는 이미지 한 장만");
+  const ends = kind === "video" && imageRole === "first_frame" && media.length > 1;
+  if (ends && !hubHasFeature(KT_FRAMES_FEATURE)) throw new Error(KT_FRAMES_UNAVAILABLE);
   if (shown && (shown.length !== media.length || media.some((_, i) => !shown[i]))) throw new Error("확인한 파일이 바뀜");
   const account = getAccountNamespace();
   const form = new FormData();
@@ -95,6 +97,7 @@ async function ktForm(inputs: KtInputs, shown?: Blob[]) {
   }
   if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
   if (library && !hubHasFeature(KT_LIBRARY_FEATURE)) throw new Error("Seedance는 이미지 한 장만");
+  if (ends && !hubHasFeature(KT_FRAMES_FEATURE)) throw new Error(KT_FRAMES_UNAVAILABLE);
   return { account, form, timeout: library ? 660_000 : batch ? 360_000 : 90_000 };
 }
 

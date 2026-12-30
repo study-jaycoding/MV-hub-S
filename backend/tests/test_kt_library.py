@@ -408,9 +408,16 @@ manual.querySelector('button').onclick = () => {
   list.insertAdjacentHTML('beforeend', `<div class="seedance-reference-row available">
     <button type=button class="seedance-reference-token">【Image ${state.assets.length}】</button>
     <div class="seedance-reference-name"><button class="seedance-reference-name-button">${id}</button><span>${id}</span></div>
-    <select aria-label="${id} 역할"><option>reference_image</option><option>first_frame</option></select></div>`);
+    <select aria-label="${id} 역할"><option>reference_image</option><option>first_frame</option><option>last_frame</option></select></div>`);
   manual.querySelector('input').value = '';
+  list.querySelectorAll('select').forEach(el => { el.value = 'reference_image'; });  // KT 는 줄을 더하면 앞 줄의 역할도 되돌린다
+  keepRoles();
 };
+const keepRoles = () => { state.roles = [...list.querySelectorAll('select')].map(el => el.value); };
+list.addEventListener('change', e => {  // 한 역할은 한 줄만 갖는다
+  list.querySelectorAll('select').forEach(el => { if (el !== e.target && el.value === e.target.value) el.value = 'reference_image'; });
+  keepRoles();
+});
 go.onclick = async () => { report('generate'); await fetch('/api/generation-jobs/rating-status'); fetch('/api/generation-jobs/form', {method: 'POST', body: '{}'}); };
 </script>"""
 
@@ -427,6 +434,76 @@ def test_browser_library_and_mixed_video(queue, library, model, video):
     state = _settled(queue, prompt=spec.prompt, assets=["id-2", "id-1"])
     assert state["assets"] == ["id-2", "id-1"] and state["project"] == "sha" and not state["late"]
     assert queue.seen["generate"] == 1 and not library.uploads
+
+
+def _frames(queue, library, **change):
+    for asset in library.assets:
+        library.data[_search(asset["Name"])] = {"Items": [asset], "TotalCount": 1}
+    return queue.spec(image=None, media=library.images, image_role="first_frame", ratio="adaptive", **change)
+
+
+@pytest.mark.parametrize("model", [SD2, SPEC["model"]])
+def test_browser_start_and_end_frames(queue, library, model):
+    queue.seen["page"] = LIBRARY_PAGE
+    spec = replace(_frames(queue, library, model=model), media=library.images[::-1])
+    assert queue.submit(spec, "image-to-video")["state"] == "accepted"
+    assert queue.submit(spec, "image-to-video")["existing"]
+    state = _settled(queue, prompt=spec.prompt, assets=["id-2", "id-1"], roles=["first_frame", "last_frame"])
+    assert (state["assets"], state["roles"], state["ratio"]) == (["id-2", "id-1"], ["first_frame", "last_frame"], "adaptive")
+    assert queue.seen["generate"] == 1 and not library.uploads
+
+
+@pytest.mark.parametrize("old,new", [
+    ("<option>last_frame</option>", ""),  # 끝 프레임을 못 고르는 화면
+    ("  keepRoles();\n});", "  keepRoles();\n  if (e.target.value === 'last_frame') list.querySelector('select').value = 'reference_image';\n});"),
+])
+def test_browser_frame_role_not_kept_stops(queue, library, monkeypatch, old, new):
+    assert old in LIBRARY_PAGE
+    queue.seen["page"] = LIBRARY_PAGE.replace(old, new)
+    real = kt_window._Tab.until
+    monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real(self, code, min(2, seconds), done, *args))
+    with pytest.raises(kt_window.KtFillError, match="이미지 2 · KT 보관함"):
+        queue.submit(_frames(queue, library), "image-to-video")
+    assert queue.seen["generate"] == 0 and not queue.jobs["jobs"]
+
+
+def test_browser_swapped_frames_before_press_are_rejected(queue, library, monkeypatch):
+    queue.seen["page"] = LIBRARY_PAGE
+    real = kt_submit._press_code
+
+    def changed(tab, spec, want):
+        tab.run("(() => { const [a, b] = list.querySelectorAll('select'); a.value = 'last_frame'; b.value = 'first_frame'; })()")
+        return real(tab, spec, want)
+    monkeypatch.setattr(kt_submit, "_press_code", changed)
+    with pytest.raises(kt_window.KtFillError, match="누르기 직전"):
+        queue.submit(_frames(queue, library), "image-to-video")
+    assert queue.seen["generate"] == 0 and not queue.jobs["jobs"]
+
+
+@pytest.mark.parametrize("limits", [{}, {"max_reference_images": 1}])
+def test_frames_need_known_limit_before_upload(api, library, limits):
+    library.data[MODELS] = [{"id": SPEC["model"], "generation_constraints": limits}]
+    reply = api.post({**SPEC, "image_role": "first_frame", "ratio": "adaptive", "media": ["image", "image"]}, media=[("a.png", m.file.getvalue()) for m in library.images])
+    assert reply.status_code == 502 and not library.uploads and not api.calls
+
+
+def test_frames_with_unknown_answer_are_not_uploaded_or_pressed_again(api, library, monkeypatch):
+    monkeypatch.setenv("CONTENT_HUB_KT_SUBMIT", "1")
+    monkeypatch.setattr(kt_submit, "_jobs", lambda: [])
+    monkeypatch.setattr(kt_submit, "_asked", lambda _: {})
+    monkeypatch.setattr(kt_submit, "_accepted", lambda *_: None)  # 누른 뒤 KT 의 답이 끊김
+    clicks = []
+    tab = SimpleNamespace(send=lambda *a, **kw: None, left=lambda: 150, page="", run=lambda code: clicks.append(code) or "pressed 1")
+    monkeypatch.setattr(kt_window, "fill", lambda *args, then, **kw: then(tab, {}))
+
+    def send(again=""):
+        return api.post({**SPEC, "image_role": "first_frame", "ratio": "adaptive", "media": ["image", "image"]}, path="/api/app-windows/kt-submit",
+                        media=[("x.png", m.file.getvalue()) for m in library.images], again=again).json()
+    first = send()
+    assert first["state"] == "unknown"
+    for again in ("", first["id"]):  # '한 번 더'로도 접수를 모르는 것은 다시 누르지 않는다
+        assert send(again) == {**first, "existing": True}
+    assert len(library.uploads) == 2 and len(clicks) == 1
 
 
 def test_browser_library_project_reverted_on_blur(queue, library):
