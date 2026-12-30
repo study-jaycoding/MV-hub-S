@@ -258,7 +258,7 @@ export function setShotDisplay(card: SceneCard, catalog?: KtCatalog | null) {
   if (shot === undefined) return { names: [] };
   const url = ktShotUrl(shot?.url);
   if (!url || !shot || !Array.isArray(shot.names) || shot.names.length !== 3 ||
-      !shot.names.every(name => typeof name === "string" && name.trim())) return { names: [], issue: "SET 샷 주소 확인 필요" };
+      !shot.names.every(name => typeof name === "string")) return { names: [], issue: "SET 샷 주소 확인 필요" };
   const match = catalog?.shots.find(item => item.url === url);
   return { url, names: match?.names ?? shot.names, issue: catalog && !match ? "KT에 없는 샷" : undefined };
 }

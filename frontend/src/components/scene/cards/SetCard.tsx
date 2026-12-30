@@ -25,7 +25,7 @@ function SetShot({ card, display, catalog, setShot, selected }: ShotProps & { ca
   const available = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_OPTIONS_FEATURE));
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
-  const watch = editable && available && (selected || hover || focused || !!halfway || catalog === undefined);
+  const watch = editable && available && (selected || hover || focused || catalog === undefined);
   useEffect(() => { if (watch) return watchKtCatalog(); }, [watch]);
   const shot = card.setCfg?.ktShot;
   const at = halfway || display?.url || "";

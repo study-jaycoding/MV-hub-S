@@ -47,7 +47,7 @@ export type BoardItem = RegisteredBoardItem | Box & (
       dim: boolean; final: boolean; shared: boolean; held: boolean; color: string | null; draft: boolean; mark?: "kt" | "comfy"; folder?: boolean; logo: string;
       media: Media; disabled: boolean; unshared: boolean; lastViewed: boolean; sel: boolean }
   | ({ kind: "head"; text: string; color: string; fontSize: number } & HeadStyle)
-  | { kind: "set"; shot?: { names: readonly string[]; issue?: string }; project: string | null; steps: string[]; tags: string[]; asset?: boolean; assetCount?: number | null }
+  | { kind: "set"; shot?: { label: string; prompt: string; names: readonly string[]; issue?: string }; project: string | null; steps: string[]; tags: string[]; asset?: boolean; assetCount?: number | null }
 );
 
 export interface BoardBuildContext {
@@ -55,7 +55,7 @@ export interface BoardBuildContext {
   generationBody?: (card: SceneCard, box: Box) => { item: BoardItem; sources: string[]; draw: (g: Ctx2D, box: Box, imageOf: ImageOf) => void } | null;
   kinds?: BoardKindContext;
   measurement?: (card: SceneCard) => BoardMeasurement | undefined;
-  setShots?: ReadonlyMap<string, Extract<BoardItem, { kind: "set" }>["shot"]>;
+  setShots?: ReadonlyMap<string, { names: readonly string[]; issue?: string }>;
   assetFolderCounts?: Record<string, number | null>;
   workspaceId: string;
   fill: boolean;
@@ -151,10 +151,12 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
   if (card.kind === "set") {
     // SetCard 와 같은 값 — 프로젝트 칩 + 폴더 단계 칩, 태그는 생성 카드로 실제 넘어가는 그대로(lib/sceneSet)
     const folder = card.setCfg?.folder;
+    const shot = ctx.setShots?.get(card.id);
     return { ...box, kind: "set", project: folder ? folder.projectName || (folder.kind === "asset" ? folder.project : folder.projectId) : null,
       ...(folder?.kind === "asset" ? { asset: true, assetCount: ctx.assetFolderCounts?.[card.id] ?? null } : {}),
       steps: folder ? (folder.path || "루트").split("/") : [],
-      shot: ctx.setShots?.get(card.id), tags: parseSceneSetTags(card.setCfg?.tagsText || "") };
+      shot: shot && { label: t("KT 샷"), prompt: t("KT 샷 고르기"), names: shot.names, issue: shot.issue && t(shot.issue) },
+      tags: parseSceneSetTags(card.setCfg?.tagsText || "") };
   }
   if (card.kind === "model") {
     const cfg = card.modelCfg;
@@ -1007,11 +1009,11 @@ function drawSet(g: Ctx2D, item: Extract<BoardItem, { kind: "set" }>): void {
   else placeholder("#", "태그1, 태그2");
   if (item.shot) {
     cy += 7;
-    label(t("KT 샷"));
+    const { names, issue, prompt } = item.shot;
+    label(item.shot.label);
     cy += 6;
-    const { names, issue } = item.shot;
-    if (!names.length && !issue) placeholder("", t("KT 샷 고르기"));
-    const pills = issue && !names.length ? [t("KT 샷 고르기")] : names;
+    if (!names.length && !issue) placeholder("", prompt);
+    const pills = issue && !names.length ? [prompt] : names;
     for (const [i, name] of pills.entries()) {
       const missing = issue && (i === 2 || !names.length);
       g.save();
@@ -1027,7 +1029,7 @@ function drawSet(g: Ctx2D, item: Extract<BoardItem, { kind: "set" }>): void {
       g.restore();
       cy += 28;
     }
-    if (issue) text(g, t(issue), px, cy + 10, 10, "#ff6b6b", 700);
+    if (issue) text(g, issue, px, cy + 10, 10, "#ff6b6b", 700);
   }
   g.restore();
 }

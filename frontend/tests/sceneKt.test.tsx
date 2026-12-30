@@ -63,6 +63,7 @@ describe("KT 노드 입력", () => {
     expect(resolve(kt(), cards, edges, catalog).target?.id).toBe(ktShot.url);
     expect(read(ktShot.url).target?.id).toBe(ktShot.url);
     expect(read(ktShot.url).issues).toEqual([]);
+    expect(resolve(kt(), [{ ...set, setCfg: { ktShot: { ...ktShot, names: ["", "", ""] } } }, cards[0]], undefined, catalog).issues).toEqual([]);
     expect(resolve(kt(), cards, [...edges, link("b", "a")], catalog).issues).toContain("List에는 참고 파일이나 SET만");
     expect(resolve(kt(), cards, edges, null).issues).toContain("KT 목록을 못 읽음");
     expect(read(SHOT).issues).toContain("SET 샷이 서로 다름");
