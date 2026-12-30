@@ -571,6 +571,13 @@ def preview(request: Request, key: str, w: Optional[int] = Query(None, ge=32, le
     return kt_result.preview(request, key, w, check=check)
 
 
+@router.post("/kt-generations/{gid}/info")
+def result_info(request: Request, gid: str):
+    _account(request)
+    with kt_result.operation():
+        return kt_result.info(request, gid)
+
+
 @router.post("/kt-results/{key}/save")
 def save_result(request: Request, key: str):
     _account(request)

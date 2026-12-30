@@ -22,7 +22,7 @@ from PIL import Image
 
 from .. import active_account, config, db, repo
 from ..deps import account_actor_uid, assert_account_current, current_account, expected_account_differs, realtime_scope
-from ..repo import asset_sync, generations, identity
+from ..repo import asset_sync, generations, identity, manage_schema
 from ..ws import manager
 from . import kt_catalog, kt_submit, kt_window, media_cache, mp4_picture, shared_connection, thumbs, release_update
 from ..repo._common import KT_RESULT_PREFIX as PREFIX
@@ -81,7 +81,81 @@ def register(request, attempt, record):
     with active_account.transition_lock, release_update.local_write():
         account, uid = _owner(request)
         keys = [key_for(account, record["job_id"], item["id"]) for item in record["files"]]
-        return generations.register_kt_results(record["context"], uid, attempt, keys, PREFIX, _account_hash(account))
+        ids, created, assignments = generations.register_kt_results(record["context"], uid, attempt, keys, PREFIX, _account_hash(account))
+        seconds = record.get("elapsed_seconds")
+        if created and _valid_elapsed(seconds):
+            try:
+                with db.share_operation_write(), db.get_connection() as conn:
+                    _store_elapsed(conn, ids, seconds)
+            except sqlite3.Error:
+                pass  # 등록 후 시간 저장에 실패하면 정보 창에서 재시도한다.
+        return ids, created, assignments
+
+
+def _valid_elapsed(seconds):
+    return type(seconds) in (int, float) and 0 <= seconds < 1e12
+
+
+def _store_elapsed(conn, ids, seconds):
+    manage_schema.ensure_manage_schema(conn)
+    conn.executemany(
+        "INSERT INTO generation_metrics(gen_id,elapsed_seconds) VALUES(?,?) "
+        "ON CONFLICT(gen_id) DO UPDATE SET elapsed_seconds=excluded.elapsed_seconds "
+        "WHERE generation_metrics.elapsed_seconds IS NULL", [(gid, seconds) for gid in ids])
+
+
+def _receipt(request, gid, conn):
+    """저장하면 경로에서 키가 사라진다. 등록표에서 역으로 찾아 접수 기록까지 대조한다."""
+    account, uid = _owner(request)
+    row = conn.execute(
+        "SELECT s.key,json_extract(s.value,'$.attempt'),a.type,a.file_path FROM generation g "
+        "JOIN asset a ON a.generation_id=g.id JOIN app_setting s ON s.key GLOB 'kt_result:*' "
+        "AND json_valid(s.value) AND json_extract(s.value,'$.id')=g.id "
+        "WHERE g.id=? AND g.generator='kt' AND g.origin='local' AND g.deleted_at IS NULL AND "
+        + generations.KT_OWNER + " AND json_extract(s.value,'$.owner')=?",
+        (gid, uid, not config.AUTH_ENABLED, _account_hash(account))).fetchone()
+    if not row or not isinstance(row[1], str) or not kt_submit.ID.fullmatch(row[1]):
+        raise HTTPException(403, MISSING)
+    marker, attempt, kind, path = row
+    record = kt_submit._read(kt_submit.folder(account) / (attempt + ".json"))
+    context = record.get("context", {})
+    if (record.get("state") != "done" or context.get("database") != asset_sync.storage_id(conn)
+            or context.get("kind") != kind):
+        raise HTTPException(409, MISSING)
+    for item in record.get("files", []):
+        key = key_for(account, record["job_id"], item["id"])
+        if marker == "kt_result:" + key and (path == PREFIX + key or path.startswith("/media/")):
+            return record
+    raise HTTPException(409, MISSING)
+
+
+def info(request, gid):
+    with db.get_connection() as conn:
+        record = _receipt(request, gid, conn)
+    seconds = (repo.get_generation_metrics(gid) or {}).get("elapsed_seconds")
+    if seconds is None:
+        seconds = record.get("elapsed_seconds")
+        if seconds is None:
+            number = record["job_id"]
+            try:
+                job = kt_submit._job(number)
+                if (kt_submit._outcome(job, number) == "done"
+                        and kt_submit._results(job, record["context"]) == record["files"]):
+                    seconds = kt_submit.elapsed_seconds(job)
+            except (kt_window.KtFillError, KeyError, TypeError, AttributeError):
+                seconds = None
+        if _valid_elapsed(seconds):
+            # KT를 기다리는 동안 놓았던 계정·DB를 쓰기 직전에 다시 확인한다.
+            with (release_update.local_write(), active_account.transition_lock,
+                  db.share_operation_write(), db.get_connection() as conn):
+                conn.execute("BEGIN IMMEDIATE")
+                if _receipt(request, gid, conn) != record:
+                    raise HTTPException(409, MISSING)
+                _store_elapsed(conn, [gid], seconds)
+        else:
+            seconds = None
+    _owner(request)
+    return {"elapsed_seconds": seconds}
 
 
 def _resolve(request, key):

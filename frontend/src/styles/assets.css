@@ -1056,6 +1056,8 @@
 .info-row { display: flex; gap: 10px; font-size: 12.5px; }
 .info-label { flex: 0 0 80px; color: var(--muted2); white-space: nowrap; }
 .info-value { flex: 1; color: var(--text); word-break: break-word; }
+.info-origin { display: block; height: 12px; margin-top: 2px; }
+.info-origin.higgsfield { transform-origin: center; transform: translateX(.5px) scale(1.51); /* 2400 중 실제 높이 1588, 왼쪽 여백 326 */ }
 .info-value a { color: var(--accent); }
 /* Comfy 생성 정보(Jay 12-01) — 글 노드는 이름 위·글 아래(전체 폭: 줄 모양이면 긴 이름이 값을 한 글자 폭으로 눌렀다) ·
    실행 기록 접기 제목은 다른 줄과 같은 글자 · 두 단추는 한 줄에 반반 */

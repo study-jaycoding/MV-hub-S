@@ -1,3 +1,6 @@
+import higgsfieldLogo from "../assets/higgsfield-logo.svg";
+import comfyLogo from "../assets/comfy-logo.svg";
+import ktLogo from "../assets/kt-logo.svg";
 import { resultOrigin } from "../lib/resultOrigin";
 // 정보 팝업 — 이미지/동영상 휠(중간)클릭 시 뜨는 플로팅 글래스 창.
 // (예전 Assets 플로팅 패널의 '구성'을 이 정보 팝업에 재사용)
@@ -73,6 +76,15 @@ function clampStart(x: number, y: number) {
   const left = Math.min(Math.max(8, x + 8), window.innerWidth - POP_W - 8);
   const top = Math.min(Math.max(8, y + 8), window.innerHeight - 200);
   return { x: left, y: top };
+}
+
+function MadeBy({ gen }: { gen: Generation }) {
+  const t = useT();
+  const origin = resultOrigin(gen) ?? (gen.job_id || gen.status === "pending" || gen.status === "running" ? "higgsfield" : null);
+  const mark = origin === "kt" ? [ktLogo, "KT"] : origin === "comfy" ? [comfyLogo, "Comfy"] : [higgsfieldLogo, "Higgsfield"];
+  return <Row label={t("만든 곳")} value={origin
+    ? <img className={`info-origin ${origin}`} src={mark[0]} alt={mark[1]} title={mark[1]} />
+    : <span style={{ color: "var(--muted)" }}>{t("확인 못 함")}</span>} />;
 }
 
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
@@ -217,7 +229,13 @@ export function InfoPopup({
     setMetrics(null);
     setWorkflowAction(null);
     const g = target.gen;
-    if (resultOrigin(g) === "kt") { setEstimateStatus("ready"); return; }
+    if (resultOrigin(g) === "kt") {
+      setEstimateStatus("ready");
+      void api.ktGenerationInfo(g.id).catch(() => null).then(info => {
+        if (isLatest()) setMetrics({ est_credits: null, real_credits: null, credit_source: null, elapsed_seconds: info?.elapsed_seconds ?? null });
+      });
+      return () => { alive = false; };
+    }
     const costContext = (g.params as { cost_context?: { input_ref?: string } } | null)?.cost_context;
     const videoRef = g.references?.length === 1 ? g.references[0] : null;
     if (g.model === "comfy") {
@@ -315,6 +333,7 @@ export function InfoPopup({
     ) : null;
     rows = (
       <>
+        <MadeBy gen={g} />
         {recoveryRequired && (
           <div className="info-recovery">
             <span className="info-recovery-label">⚠ {issue?.title || generationStatusLabelFor(g.status, g.error, g.execution_phase)}</span>
@@ -396,7 +415,7 @@ export function InfoPopup({
             )}
           </div>
         )}
-        <Row label="비율" value={params.aspect_ratio as string} />
+        <Row label="비율" value={(resultOrigin(g) === "kt" ? params.ratio : params.aspect_ratio) as string} />
         <Row label="해상도" value={params.resolution as string} />
         {/* 영상 길이 — params.duration(초)이 있을 때만. 힉스필드·Comfy 공통(카드와 같은 '7.0s' 표기). 이미지는 자동 생략. */}
         <Row label="영상 길이" value={generationListMeta(params).duration} />
@@ -456,7 +475,11 @@ export function InfoPopup({
             <Row label="확정 보류 사유" value={pendingReason} />
           </>
         )}
-        {g.model !== "comfy" && metrics?.elapsed_seconds != null && (
+        {resultOrigin(g) === "kt" ? (
+          <Row label="생성 시간" value={!metrics ? t("확인 중") : metrics.elapsed_seconds == null
+            ? <span style={{ color: "var(--muted)" }}>{t("확인 못 함")}</span>
+            : metrics.elapsed_seconds === 0 ? "0s" : fmtElapsed(metrics.elapsed_seconds)} />
+        ) : g.model !== "comfy" && metrics?.elapsed_seconds != null && (
           <Row label="생성 시간" value={fmtElapsed(metrics.elapsed_seconds)} />
         )}
         <Row

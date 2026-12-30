@@ -74,7 +74,7 @@
 | `generation_event` | content DB | `backend/schema.sql` | `backend/schema.sql` `repo/event_journal.py` | `repo/event_journal.py` `services/operational_health.py` |
 | `generation_fts` | content DB | `db_migrations.py` | `db_migrations.py` | `repo/generations_query.py` |
 | `generation_local_flag` | content DB | `backend/schema.sql` `db_migrations.py` | `repo/generation_sync.py` | `repo/generation_rows.py` |
-| `generation_metrics` | content DB | `repo/manage_schema.py` | `repo/manage.py` `repo/manage_schema.py` `repo/manage_transactions.py` | `repo/generations_query.py` `repo/manage_analytics.py` `repo/manage_tasks.py` `repo/manage_telemetry.py` `repo/manage_transactions.py` `repo/trash.py` |
+| `generation_metrics` | content DB | `repo/manage_schema.py` | `repo/manage.py` `repo/manage_schema.py` `repo/manage_transactions.py` `services/kt_result.py` | `repo/generations_query.py` `repo/manage_analytics.py` `repo/manage_tasks.py` `repo/manage_telemetry.py` `repo/manage_transactions.py` `repo/trash.py` |
 | `generation_transfer` | content / trash DB (B1 transfer) | `services/trash_transfer.py` | `services/trash_transfer.py` | `repo/scene_keeps.py` `repo/trash.py` `services/trash_transfer.py` |
 | `generation_view` | content DB | `backend/schema.sql` `db_migrations.py` | `repo/generation_views.py` | `repo/generation_views.py` |
 | `hf_balance_obs` | content DB | `db_hf_balance.py` | `repo/hf_balance.py` | `repo/hf_balance.py` `repo/hf_balance_ledger.py` `repo/manage_credit_receipt.py` |
