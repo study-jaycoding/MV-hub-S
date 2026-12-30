@@ -216,6 +216,7 @@ export function InfoPopup({
   // 팝업은 카드가 바뀌어도 열린 채 대상만 갈아끼우므로, 이전 카드의 늦은 응답이 지금 카드
   // 값으로 박힐 수 있다 → 마지막 대상의 응답만 반영한다(세 요청 모두 같은 순번 가드).
   // 앞 카드의 값은 그리기 전에 걷는다 — 그린 뒤로 밀리면 새 카드의 정보 아래 앞 카드의 크레딧·생성 시간이 한 박자 그려진다(조작 규칙 46).
+  const [ktSources, setKtSources] = useState<Awaited<ReturnType<typeof api.ktGenerationReferences>> | null>(null);
   const infoSeqRef = useRef(0);
   useLayoutEffect(() => {
     if (target.kind !== "generation") return;
@@ -231,8 +232,18 @@ export function InfoPopup({
     const g = target.gen;
     if (resultOrigin(g) === "kt") {
       setEstimateStatus("ready");
+      setKtSources(null);
+      if (!g.references.length) {
+        void api.ktGenerationReferences(g.id).catch(() => null).then(reply => {
+          if (isLatest()) setKtSources(reply ?? { state: "unknown", references: [], missing_roles: [] });
+        });
+      }
       void api.ktGenerationInfo(g.id).catch(() => null).then(info => {
-        if (isLatest()) setMetrics({ est_credits: null, real_credits: null, credit_source: null, elapsed_seconds: info?.elapsed_seconds ?? null });
+        if (!isLatest()) return;
+        if (g.references.length && info?.missing_roles?.length) {
+          setKtSources({ state: "ok", references: g.references, missing_roles: info.missing_roles });
+        }
+        setMetrics({ est_credits: null, real_credits: null, credit_source: null, elapsed_seconds: info?.elapsed_seconds ?? null });
       });
       return () => { alive = false; };
     }
@@ -291,6 +302,10 @@ export function InfoPopup({
 
   if (target.kind === "generation") {
     const g = target.gen;
+    const kt = resultOrigin(g) === "kt";
+    const references = kt && !g.references.length ? ktSources?.references ?? [] : g.references;
+    const missing = kt ? ktSources?.missing_roles ?? [] : [];
+    const roleName = (role: string | null) => kt && role === "@Start" ? t("시작") : kt && role === "@End" ? t("끝") : role;
     const asset = g.assets[0];
     isVideo = asset?.type === "video";
     isAudio = asset?.type === "audio";
@@ -415,7 +430,7 @@ export function InfoPopup({
             )}
           </div>
         )}
-        <Row label="비율" value={(resultOrigin(g) === "kt" ? params.ratio : params.aspect_ratio) as string} />
+        <Row label={t("비율")} value={(resultOrigin(g) === "kt" ? params.ratio : params.aspect_ratio) as string} />
         <Row label="해상도" value={params.resolution as string} />
         {/* 영상 길이 — params.duration(초)이 있을 때만. 힉스필드·Comfy 공통(카드와 같은 '7.0s' 표기). 이미지는 자동 생략. */}
         <Row label="영상 길이" value={generationListMeta(params).duration} />
@@ -476,7 +491,7 @@ export function InfoPopup({
           </>
         )}
         {resultOrigin(g) === "kt" ? (
-          <Row label="생성 시간" value={!metrics ? t("확인 중") : metrics.elapsed_seconds == null
+          <Row label={t("생성 시간")} value={!metrics ? t("확인 중") : metrics.elapsed_seconds == null
             ? <span style={{ color: "var(--muted)" }}>{t("확인 못 함")}</span>
             : metrics.elapsed_seconds === 0 ? "0s" : fmtElapsed(metrics.elapsed_seconds)} />
         ) : g.model !== "comfy" && metrics?.elapsed_seconds != null && (
@@ -518,7 +533,7 @@ export function InfoPopup({
               <InlinePromptRefs
                 displayPrompt={g.display_prompt}
                 prompt={g.prompt}
-                references={g.references}
+                references={references}
                 onPreview={onPreview}
                 stopPropagation
               />
@@ -529,19 +544,37 @@ export function InfoPopup({
       </>
     );
     // 사용된 소스(레퍼런스) — 출처를 한눈에. 재사용·변형의 핵심.
-    if (g.references.length) {
+    const slots: (Reference | string)[] = [...references, ...missing];
+    if (missing.length) {
+      const order = (item: Reference | string) => {
+        const role = typeof item === "string" ? item : item.role ?? "";
+        return (role.startsWith("@Video") ? 100 : 0) + Number(role.replace(/^@(Image|Video)/, ""));
+      };
+      slots.sort((a, b) => order(a) - order(b));
+    }
+    const count = slots.length;
+    if (kt && !count && ktSources?.state !== "none") {
+      sources = <div className="info-sources"><div className="info-sources-head">
+        {t("사용된 소스")} {ktSources ? t("확인 못 함") : t("확인 중")}
+      </div></div>;
+    } else if (count) {
       sources = (
         <div className="info-sources">
           <div className="info-sources-head">
-            사용된 소스 {g.references.length}개
+            {t("사용된 소스 {count}개").replace("{count}", String(count))}
           </div>
           <div className="info-sources-grid">
-            {g.references.map((r) => (
+            {slots.map((r) => typeof r === "string" ? (
+              <span className="info-source info-source-missing" key={r}>
+                {t("KT에 없음")}
+                <span className="info-source-role">{roleName(r)}</span>
+              </span>
+            ) : (
               <button
                 type="button"
                 className="info-source"
                 key={r.id}
-                title={`${r.role || "소스"} — 크게 보기`}
+                title={`${roleName(r.role) || t("소스")} — ${t("크게 보기")}`}
                 onClick={() => openSource(r)}
               >
                 {r.type === "video" ? (
@@ -556,12 +589,12 @@ export function InfoPopup({
                 ) : (
                   <img
                     src={displayThumb(r.thumbnail_path || r.file_path) || undefined}
-                    alt={r.role || "source"}
+                    alt={roleName(r.role) || "source"}
                     onError={hideBrokenImg}
                     onLoad={showLoadedImg}
                   />
                 )}
-                <span className="info-source-role">{r.role || "@"}</span>
+                <span className="info-source-role">{roleName(r.role) || "@"}</span>
                 {r.cached && <span className="info-source-dot" title="로컬 보관됨" />}
               </button>
             ))}

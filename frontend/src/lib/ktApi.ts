@@ -5,7 +5,7 @@ import { prepareKtResult, isKtResult } from "./ktResult";
 import { getAccountNamespace, subscribeAccountContext } from "./accountScope";
 import { fetchBlob } from "./download";
 import { authFormHeaders, HttpError, throwHttpError, withRequestTimeout } from "./http";
-import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_FRAMES_FEATURE, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_RESULT_FEATURE, KT_SET_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
+import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_FRAMES_FEATURE, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_REFERENCES_FEATURE, KT_RESULT_FEATURE, KT_SET_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
 import { activeKtRuns } from "./sceneKt";
 import { KT_FRAMES_UNAVAILABLE, KT_MEDIA_UNAVAILABLE, KT_SET_UNAVAILABLE, ktChosen, ktLibraryCount, ktLibraryVideo, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
 import { seedPending, observeStatus } from "./sceneRecentDoneStore";
@@ -117,6 +117,8 @@ async function ktForm(inputs: KtInputs, shown?: Blob[]) {
   const common = { url: target?.id, model: model.id, ratio, resolution, prompt, extras: Object.fromEntries(ktChosen(inputs)),
     ...(batch && { media: media.map(ref => ref.type) }) };
   form.append("spec", JSON.stringify(kind === "image" ? { kind, ...common, format, background } : { ...common, duration, image_role: imageRole }));
+  const references = [];
+  let image = 0, video = 0;
   for (const [i, ref] of media.entries()) {
     if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
     let blob = shown?.[i], path = ref.file_path;
@@ -129,6 +131,9 @@ async function ktForm(inputs: KtInputs, shown?: Blob[]) {
     blob ??= await readKtMedia(ref);
     if (images && ref.type === "image" && blob.size > 30 * 1024 * 1024) throw new Error("이미지 " + (i + 1) + " · KT 보관함 이미지는 장당 최대 30MiB");
     const type = ref.type === "video" ? "video" : "image";
+    const role = kind === "video" && imageRole === "first_frame" ? (i ? "@End" : "@Start")
+      : type === "video" ? `@Video${++video}` : `@Image${++image}`;
+    references.push({ type, role, file_path: path, name: ref.name, thumbnail: path === ref.file_path ? ref.thumb : null });
     const ext = blob.type === "video/quicktime" ? "mov" : /^(image\/(png|jpeg|webp|gif|bmp|tiff)|video\/mp4)$/.test(blob.type) ? blob.type.split("/")[1] : "";
     const name = ext ? type + i + "." + ext : mediaFileName(path, type, i);
     form.append(batch ? "media" : "image", blob, batch ? name : "image");
@@ -136,7 +141,7 @@ async function ktForm(inputs: KtInputs, shown?: Blob[]) {
   if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
   if (images && !hubHasFeature(KT_LIBRARY_FEATURE)) throw new Error("Seedance는 이미지 한 장만");
   if (ends && !hubHasFeature(KT_FRAMES_FEATURE)) throw new Error(KT_FRAMES_UNAVAILABLE);
-  return { account, form, timeout: images || ktLibraryVideo(inputs) ? 660_000 : batch ? 360_000 : 90_000 };
+  return { account, form, references, timeout: images || ktLibraryVideo(inputs) ? 660_000 : batch ? 360_000 : 90_000 };
 }
 
 /** 실패하면 사람에게 보일 한 줄을 담은 Error 를 던진다 */
@@ -157,14 +162,22 @@ export async function submitKt(inputs: KtInputs, picture: Blob[] | undefined, ag
   if (!hubHasFeature(KT_SUBMIT_FEATURE)) throw new Error("이 허브에서는 KT 생성 요청이 꺼져 있음");
   if (inputs.setIssue) throw new Error(inputs.setIssue);
   if (inputs.media.length && !picture) throw new Error("확인한 파일이 바뀜");
-  const { account, form, timeout } = await ktForm(inputs, picture);
+  const { account, form, timeout, references } = await ktForm(inputs, picture);
   if (Date.now() > until) throw new Error("다른 KT 입력이 진행 중"); // 파일을 준비하는 사이 다시 물을 시한이 지났다
   if (again) form.append("again", again);
   const link = context && hubHasFeature(KT_RESULT_FEATURE) ? context : undefined;
   const assignment = inputs.assignment;
   if ((inputs.setLinked || assignment) && (!link || !hubHasFeature(KT_SET_FEATURE))) throw new Error(KT_SET_UNAVAILABLE);
-  if (link) form.append("context", JSON.stringify({ ...link, shot_name: inputs.target?.names[2] ?? "",
-    ...(assignment && { destination: { project_id: assignment.projectId, folder_path: assignment.folderPath, tags: assignment.tags } }) }));
+  if (link) {
+    const metadata = {
+      ...link, shot_name: inputs.target?.names[2] ?? "",
+      ...(assignment && { destination: { project_id: assignment.projectId, folder_path: assignment.folderPath, tags: assignment.tags } }),
+    };
+    const full = JSON.stringify({ ...metadata, references });
+    // 옛 허브는 context가 2만 자를 넘으면 접수 자체를 거절한다.
+    const limit = hubHasFeature(KT_REFERENCES_FEATURE) ? 200_000 : 20_000;
+    form.append("context", full.length <= limit ? full : JSON.stringify(metadata));
+  }
   try {
     return await withRequestTimeout(async signal => {
       const res = await fetch(SUBMIT_URL, { method: "POST", body: form, signal, headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account } });

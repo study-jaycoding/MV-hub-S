@@ -115,7 +115,7 @@ it("확인 창에서 보관함 기능이나 그림 순서가 바뀌면 보내지
 });
 
 it("확인한 모든 파일만 보내고 영상 등록을 알린다", async () => {
-  setHubFeatures([...ALL, "kt_media_v1"]);
+  setHubFeatures([...ALL, "kt_media_v1", "kt_result_v1"]);
   const refs = [{ type: "video", file_path: "/media/1.mp4" }, { type: "image", file_path: "/media/2.png" }, { type: "video", file_path: "/media/3.mov" }];
   await draw("seedance_2_5", SHOT, true, false, undefined, refs);
   await press("KT 생성");
@@ -129,6 +129,9 @@ it("확인한 모든 파일만 보내고 영상 등록을 알린다", async () =
   await press("생성 요청");
   expect(pictures).toBe(3);
   expect(JSON.parse(sent[0].get("spec") as string).media).toEqual(["image", "video", "video"]);
+  expect(JSON.parse(sent[0].get("context") as string).references).toMatchObject([
+    { ...refs[1], role: "@Image1" }, { ...refs[0], role: "@Video1" }, { ...refs[2], role: "@Video2" },
+  ]);
   expect(sent[0].getAll("media").map(file => (file as File).size)).toEqual([3, 3, 3]);
   expect(sent[0].has("image")).toBe(false);
 });
@@ -147,6 +150,39 @@ it("영상과 함께 보내는 PC 이미지 한 장은 30MiB를 넘어도 되고
     act(() => setLang("en"));
     expect(host.textContent).toContain("Video 1 · Cannot read the original file in the KT Asset Library · my clip");
   } finally { timer.mockRestore(); act(() => setLang("ko")); }
+});
+
+it.each([true, false])("50장 주소가 옛 허브의 접수를 막지 않는다 · 새 기능 %s", async modern => {
+  setHubFeatures([...ALL, "kt_media_v1", "kt_result_v1", ...(modern ? ["kt_references_v1"] : [])]);
+  const media = Array.from({ length: 50 }, (_, i) => ({ type: "image", file_path: "/media/" + "x".repeat(450) + i + ".png" }));
+  const inputs = { issues: [], target: { id: "s", names: [] }, kind: "image", model: { id: "m" },
+    media, extras: {}, ktIds: [], prompt: "sun" } as unknown as KtInputs;
+  await submitKt(inputs, media.map(() => new Blob(["pic"])), undefined,
+    { scene_id: "s", card_id: "c", workspace: { scope: "personal" } });
+  const body = sent[0].get("context") as string;
+  if (modern) expect(JSON.parse(body).references[49].role).toBe("@Image50");
+  else {
+    expect(body.length).toBeLessThan(20_000);
+    expect(JSON.parse(body)).not.toHaveProperty("references");
+  }
+});
+
+it("KT 원본을 저장한 경로와 시작·끝 순서를 보낸다", async () => {
+  const path = "/api/app-windows/kt-results/" + "f".repeat(64);
+  setHubFeatures([...ALL, "kt_media_v1", "kt_result_v1", "kt_frames_v1"]);
+  const previous = fetch;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === path + "/save") return Response.json({ file_path: "/media/saved.png" });
+    return previous(url, init);
+  }));
+  const inputs = { issues: [], target: { id: "s", names: [] }, kind: "video", model: { id: "m" },
+    media: [{ type: "image", file_path: path }, { type: "image", file_path: "/media/b.png" }],
+    imageRole: "first_frame", extras: {}, ktIds: [], prompt: "sun" } as unknown as KtInputs;
+  await submitKt(inputs, [new Blob(["png"]), new Blob(["end"])], undefined,
+    { scene_id: "s", card_id: "c", workspace: { scope: "personal" } });
+  expect(JSON.parse(sent[0].get("context") as string).references).toMatchObject([
+    { file_path: "/media/saved.png", role: "@Start" }, { file_path: "/media/b.png", role: "@End" },
+  ]);
 });
 
 it("두 번째 KT 파일 저장본이 같은 크기라도 내용이 다르면 보내지 않는다", async () => {

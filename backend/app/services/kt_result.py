@@ -8,8 +8,9 @@ import sqlite3
 import tempfile
 import threading
 import time
+import uuid
 import warnings
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from http.client import HTTPException as HTTPError
 from pathlib import Path
 from urllib.error import HTTPError as StatusError
@@ -22,9 +23,9 @@ from PIL import Image
 
 from .. import active_account, config, db, repo
 from ..deps import account_actor_uid, assert_account_current, current_account, expected_account_differs, realtime_scope
-from ..repo import asset_sync, generations, identity, manage_schema
+from ..repo import asset_sync, generation_rows, generations, identity, manage_schema
 from ..ws import manager
-from . import kt_catalog, kt_submit, kt_window, media_cache, mp4_picture, shared_connection, thumbs, release_update
+from . import asset_io, kt_catalog, kt_screens, kt_library, kt_submit, kt_window, media_cache, mp4_picture, shared_connection, thumbs, release_update
 from ..repo._common import KT_RESULT_PREFIX as PREFIX
 from .update_activity import UpdateActivityBusy
 from .request_guards import require_local_machine_request
@@ -104,7 +105,7 @@ def _store_elapsed(conn, ids, seconds):
         "WHERE generation_metrics.elapsed_seconds IS NULL", [(gid, seconds) for gid in ids])
 
 
-def _receipt(request, gid, conn):
+def _receipt(request, gid, conn, *, with_marker=False):
     """저장하면 경로에서 키가 사라진다. 등록표에서 역으로 찾아 접수 기록까지 대조한다."""
     account, uid = _owner(request)
     row = conn.execute(
@@ -125,13 +126,14 @@ def _receipt(request, gid, conn):
     for item in record.get("files", []):
         key = key_for(account, record["job_id"], item["id"])
         if marker == "kt_result:" + key and (path == PREFIX + key or path.startswith("/media/")):
-            return record
+            return (record, marker) if with_marker else record
     raise HTTPException(409, MISSING)
 
 
 def info(request, gid):
     with db.get_connection() as conn:
-        record = _receipt(request, gid, conn)
+        record, marker = _receipt(request, gid, conn, with_marker=True)
+        missing = _missing_roles(conn, marker)
     seconds = (repo.get_generation_metrics(gid) or {}).get("elapsed_seconds")
     if seconds is None:
         seconds = record.get("elapsed_seconds")
@@ -155,7 +157,191 @@ def info(request, gid):
         else:
             seconds = None
     _owner(request)
-    return {"elapsed_seconds": seconds}
+    reply = {"elapsed_seconds": seconds}
+    if missing:
+        reply["missing_roles"] = missing
+    return reply
+
+
+def _slots(context, params):
+    """확인한 두 형식만 허용한다. KT 원격 주소와 보관함 키는 화면에 돌려주지 않는다."""
+    if not isinstance(params, dict):
+        return None
+    images = params.get("reference_image_paths")
+    roles = params.get("reference_roles")
+    videos = params.get("reference_video_paths", [])
+    count = params.get("reference_images_count")
+    extra = params.get("extra_params", {})
+    if not isinstance(extra, dict) or not isinstance(videos, list):
+        return None
+    snapshots = extra.get("seedance_asset_snapshots", [])
+    if not isinstance(snapshots, list):
+        return None
+    screen = kt_screens.SCREENS.get(context["model"])
+    if not screen:
+        return None
+    if context["kind"] == "image":
+        if (not isinstance(images, list) or type(count) is not int or count != len(images)
+                or count > screen.images or roles != ["reference_image"] * count or videos or snapshots
+                or screen.picture is True and not images):
+            return None
+        if any(not isinstance(p, str) or not p.strip() or "://" in p or "\0" in p for p in images):
+            return None
+        return [("image", f"@Image{i}", path) for i, path in enumerate(images, 1)]
+    if screen.name != "seedance":
+        return None
+    if context["params"].get("image_role") != "reference_image" or images not in (None, []):
+        return None
+    if not snapshots:
+        if (images == [] and type(count) is int and count == 0 and roles == []
+                and params.get("reference_video_paths") == []):
+            return []
+        return None
+    if len(snapshots) > screen.images + screen.videos:
+        return None
+    counts = {"image": 0, "video": 0}
+    slots = []
+    last = -1
+    for item in snapshots:
+        kind = item["asset_type"].lower()
+        index = item["content_index"]
+        if (kind not in counts or item["role"] != "reference_" + kind or type(index) is not int or index <= last
+                or not isinstance(item["project_name"], str) or not item["project_name"].strip()
+                or not isinstance(item["name"], str) or not item["name"].strip()
+                or (kind == "image" and counts["video"])):
+            return None
+        last = index
+        counts[kind] += 1
+        remote = kt_library._id({"Id": item["asset_id"]}), item["project_name"]
+        slots.append((kind, f"@{kind.title()}{counts[kind]}", remote))
+    if (counts["image"] > screen.images or counts["video"] > screen.videos
+            or len(videos) != counts["video"] or any(not isinstance(p, str) or not p.strip() for p in videos)
+            or count is not None and (type(count) is not int or count != counts["image"])
+            or roles is not None and roles != [item["role"] for item in snapshots]):
+        return None
+    return slots
+
+
+def _missing_roles(conn, marker):
+    raw = conn.execute("SELECT json_extract(value,'$.missing_roles') FROM app_setting WHERE key=?", (marker,)).fetchone()[0]
+    return json.loads(raw) if raw is not None else None
+
+
+def _known_sources(conn, gid, marker):
+    refs = []
+    generation_rows.attach_references(conn, {gid: {"references": refs}})
+    missing = _missing_roles(conn, marker)
+    if missing is None and not refs:
+        return None
+    return {"state": "ok" if refs or missing else "none", "references": refs, "missing_roles": missing or []}
+
+
+def _existing_source(uid, path, digest):
+    # 같은 소유자의 로컬 사본도 이동·교체될 수 있다. 현재 내용까지 일치할 때만 재사용한다.
+    with db.get_connection() as conn:
+        row = conn.execute(
+            "SELECT path FROM asset_location WHERE storage_id=? AND owner_uid=? AND asset_content_id=? AND kind='local' "
+            "AND state='ready'", (asset_sync.storage_id(conn), uid, "sha256:" + digest)).fetchone()
+    if row:
+        local = Path(row[0])
+        if local.parent == config.MEDIA_DIR and local.is_file() and not local.is_symlink():
+            stamp = local.stat()
+            if stamp.st_size == path.stat().st_size and asset_io.sha256_file(local) == digest:
+                return local, stamp
+    return None
+
+
+def _source_file(path, existing, created):
+    if existing:
+        local, stamp = existing
+        if local.is_file() and not local.is_symlink() and local.stat() == stamp:
+            return local
+    target = config.MEDIA_DIR / ("kt-ref-" + uuid.uuid4().hex + path.suffix)
+    path.rename(target)
+    created.append(target)
+    return target
+
+
+def _store_sources(request, gid, record, marker, downloaded, missing):
+    created = []
+    try:
+        with (release_update.local_write(), active_account.transition_lock, db.share_operation_write(),
+              db.get_connection() as conn):
+            conn.execute("BEGIN IMMEDIATE")
+            if _receipt(request, gid, conn, with_marker=True) != (record, marker):
+                raise HTTPException(409, MISSING)
+            prior = _known_sources(conn, gid, marker)
+            if prior:
+                return prior
+            _, uid = _owner(request)
+            refs = []
+            saved = {}
+            for kind, role, path, digest, existing in downloaded:
+                if digest not in saved:
+                    target = _source_file(path, existing, created)
+                    rel = "/media/" + target.name
+                    size = target.stat().st_size
+                    asset_sync.register_local(conn, path=target, file_path=rel, digest=digest, size=size,
+                                              media_type=kind, owner_uid=uid or config.DEFAULT_WORKER_ID,
+                                              account_key=active_account.account_key() or "")
+                    saved[digest] = rel, size
+                rel, size = saved[digest]
+                refs.append(dict(type=kind, role=role, file_path=rel, content_sha=digest, content_bytes=size))
+            generations.link_kt_references(conn, gid, refs)
+            conn.execute("UPDATE app_setting SET value=json_set(value,'$.missing_roles',json(?)) WHERE key=?",
+                         (json.dumps(missing), marker))
+            reply = _known_sources(conn, gid, marker)
+    except Exception:
+        for target in created:
+            target.unlink(missing_ok=True)
+        raise
+    _owner(request)
+    manager.notify_mutation_threadsafe(realtime_scope(current_account(request)))
+    return reply
+
+
+_source_locks = [threading.Lock() for _ in range(64)]
+
+
+def references(request, gid):
+    with _source_locks[hash(gid) % len(_source_locks)]:
+        with db.get_connection() as conn:
+            record, marker = _receipt(request, gid, conn, with_marker=True)
+            _, uid = _owner(request)
+            known = _known_sources(conn, gid, marker)
+            if known:
+                return known
+        unknown = {"state": "unknown", "references": [], "missing_roles": []}
+        downloaded, missing = [], []
+        with ExitStack() as stack:
+            try:
+                number = record["job_id"]
+                job = kt_submit._job(number)
+                context = record["context"]
+                if kt_submit._outcome(job, number) != "done" or kt_submit._results(job, context) != record["files"]:
+                    return unknown
+                raw = job["result_json"]
+                items = [raw] if isinstance(raw, dict) else raw
+                inputs = [_slots(context, item["generation_params"]) for item in items]
+                if not inputs or inputs[0] is None or any(slots != inputs[0] for slots in inputs):
+                    return unknown
+                for kind, role, remote in inputs[0]:
+                    try:
+                        path, digest = stack.enter_context(_download(remote, kind, library=isinstance(remote, tuple)))
+                    except HTTPException as exc:
+                        if exc.status_code != 404:
+                            raise
+                        missing.append(role)
+                    else:
+                        existing = _existing_source(uid or config.DEFAULT_WORKER_ID, path, digest)
+                        downloaded.append((kind, role, path, digest, existing))
+            except (kt_window.KtFillError, HTTPException, KeyError, TypeError, AttributeError,
+                    ValueError, OSError, HTTPError, Image.DecompressionBombError):
+                return unknown
+            try:
+                return _store_sources(request, gid, record, marker, downloaded, missing)
+            except (sqlite3.Error, ValueError, OSError):
+                return unknown
 
 
 def _resolve(request, key):
@@ -280,7 +466,7 @@ def _clean_stale_downloads(directory):
         try:
             if folder.is_symlink() or folder.resolve().parent != directory.resolve() or time.time() - folder.stat().st_mtime < 86400:
                 continue
-            for ext in (*_IMAGES.values(), "mp4"):
+            for ext in (*_IMAGES.values(), "mp4", "part"):
                 (folder / ("result." + ext)).unlink(missing_ok=True)
             folder.rmdir()
         except OSError:
@@ -288,7 +474,7 @@ def _clean_stale_downloads(directory):
 
 
 @contextmanager
-def _download(remote, kind, *, thumbnail=False):
+def _download(remote, kind, *, thumbnail=False, library=False):
     limit = media_cache.THUMB_SOURCE_FILE_MAX_BYTES if thumbnail else media_cache._MAX_BYTES
     directory = None if thumbnail else config.MEDIA_DIR.parent
     digest = hashlib.sha256()
@@ -297,6 +483,28 @@ def _download(remote, kind, *, thumbnail=False):
             config.MEDIA_DIR.mkdir(parents=True, exist_ok=True)
             _clean_stale_downloads(directory)
         with tempfile.TemporaryDirectory(dir=directory, prefix="kt-result-") as temp:
+            if library:
+                asset_id, project = remote
+                path = Path(temp) / "result.part"
+                with path.open("xb") as output:
+                    size, sha = kt_library._original(asset_id, project, range(1, limit + 1),
+                                                     time.monotonic() + kt_library.SECONDS, output=output)
+                if size == 0:
+                    raise HTTPException(404, MISSING)
+                if not sha:
+                    raise HTTPException(502, INVALID)
+                if kind == "image":
+                    with warnings.catch_warnings(), Image.open(path) as image:
+                        mime = image.get_format_mimetype()
+                    if mime not in _IMAGES:
+                        raise HTTPException(502, INVALID)
+                else:
+                    mime = "video/mp4"
+                original = path.with_suffix("." + _IMAGES.get(mime, "mp4"))
+                path.rename(original)
+                _verify(original, mime)
+                yield original, sha
+                return
             with _open(remote, kind) as stream:
                 if (media_cache._content_length(stream) or 0) > limit:
                     raise HTTPException(413, INVALID)

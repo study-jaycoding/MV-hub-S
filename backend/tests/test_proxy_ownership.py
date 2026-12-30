@@ -219,6 +219,7 @@ class ProxyOwnershipTests(unittest.TestCase):
             "/api/scene-keeps/0123456789abcdef0123456789abcdef/envelope",
             "/api/registry-helper/scan",  # 에셋 대장 도우미 — 이 PC 가 NAS 를 읽는다(서버로 보내면 서버가 훑으려 든다)
             "/api/registry-helper/status",
+            "/api/app-windows/kt-generations/g1/references",
             "/api/app-windows/kt-generations/g1/info",  # 이 PC의 접수 기록만 사용
             "/api/share/intents/i1",  # 늦은 공유·최종 요청의 원장 — 이 허브에만 있다(Jay 결정 10A)
             "/api/share/intents/outcomes",  # 같은 원장을 한 번에(Codex 63회차)

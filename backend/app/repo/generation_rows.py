@@ -37,6 +37,24 @@ def _hides_personal_meta(viewer_uid: Optional[str], row: dict[str, Any]) -> bool
     return bool(viewer_uid and row.get("creator_uid") and row["creator_uid"] != viewer_uid)
 
 
+def attach_references(conn, by_id):
+    ids = list(by_id)
+    placeholders = ",".join("?" * len(ids))
+    for r in conn.execute(
+        f"SELECT gr.generation_id, r.id, r.type, r.file_path, r.thumbnail_path, "
+        f"r.source, r.source_url, r.content_sha, r.content_bytes, r.registry_asset_id, "
+        f"r.version_verified, r.asset_content_id, gr.role, gr.position FROM gen_reference gr "
+        f"JOIN reference r ON r.id = gr.reference_id "
+        f"WHERE gr.generation_id IN ({placeholders}) "
+        f"ORDER BY COALESCE(gr.position, gr.rowid), gr.rowid",
+        ids,
+    ).fetchall():
+        d = dict(r)
+        gid = d.pop("generation_id")
+        d["cached"] = bool(d.get("file_path", "").startswith("/media/"))
+        by_id[gid]["references"].append(d)
+
+
 def _attach_children(
     conn: sqlite3.Connection,
     gens: list[dict[str, Any]],
@@ -129,19 +147,7 @@ def _attach_children(
         d["cached"] = bool(d.get("file_path", "").startswith("/media/"))
         by_id[d["generation_id"]]["assets"].append(d)
 
-    for r in conn.execute(
-        f"SELECT gr.generation_id, r.id, r.type, r.file_path, r.thumbnail_path, "
-        f"r.source, r.source_url, r.content_sha, r.content_bytes, r.registry_asset_id, "
-        f"r.version_verified, r.asset_content_id, gr.role, gr.position FROM gen_reference gr "
-        f"JOIN reference r ON r.id = gr.reference_id "
-        f"WHERE gr.generation_id IN ({placeholders}) "
-        f"ORDER BY COALESCE(gr.position, gr.rowid), gr.rowid",
-        ids,
-    ).fetchall():
-        d = dict(r)
-        gid = d.pop("generation_id")
-        d["cached"] = bool(d.get("file_path", "").startswith("/media/"))
-        by_id[gid]["references"].append(d)
+    attach_references(conn, by_id)
 
     project_generation_locations(conn, gens)
 

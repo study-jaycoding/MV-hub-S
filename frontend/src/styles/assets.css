@@ -1149,6 +1149,10 @@
   background: #050608; border: 1px solid var(--border);
   padding: 0; cursor: pointer; transition: border-color 0.12s, transform 0.12s;
 }
+.info-source-missing {
+  display: grid; place-items: center; text-align: center; color: var(--muted2);
+  font-size: 11px; padding: 2px 4px 14px; pointer-events: none;
+}
 .info-source:hover { border-color: var(--accent); transform: translateY(-2px); }
 .info-source img, .info-source video { width: 100%; height: 100%; object-fit: cover; display: block; }
 .info-source-role {

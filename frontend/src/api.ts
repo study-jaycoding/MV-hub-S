@@ -566,8 +566,14 @@ export const api = {
   },
 
   // 생성물의 실제 크레딧·소요시간(정보 팝업) — generation_metrics(매칭 실제값·허브 소요시간)
+  ktGenerationReferences: (id: string) =>
+    jsonFetch<{ state: "ok" | "none" | "unknown"; references: Generation["references"]; missing_roles: string[] }>(
+      `/api/app-windows/kt-generations/${pathPart(id)}/references`, {
+        method: "POST", headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
+      }),
+
   ktGenerationInfo: (id: string) =>
-    jsonFetch<{ elapsed_seconds: number | null }>(`/api/app-windows/kt-generations/${pathPart(id)}/info`, {
+    jsonFetch<{ elapsed_seconds: number | null; missing_roles?: string[] }>(`/api/app-windows/kt-generations/${pathPart(id)}/info`, {
       method: "POST", headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
     }),
 

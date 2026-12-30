@@ -27,7 +27,7 @@ from ..deps import require_project_role
 from ..services import release_update
 from ..services.update_activity import UpdateActivityBusy
 from .. import active_account, config, db
-from ..models import AssignProjectIn, WorkspaceContext
+from ..models import AssignProjectIn, ReferenceIn, WorkspaceContext
 from ..repo import asset_sync, generations
 from ..repo.projects import finish_kt_assignment, kt_assignment_state
 from ..ws import manager
@@ -307,7 +307,43 @@ def _check_destination(destination, workspace, request, *, delivery=False):
         require_delivery_role(destination["project_id"], strict=True)
 
 
+def _upload_identity(item):
+    try:
+        size = item.file.seek(0, 2)
+    finally:
+        item.file.seek(0)
+    return item.kind, item.sha256, size
+
+
+def _submitted_references(raw, values):
+    # 부가 정보 오류로 접수를 막지 않는다. 내용 식별은 허브가 읽은 파일만 신뢰한다.
+    try:
+        if not isinstance(raw, list) or len(raw) != len(values.media) + int(bool(values.image)):
+            return None
+        refs = TypeAdapter(list[ReferenceIn]).validate_python(raw)
+        uploads = [_upload_identity(item) for item in values.media]
+        if values.image:
+            uploads.append(("image", hashlib.sha256(values.image).hexdigest(), len(values.image)))
+        counts = {"image": 0, "video": 0}
+        result = []
+        for i, (ref, (kind, digest, size)) in enumerate(zip(refs, uploads)):
+            if (kind != ref.type or not ref.file_path.strip() or ref.file_path.startswith("/api/app-windows/kt-results/")
+                    or any("\0" in value for value in (ref.file_path, ref.name or "", ref.thumbnail or ""))):
+                return None
+            counts[kind] += 1
+            if getattr(values, "image_role", None) == "first_frame":
+                role = ("@Start", "@End")[i]
+            else:
+                role = f"@{kind.title()}{counts[kind]}"
+            result.append(dict(type=kind, role=role, file_path=ref.file_path, name=ref.name,
+                               thumbnail=ref.thumbnail, source_url=ref.source_url, content_sha=digest, content_bytes=size))
+        return result
+    except (ValidationError, OSError, ValueError, IndexError, TypeError):
+        return None
+
+
 class ResultContext(BaseModel):
+    references: object = None
     destination: Destination | None = None
     workspace: WorkspaceContext
     scene_id: str = Field(min_length=1, max_length=200)
@@ -316,7 +352,7 @@ class ResultContext(BaseModel):
 
 
 @router.post("/kt-submit")
-def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), context: str = Form(default="", max_length=20000), image: list[UploadFile] = File(default=[]), media: list[UploadFile] = File(default=[])):
+def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), context: str = Form(default="", max_length=200_000), image: list[UploadFile] = File(default=[]), media: list[UploadFile] = File(default=[])):
     """값을 채우고 KT 큐에 한 번 등록한다. state = failed 면 누르지 않은 것, unknown 이면 접수를 모르는 것."""
     try:
         account, signed = _account(request)
@@ -367,10 +403,13 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
         recheck()
         params = {k: v for k, v in vars(values).items() if k not in ("media", "prompt", "url", "image", "image_ext", "model")}
         params["shot_name"] = link.shot_name
-        metadata = {**link.model_dump(exclude={"destination"}), "workspace": workspace.model_dump(), "database": database,
+        metadata = {**link.model_dump(exclude={"destination", "references"}), "workspace": workspace.model_dump(), "database": database,
                     "model": values.model, "prompt": values.prompt, "params": params,
                     "shot_id": int(values.url.rsplit("/", 1)[1]),
                     "kind": "image" if isinstance(values, kt_window.KtImageFill) else "video"}
+        references = _submitted_references(link.references, values)
+        if references is not None:
+            metadata["references"] = references
         if destination:
             metadata["destination"] = destination
         if kt_window.library_media(values):
@@ -569,6 +608,13 @@ def preview(request: Request, key: str, w: Optional[int] = Query(None, ge=32, le
     if (check and w) or any(name not in ("w", "check") for name in request.query_params):
         raise HTTPException(400, kt_result.MISSING)
     return kt_result.preview(request, key, w, check=check)
+
+
+@router.post("/kt-generations/{gid}/references")
+def result_references(request: Request, gid: str):
+    _account(request)
+    with kt_result.operation():
+        return kt_result.references(request, gid)
 
 
 @router.post("/kt-generations/{gid}/info")

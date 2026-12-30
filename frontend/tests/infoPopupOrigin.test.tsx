@@ -6,6 +6,7 @@ import type { Generation } from "../src/types";
 import { api } from "../src/api";
 import { getAccountNamespace } from "../src/lib/accountScope";
 import { EXPECT_ACCOUNT_HEADER } from "../src/lib/hubFeatures";
+import { setLang } from "../src/lib/i18n";
 import { InfoPopup } from "../src/components/InfoPopup";
 
 let root: ReturnType<typeof createRoot>;
@@ -21,6 +22,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  setLang("ko");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -60,6 +62,7 @@ it.each([
 });
 
 it("shows KT ratio and only the current card's elapsed time", async () => {
+  vi.spyOn(api, "ktGenerationReferences").mockRejectedValue(new Error("offline"));
   const kt = { model: "kt:test", params: { ratio: "3:2", aspect_ratio: "1:1" } };
   let finish!: (answer: { elapsed_seconds: number }) => void;
   const read = vi.spyOn(api, "ktGenerationInfo")
@@ -80,6 +83,43 @@ it("shows KT ratio and only the current card's elapsed time", async () => {
   expect(host.textContent).toContain("생성 시간0s");
   expect(read).toHaveBeenCalledTimes(4);
   expect(api.estimateCost).not.toHaveBeenCalled();
+});
+
+it("fills KT sources, ignores a late reply and translates missing slots and frames", async () => {
+  const kt = { model: "kt:test", params: { ratio: "3:2" } };
+  const ref = { id: "r", type: "image", file_path: "/media/input.png", role: "@Start" } as Generation["references"][number];
+  vi.spyOn(api, "ktGenerationInfo").mockResolvedValue({ elapsed_seconds: 3 });
+  type Reply = Awaited<ReturnType<typeof api.ktGenerationReferences>>;
+  let resolve!: (value: Reply) => void;
+  const read = vi.spyOn(api, "ktGenerationReferences")
+    .mockImplementationOnce(() => new Promise(done => { resolve = done; }))
+    .mockResolvedValueOnce({ state: "ok", references: [ref], missing_roles: ["@End"] })
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ state: "none", references: [], missing_roles: [] });
+  await show(kt);
+  expect(host.textContent).toContain("사용된 소스 확인 중");
+  expect(host.textContent).toContain("생성 시간3s");
+  await act(async () => setLang("en"));
+  expect(host.textContent).toContain("Sources used Checking");
+  await show({ ...kt, id: "two" });
+  await act(async () => resolve({ state: "none", references: [], missing_roles: [] }));
+  for (const word of ["Source", "Aspect ratio", "Generation time", "Sources used (2)", "Start", "End", "Missing in KT"])
+    expect(host.textContent).toContain(word);
+  expect(host.querySelectorAll("button.info-source")).toHaveLength(1);
+  expect(host.querySelector("button.info-source img")?.getAttribute("src")).toContain("input.png");
+  await show({ ...kt, id: "three" });
+  expect(host.textContent).toContain("Unverified");
+  await show({ ...kt, id: "four" });
+  expect(host.querySelector(".info-sources")).toBeNull();
+  vi.mocked(api.ktGenerationInfo).mockResolvedValueOnce({ elapsed_seconds: 3, missing_roles: ["@Image2"] });
+  await show({ ...kt, id: "five", references: [ref] });
+  expect(host.textContent).toContain("Missing in KT");
+  expect(host.querySelector(".info-source-role")?.textContent).toBe("Start");
+  for (const model of ["comfy", "test"]) {
+    await show({ model, references: [ref] });
+    expect(host.querySelector(".info-source-role")?.textContent).toBe("@Start");
+  }
+  expect(read).toHaveBeenCalledTimes(4);
 });
 
 it("includes the current account on a local KT info request", async () => {

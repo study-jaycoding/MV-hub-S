@@ -10,6 +10,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.client import HTTPException
+from pathlib import Path
 from typing import Callable
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -147,10 +148,13 @@ def _detail(asset_id, item, project, group):
     return asset
 
 
-def _original(asset_id, project, sizes, end):
+def _original(asset_id, project, sizes, end, *, output=None):
     url = kt_window.KT_ORIGIN + ROOT
     path = f"/assets/{asset_id}/prepare-download?" + urlencode({"project_name": project})
     size = None
+    if output is not None:
+        from . import media_cache
+        directory = str(Path(output.name).parent)
     try:
         with kt_catalog._opener.open(Request(url + path, method="POST"), timeout=min(30, _left(end))) as stream:
             if stream.status != 200:
@@ -185,11 +189,16 @@ def _original(asset_id, project, sizes, end):
                 count += len(chunk)
                 if count > size:
                     return size, None
+                if output is not None:
+                    media_cache._ensure_disk_space(directory, len(chunk))
+                    output.write(chunk)
                 digest.update(chunk)
             if count == size and not stream.length:
                 return size, digest.hexdigest()
     except HTTPError as error:
         error.close()
+        if output is not None and error.code == 404 and error.url == url + path:
+            return 0, None  # 준비된 임시 주소의 만료는 원본 삭제를 뜻하지 않는다.
     except (OSError, HTTPException, ValueError, RecursionError):
         pass
     finally:

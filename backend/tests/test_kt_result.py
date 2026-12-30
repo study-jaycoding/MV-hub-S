@@ -34,8 +34,22 @@ def result(monkeypatch, tmp_path, api):
                             job=dict(id=7, status="succeeded", result_version_ids=[3, 4], result_json=items))
 
     class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            key = self.path.split("/")[-2]
+            state.prepared.append(key)
+            raw = state.library[key]
+            if raw is None:
+                self.send_error(404)
+                return
+            step = dict(phase="ready", download_id=key, size_bytes=len(raw))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(step).encode() + b"\n")
+
         def do_GET(self):
-            if self.path == "/api/generation-jobs/7":
+            if "/prepared-downloads/" in self.path:
+                body, status, kind = state.library[self.path.split("/")[-1]], 200, "application/octet-stream"
+            elif self.path == "/api/generation-jobs/7":
                 body, status, kind = json.dumps({"job": state.job}).encode(), 200, "application/json"
             else:
                 state.reads.append(self.path)
@@ -64,7 +78,7 @@ def result(monkeypatch, tmp_path, api):
                 database = conn.execute("SELECT database_id FROM schema_meta").fetchone()[0]
             state.record = dict(state="accepted", job_id=7, context=dict(
                 database=database, workspace={"scope": "personal"}, scene_id="scene", card_id="card",
-                model="test", prompt="sun", params={"ratio": "1:1"}, shot_id=1, kind="image"))
+                model="dola-seedream-5-5-261028", prompt="sun", params={"ratio": "1:1"}, shot_id=1, kind="image"))
             state.file.write_text(json.dumps(state.record), "utf-8")
             state.look = lambda: api.get(ROOT + "kt-attempts/" + ATTEMPT).json()
             state.save = lambda key: api.post(path=ROOT + "kt-results/" + key + "/save")
@@ -354,6 +368,19 @@ def test_submit_context_stays_in_hub(result, api, monkeypatch):
     assert context["model"] == values.model and context["kind"] == "video"
     assert context["database"] == result.record["context"]["database"]
     assert "destination" not in context
+    assert "references" not in context
+    ref = dict(type="image", file_path="/media/original.png", thumbnail="/media/thumb.png")
+    for refs in ([ref], [], [dict(ref, type="video")], [ref, ref], "broken"):
+        reply = api.post(path=ROOT + "kt-submit", image=("a.png", _png(), "image/png"),
+                         context=json.dumps(dict(link, references=refs)))
+        assert reply.status_code == 200
+        spec, metadata = calls[-1]
+        assert kt_submit._fingerprint(spec) == kt_submit._fingerprint(values)
+        if refs == [ref]:
+            assert metadata["references"] == [dict(ref, role="@Image1", name=None, source_url=None,
+                                                  content_sha=hashlib.sha256(_png()).hexdigest(), content_bytes=len(_png()))]
+        else:
+            assert "references" not in metadata
     link["shot_name"] = kt_window.KT_ORIGIN + "/projects/1"
     reply = api.post(path=ROOT + "kt-submit", image=("a.png", _png(), "image/png"), context=json.dumps(link))
     assert reply.status_code == 200 and calls[-1][1]["params"]["shot_name"] == link["shot_name"]
@@ -1160,6 +1187,154 @@ def test_a_stuck_assignment_neither_blocks_others_nor_piles_up(monkeypatch):
     assert run("later") == ("done", True)
 
 
+def _source_path(gid):
+    return ROOT + "kt-generations/" + gid + "/references"
+
+
+def _inputs(result, paths):
+    for item in result.job["result_json"]:
+        item["generation_params"].update(reference_image_paths=paths, reference_roles=["reference_image"] * len(paths),
+                                         reference_images_count=len(paths))
+
+
+@pytest.mark.parametrize("refs", [[], None, ["@Start", "@End"]])
+def test_kt_sources_register_each_version(result, api, monkeypatch, refs):
+    from app.services import kt_catalog
+    if refs is not None:
+        result.record["context"]["references"] = [
+            dict(type="image", file_path=f"/media/{i}.png", thumbnail=f"/media/thumb{i}.png", role=role,
+                 content_sha="a"*64, content_bytes=5) for i, role in enumerate(refs)]
+        result.file.write_text(json.dumps(result.record), "utf-8")
+    ids = result.look()["gen_ids"]
+    assert len(ids) == 2
+    if refs is not None:
+        monkeypatch.setattr(kt_catalog, "get", lambda url: pytest.fail("already known"))
+    for gid in ids:
+        rows = repo.get_generation(gid)["references"]
+        assert [row["role"] for row in rows] == (refs or [])
+        for i, row in enumerate(rows):
+            assert row["file_path"] == f"/media/{i}.png" and row["thumbnail_path"] == f"/media/thumb{i}.png"
+            assert row["asset_content_id"] == "sha256:" + "a"*64
+        assert api.post(path=_source_path(gid)).json()["state"] == ("unknown" if refs is None else "ok" if refs else "none")
+
+
+def test_kt_sources_failed_link_isolated(result, monkeypatch):
+    from app.repo import generations
+    result.record["context"]["references"] = [dict(type="image", file_path="/media/foo.png", role="@Image1",
+                                                   content_sha="f"*64, content_bytes=6)]
+    result.file.write_text(json.dumps(result.record), "utf-8")
+    def fail(*args):
+        raise ValueError("broken metadata")
+    monkeypatch.setattr(generations, "link_kt_references", fail)
+    result.job.update(started_at="2026-12-30T01:02:03", finished_at="2026-12-30T01:02:09")
+    ids = result.look()["gen_ids"]
+    assert len(ids) == 2 and not count("gen_reference")
+    assert all(repo.get_generation_metrics(gid)["elapsed_seconds"] == 6 for gid in ids)
+
+
+def test_kt_sources_concurrent_cache(result, api, monkeypatch):
+    from app.services import kt_catalog
+    gid = result.look()["gen_ids"][0]
+    _inputs(result, ["/first.png", "/next.png"])
+    def read():
+        return api.post(path=_source_path(gid)).json()
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(lambda _: read(), range(2))
+    assert first == second and first["state"] == "ok"
+    assert [r["role"] for r in first["references"]] == ["@Image1", "@Image2"]
+    assert len(result.reads) == 2 and len(list(config.MEDIA_DIR.glob("kt-ref-*"))) == 1
+    assert count("gen_reference") == 2
+    monkeypatch.setattr(kt_catalog, "get", lambda url: pytest.fail("already known"))
+    assert read() == first
+
+
+@pytest.mark.parametrize("status", [404, 503, 200])
+def test_kt_sources_partial(result, api, monkeypatch, status):
+    from app.services import kt_catalog
+    gid = result.look()["gen_ids"][0]
+    _inputs(result, ["/first.png", "/second.png"])
+    def fail_second():
+        if len(result.reads) == 2:
+            result.status = status
+            result.body = b"broken"
+    result.before = fail_second
+    path = _source_path(gid)
+    reply = api.post(path=path).json()
+    if status == 404:
+        assert reply["missing_roles"] == ["@Image2"] and len(reply["references"]) == 1
+        assert api.post(path=path.replace("/references", "/info")).json()["missing_roles"] == ["@Image2"]
+        monkeypatch.setattr(kt_catalog, "get", lambda url: pytest.fail("already known"))
+        assert api.post(path=path).json() == reply
+    else:
+        assert reply["state"] == "unknown" and not count("gen_reference")
+        assert not list(config.MEDIA_DIR.iterdir())
+        result.status, result.body = 200, _png()
+        assert len(api.post(path=path).json()["references"]) == 2
+
+
+def test_kt_sources_library_and_video(result, api):
+    from test_kt_models import _clip
+    context = result.record["context"]
+    context.update(kind="video", model="dreamina-seedance-2-5-260628")
+    context["params"]["image_role"] = "reference_image"
+    result.file.write_text(json.dumps(result.record), "utf-8")
+    result.job.update(result_json=dict(result.job["result_json"][0], file_type="video"), result_version_ids=[3])
+    gid = result.look()["gen_ids"][0]
+    result.library = {"one": _png(), "two": _clip()}
+    result.prepared = []
+    snapshots = [dict(asset_id=key, project_name="test", group_id="",  # 실제 KT 의 이미지 기록은 비어 있다
+                      asset_type=kind.title(),
+                      name=key, role="reference_" + kind, content_index=i)
+                 for i, (kind, key) in enumerate([("image", "one"), ("video", "two")])]
+    params = result.job["result_json"]["generation_params"]
+    params.update(extra_params=dict(seedance_asset_snapshots=snapshots), reference_video_paths=["/two.mp4"])
+    path = _source_path(gid)
+    reply = api.post(path=path).json()
+    assert reply["state"] == "ok" and not result.reads and result.prepared == ["one", "two"]
+    assert [(r["type"], r["role"]) for r in reply["references"]] == [("image", "@Image1"), ("video", "@Video1")]
+    assert all(r["file_path"].startswith("/media/") for r in reply["references"])
+    assert "project_name" not in json.dumps(reply)
+
+
+def test_kt_sources_preserve_assignment(single, api):
+    gid = single.look()["gen_ids"][0]
+    _inputs(single, ["/ref.png"])
+
+    def state():
+        with db.get_connection() as conn:
+            return json.loads(conn.execute("SELECT value FROM app_setting WHERE key GLOB 'kt_result:*'").fetchone()[0])
+    before = state()
+    assert before.get("assignment")
+    assert api.post(path=_source_path(gid)).json()["state"] == "ok"
+    assert state() == dict(before, missing_roles=[])
+
+
+def test_kt_sources_reject_frames_and_unknown_models(result, api):
+    result.record["context"].update(kind="video", model="kling-v4")
+    result.record["context"]["params"]["image_role"] = "first_frame"
+    result.file.write_text(json.dumps(result.record), "utf-8")
+    result.job.update(result_json=dict(result.job["result_json"][0], file_type="video"), result_version_ids=[3])
+    gid = result.look()["gen_ids"][0]
+    result.job["result_json"]["generation_params"].update(reference_image_paths=["/first.png"],
+                                                         reference_images_count=1, reference_roles=["reference_image"])
+    assert api.post(path=_source_path(gid)).json()["state"] == "unknown"
+    assert not result.reads and not count("gen_reference")
+
+
+def test_kt_sources_empty_and_invalid(result, api, monkeypatch):
+    from app.services import kt_catalog
+    gid = result.look()["gen_ids"][0]
+    _inputs(result, [])
+    path = _source_path(gid)
+    params = result.job["result_json"][0]["generation_params"]
+    params["reference_images_count"] = 1
+    assert api.post(path=path).json()["state"] == "unknown"
+    params["reference_images_count"] = 0
+    assert api.post(path=path).json()["state"] == "none"
+    monkeypatch.setattr(kt_catalog, "get", lambda url: pytest.fail("already known"))
+    assert api.post(path=path).json()["state"] == "none"
+
+
 def test_result_elapsed_on_completion(result):
     result.job.update(started_at="2026-12-30T01:02:03.250Z", finished_at="2026-12-30T10:02:06+09:00")
     ids = result.look()["gen_ids"]
@@ -1206,10 +1381,11 @@ def test_result_info_old_saved_and_cached(result, api, monkeypatch):
     assert repo.get_generation_metrics(gid)["elapsed_seconds"] == 6
 
 
-def test_result_info_denied(result, api, monkeypatch):
+@pytest.mark.parametrize("part", ["info", "references"])
+def test_result_info_denied(result, api, monkeypatch, part):
     from app.services import kt_catalog
     gid = result.look()["gen_ids"][0]
-    path = ROOT + "kt-generations/" + gid + "/info"
+    path = ROOT + "kt-generations/" + gid + "/" + part
     monkeypatch.setattr(kt_catalog, "get", lambda url: pytest.fail("unexpected request"))
     assert api.post(path=path, client="192.0.2.1").status_code == 403
     assert api.post(path=path, headers={}).status_code == 409
@@ -1230,10 +1406,13 @@ def test_result_bad_clock(result, end):
 
 
 @pytest.mark.parametrize("change", ["account", "deleted", "database", "wrong_job"])
-def test_result_info_rechecks_after_lookup(result, api, monkeypatch, change):
+@pytest.mark.parametrize("part", ["info", "references"])
+def test_result_info_rechecks_after_lookup(result, api, monkeypatch, change, part):
     from app.services import kt_catalog
     gid = result.look()["gen_ids"][0]
     result.job.update(started_at="2026-12-30T01:02:03", finished_at="2026-12-30T01:02:09")
+
+    _inputs(result, ["/one.png"])
 
     def changed(url):
         if change == "account":
@@ -1249,8 +1428,11 @@ def test_result_info_rechecks_after_lookup(result, api, monkeypatch, change):
         return result.job
 
     monkeypatch.setattr(kt_catalog, "get", changed)
-    response = api.post(path=ROOT + "kt-generations/" + gid + "/info")
-    if change == "wrong_job":
+    response = api.post(path=ROOT + "kt-generations/" + gid + "/" + part)
+    assert not count("gen_reference") and not list(config.MEDIA_DIR.glob("kt-ref-*"))
+    if change == "wrong_job" and part == "references":
+        assert response.json()["state"] == "unknown"
+    elif change == "wrong_job":
         assert response.json() == {"elapsed_seconds": None}
     else:
         assert response.status_code in (403, 409)
