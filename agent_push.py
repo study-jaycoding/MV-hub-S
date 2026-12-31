@@ -2084,7 +2084,7 @@ _REF_COUNT_LIMITS = {
     "nano_banana_3": {"image": 14, "video": 10},  # 힉스필드 모델 설명 값(2026-12-09) — 경계는 재지 않았다
     "seedream_5_5": {"image": 10}, "seedream_v5_pro": {"image": 10}, "seedream_5_0_flash": {"image": 10},
     "magi_2": {"image": 10, "video": 5, "audio": 5},  # 힉스필드 모델 목록 값(2026-11-27) — 견적은 개수를 안 재 실제 경계는 미확인
-    "magi_2_5": {"video": 10},  # 2026-12-29 견적이 11 을 거부. 이미지·오디오 한도는 어디에도 안 적혀 있고 101·51 도 견적 통과라 적지 않는다
+    "magi_2_5": {"image": 50, "video": 10, "audio": 10},  # 힉스필드 공식 글 값(2026-12-28, 합계 70) — 견적은 영상 11 만 거부하고 이미지·오디오는 안 재 실제 경계는 미확인
     # 힉스필드 모델 정보 값 · 2026-12-08 실제 생성으로 확인: 50+10+10 을 함께 넣어도 생성됨, 이미지 51·오디오 11 은 create 가 거절
     "happy_wan": {"image": 50, "video": 10, "audio": 10}, "happy_wan_prime": {"image": 50, "video": 10, "audio": 10},
     "kling_4_5_preview": {"image": 10},  # 힉스필드 설명 "Up to 10 reference images"(2026-12-18) · 영상·오디오는 _IMAGE_REFS_ONLY_MODELS

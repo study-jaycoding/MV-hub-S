@@ -3319,7 +3319,8 @@ def test_reference_count_error_follows_the_measured_per_model_limits():
         ("seedance_2_6", refs(image=30, video=10, audio=10), False), ("seedance_2_6", refs(image=31), True), ("seedance_2_6", refs(video=11), True),
         ("seedance_2_6_flash", refs(image=10, video=5, audio=5), False), ("seedance_2_6_flash", refs(image=11), True),
         ("seedance_2_6_flash", refs(video=6), True), ("seedance_2_6_flash", refs(audio=6), True),
-        ("magi_2_5", refs(image=40, video=10), False), ("magi_2_5", refs(video=11), True),
+        ("magi_2_5", refs(image=50, video=10, audio=10), False), ("magi_2_5", refs(video=11), True),
+        ("magi_2_5", refs(image=51), True), ("magi_2_5", refs(audio=11, image=1), True),  # 힉스필드 공식 글(12-28)
         # 모든 모델 공통 합계 70(서버 제출 허가 상한) — 한도 표에 없는 모델·종류 제한 없는 칸도
         ("gpt_image_2_6", refs(image=70), False), ("gpt_image_2_6", refs(image=71), True),
         ("seedance_2_5", refs(image=29, start=1, video=10, audio=10), False), ("seedance_2_5", refs(image=30, video=11, audio=10), True),

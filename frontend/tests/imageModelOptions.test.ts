@@ -142,8 +142,10 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
     expect(referenceCountError("seedance_2_6_flash", [...of("image", 10), ...of("video", 5), ...of("audio", 5)])).toBeNull();
     expect(referenceCountError("seedance_2_6_flash", of("image", 11))).toContain("10개까지");
     expect(referenceCountError("seedance_2_6_flash", of("video", 6))).toContain("5개까지");
-    expect(referenceCountError("magi_2_5", [...of("image", 40), ...of("video", 10)])).toBeNull();
+    expect(referenceCountError("magi_2_5", [...of("image", 50), ...of("video", 10), ...of("audio", 10)])).toBeNull();
     expect(referenceCountError("magi_2_5", of("video", 11))).toContain("10개까지");
+    expect(referenceCountError("magi_2_5", of("image", 51))).toContain("50개까지"); // 힉스필드 공식 글(12-28)
+    expect(referenceCountError("magi_2_5", of("audio", 11))).toContain("오디오");
     for (const model of ["happy_wan", "happy_wan_prime"]) { // 50·10·10 — 12-08 실제 생성으로 함께 넣어도 된다
       expect(referenceCountError(model, [...of("image", 50), ...of("video", 10), ...of("audio", 10)])).toBeNull();
       expect(referenceCountError(model, of("image", 51))).toContain("50개까지");
